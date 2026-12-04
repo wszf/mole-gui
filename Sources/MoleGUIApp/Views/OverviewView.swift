@@ -15,7 +15,7 @@ struct OverviewView: View {
         let disk = status?.primaryDisk
         let cleanReport = appState.cleanStore.report
 
-        ScrollView {
+        MoleScrollContainer {
             VStack(alignment: .leading, spacing: 20) {
                 PageHeaderView(
                     title: "存储与健康概览",
@@ -101,7 +101,7 @@ struct OverviewView: View {
 
                                         if appState.cleanStore.isScanning && cleanReport == nil {
                                             HStack(spacing: 10) {
-                                                ProgressView().controlSize(.small)
+                                                MoleSpinner(size: 18)
                                                 Text("正在安全扫描（dry-run）…")
                                                     .font(.system(size: 20, weight: .bold, design: .rounded))
                                                     .foregroundStyle(palette.textPrimary)

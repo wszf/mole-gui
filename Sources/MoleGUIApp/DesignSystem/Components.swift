@@ -2,6 +2,140 @@ import AppKit
 import MoleCore
 import SwiftUI
 
+// MARK: - Snapshot-Safe Scroll Container & Pure-SwiftUI Controls
+
+private struct StaticSnapshotModeKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var moleStaticSnapshotMode: Bool {
+        get { self[StaticSnapshotModeKey.self] }
+        set { self[StaticSnapshotModeKey.self] = newValue }
+    }
+}
+
+/// Uses native `ScrollView` in interactive windows; renders top-aligned clipped content during DEBUG `ImageRenderer` snapshots.
+struct MoleScrollContainer<Content: View>: View {
+    @Environment(\.moleStaticSnapshotMode) private var staticSnapshotMode
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        if staticSnapshotMode {
+            Color.clear
+                .overlay(alignment: .topLeading) {
+                    content()
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .clipped()
+        } else {
+            ScrollView {
+                content()
+            }
+        }
+    }
+}
+
+/// Pure SwiftUI glass segmented control (matches DESIGN.md palette in both dark & light mode).
+struct MoleSegmentedPicker<Option: Hashable & Identifiable & RawRepresentable>: View where Option.RawValue == String {
+    @Environment(\.colorScheme) private var colorScheme
+    let options: [Option]
+    @Binding var selection: Option
+
+    var body: some View {
+        let palette = MolePalette(colorScheme: colorScheme)
+        HStack(spacing: 3) {
+            ForEach(options) { option in
+                let isSelected = option == selection
+                Button {
+                    selection = option
+                } label: {
+                    Text(option.rawValue)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .white : palette.textSecondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(Color.clear))
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(palette.bgSubtleSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                )
+        )
+    }
+}
+
+/// Pure SwiftUI toggle pill matching DESIGN.md.
+struct MoleToggleChip: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        let palette = MolePalette(colorScheme: colorScheme)
+        Button {
+            isOn.toggle()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isOn ? palette.accentCyan : palette.textMuted)
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isOn ? palette.textPrimary : palette.textSecondary)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isOn ? palette.accentEnd.opacity(0.18) : palette.bgSubtleSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(isOn ? palette.accentCyan.opacity(0.40) : palette.cardBorder, lineWidth: 1)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Pure SwiftUI gradient spinner (avoids AppKit NSProgressIndicator rendering artifacts).
+struct MoleSpinner: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var size: CGFloat = 18
+    @State private var angle: Double = 0
+
+    var body: some View {
+        let palette = MolePalette(colorScheme: colorScheme)
+        Circle()
+            .trim(from: 0.08, to: 0.78)
+            .stroke(
+                LinearGradient(colors: [palette.accentCyan, palette.accentEnd], startPoint: .leading, endPoint: .trailing),
+                style: StrokeStyle(lineWidth: max(2.2, size * 0.14), lineCap: .round)
+            )
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(angle))
+            .onAppear {
+                guard !reduceMotion else { return }
+                angle = 0
+                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                    angle = 360
+                }
+            }
+    }
+}
+
 // MARK: - Glass Card
 
 struct GlassCard<Content: View>: View {
@@ -100,11 +234,15 @@ struct GradientDiskRing: View {
     var diameter: CGFloat = 264
     var lineWidth: CGFloat = 24
 
-    @State private var animatedFraction: Double = 0
+    @State private var animatedFraction: Double? = nil
     @State private var shimmerPhase: Double = 0
 
     private var clampedFraction: Double {
         min(max(usedFraction, 0), 1)
+    }
+
+    private var displayFraction: Double {
+        animatedFraction ?? clampedFraction
     }
 
     private var isCritical: Bool {
@@ -139,13 +277,13 @@ struct GradientDiskRing: View {
 
             // Active progress gradient arc
             Circle()
-                .trim(from: 0, to: max(0.015, animatedFraction))
+                .trim(from: 0, to: max(0.015, displayFraction))
                 .stroke(
                     AngularGradient(
                         gradient: Gradient(colors: ringColors),
                         center: .center,
                         startAngle: .degrees(0),
-                        endAngle: .degrees(360 * max(0.15, animatedFraction))
+                        endAngle: .degrees(360 * max(0.15, displayFraction))
                     ),
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )

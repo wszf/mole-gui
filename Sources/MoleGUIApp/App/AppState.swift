@@ -79,14 +79,33 @@ final class AppState {
         applyWindowAppearance()
     }
 
+    func cancelAllTasks() {
+        statusStore.stopLivePolling()
+        cleanStore.cancel()
+        analyzeStore.cancel()
+        purgeStore.cancel()
+        installerStore.cancel()
+        optimizeStore.cancel()
+    }
+
     func applyWindowAppearance() {
+        let isDark: Bool
         switch appearance {
         case .dark:
             NSApp?.appearance = NSAppearance(named: .darkAqua)
+            isDark = true
         case .light:
             NSApp?.appearance = NSAppearance(named: .aqua)
+            isDark = false
         case .system:
             NSApp?.appearance = nil
+            isDark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        let bg = isDark
+            ? NSColor(calibratedRed: 7.0 / 255.0, green: 3.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0)
+            : NSColor(calibratedRed: 244.0 / 255.0, green: 246.0 / 255.0, blue: 251.0 / 255.0, alpha: 1.0)
+        for window in NSApp?.windows ?? [] {
+            window.backgroundColor = bg
         }
     }
 

@@ -17,19 +17,13 @@ struct HistoryView: View {
         let store = appState.historyStore
         let snap = store.snapshot
 
-        ScrollView {
+        MoleScrollContainer {
             VStack(alignment: .leading, spacing: 18) {
                 PageHeaderView(
                     title: "清理历史记录",
                     subtitle: "查看 mo history --json 记录的近期扫描、清理会话与具体删除日志"
                 ) {
-                    Picker("历史视图", selection: $selectedTab) {
-                        ForEach(Tab.allCases) { tab in
-                            Text(tab.rawValue).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 190)
+                    MoleSegmentedPicker(options: Tab.allCases, selection: $selectedTab)
 
                     Button {
                         store.load()

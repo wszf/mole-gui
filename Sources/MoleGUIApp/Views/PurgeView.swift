@@ -11,7 +11,7 @@ struct PurgeView: View {
         let store = appState.purgeStore
 
         VStack(spacing: 0) {
-            ScrollView {
+            MoleScrollContainer {
                 VStack(alignment: .leading, spacing: 18) {
                     PageHeaderView(
                         title: "项目构建产物清理",

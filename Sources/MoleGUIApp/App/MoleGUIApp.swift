@@ -2,8 +2,16 @@ import AppKit
 import SwiftUI
 
 final class MoleAppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminate: (@MainActor () -> Void)?
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            onTerminate?()
+        }
     }
 }
 
@@ -18,7 +26,19 @@ struct MoleGUIApp: App {
                 .preferredColorScheme(appState.appearance.colorScheme)
                 .frame(minWidth: 1000, minHeight: 660)
                 .task {
+                    appDelegate.onTerminate = { [weak appState] in
+                        appState?.cancelAllTasks()
+                    }
                     await appState.bootstrap()
+                    #if DEBUG
+                    if let outputPath = appState.launchOptions.screenshotPath {
+                        await captureDebugWindowSnapshot(
+                            to: outputPath,
+                            delay: appState.launchOptions.screenshotDelay,
+                            appState: appState
+                        )
+                    }
+                    #endif
                 }
         }
         .defaultSize(width: 1180, height: 760)
@@ -28,3 +48,126 @@ struct MoleGUIApp: App {
         }
     }
 }
+
+#if DEBUG
+/// Renders the exact live SwiftUI MainWindowView hierarchy (sidebar + detail + optional confirmation sheet)
+/// at 2x Retina using ImageRenderer so screenshots work even when macOS Screen Recording blocks `screencapture`.
+private struct DebugSnapshotCanvas: View {
+    let appState: AppState
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        let palette = MolePalette(colorScheme: colorScheme)
+        let main = MainWindowView(appState: appState)
+
+        ZStack {
+            MoleCanvasBackground()
+
+            HStack(spacing: 0) {
+                // Sidebar column (226pt) with traffic-lights top inset
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
+                        Circle().fill(Color(hex: 0xFEBC2E)).frame(width: 12, height: 12)
+                        Circle().fill(Color(hex: 0x28C840)).frame(width: 12, height: 12)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 6)
+
+                    main.sidebarContent(palette: palette)
+                }
+                .frame(width: 226)
+                .background(
+                    colorScheme == .dark
+                        ? Color(hex: 0x0C0926)
+                        : Color(hex: 0xEBEEF7)
+                )
+
+                Rectangle()
+                    .fill(palette.cardBorder)
+                    .frame(width: 1)
+
+                // Detail page
+                ZStack {
+                    MoleCanvasBackground()
+                    main.detailPageView
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            // If confirmation sheet is active (e.g. -MoleGUIShowConfirm), overlay it faithfully
+            if let req = appState.pendingConfirmation {
+                Color.black.opacity(0.42)
+                ConfirmationSheetView(request: req) {}
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(palette.cardBorder, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.5), radius: 30, x: 0, y: 14)
+            }
+        }
+        .frame(width: 1180, height: 760)
+        .environment(\.colorScheme, colorScheme)
+        .environment(\.moleStaticSnapshotMode, true)
+        .preferredColorScheme(colorScheme)
+    }
+}
+
+@MainActor
+private func captureDebugWindowSnapshot(to path: String, delay: Double, appState: AppState) async {
+    let deadline = Date().addingTimeInterval(max(1.5, delay))
+    while Date() < deadline {
+        let ready: Bool = {
+            switch appState.selectedPage {
+            case .overview:
+                return appState.statusStore.snapshot != nil && (appState.cleanStore.report?.sections.count ?? 0) >= 2 && (appState.cleanStore.report?.totalCategoryCount ?? 0) >= 3
+            case .clean:
+                return (appState.cleanStore.report?.sections.count ?? 0) >= 2 && ((appState.cleanStore.report?.totalCategoryCount ?? 0) >= 4 || !appState.cleanStore.isScanning)
+            case .analyze:
+                return appState.analyzeStore.snapshot != nil && !appState.analyzeStore.isScanning
+            case .status:
+                return appState.statusStore.snapshot != nil
+            case .uninstall:
+                return !appState.uninstallStore.apps.isEmpty
+            case .installer:
+                return appState.installerStore.report != nil && !appState.installerStore.isScanning
+            case .optimize:
+                return appState.optimizeStore.report != nil && !appState.optimizeStore.isScanning
+            case .history:
+                return appState.historyStore.snapshot != nil
+            default:
+                return true
+            }
+        }()
+        if ready {
+            try? await Task.sleep(for: .milliseconds(600))
+            break
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+    }
+
+    let scheme: ColorScheme = (appState.appearance == .light) ? .light : .dark
+    let snapshotView = DebugSnapshotCanvas(appState: appState, colorScheme: scheme)
+    let renderer = ImageRenderer(content: snapshotView)
+    renderer.scale = 2.0
+    renderer.proposedSize = ProposedViewSize(width: 1180, height: 760)
+
+    if let cgImage = renderer.cgImage {
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            let url = URL(fileURLWithPath: path)
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? png.write(to: url)
+        }
+    }
+
+    appState.cancelAllTasks()
+    appState.pendingConfirmation = nil
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(0)
+}
+#endif
+

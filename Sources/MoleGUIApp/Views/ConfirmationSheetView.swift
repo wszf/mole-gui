@@ -99,7 +99,7 @@ struct ConfirmationSheetView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.textSecondary)
 
-                    ScrollView {
+                    MoleScrollContainer {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(request.categories.prefix(24), id: \.self) { cat in
                                 HStack(spacing: 8) {

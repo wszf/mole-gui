@@ -31,7 +31,7 @@ struct TreemapCanvasView: View {
         let w = max(0, insetRect.width)
         let h = max(0, insetRect.height)
         let baseColor = tile.entry.scanStatus == .unavailable
-            ? Color.gray
+            ? (colorScheme == .dark ? Color(hex: 0x5B5E78) : Color(hex: 0x696D88))
             : palette.chartColor(at: tile.colorIndex)
         let isUnmeasured = tile.entry.scanStatus != .complete
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -42,8 +42,8 @@ struct TreemapCanvasView: View {
                 .fill(
                     LinearGradient(
                         colors: [
-                            baseColor.opacity(tile.entry.scanStatus == .unavailable ? 0.35 : (isHovered ? 0.96 : 0.84)),
-                            baseColor.opacity(tile.entry.scanStatus == .unavailable ? 0.22 : (isHovered ? 0.78 : 0.62)),
+                            baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.50 : 0.72) : (isHovered ? 0.96 : 0.84)),
+                            baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.34 : 0.56) : (isHovered ? 0.78 : 0.62)),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing

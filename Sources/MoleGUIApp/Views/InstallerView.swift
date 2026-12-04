@@ -11,7 +11,7 @@ struct InstallerView: View {
         let store = appState.installerStore
 
         VStack(spacing: 0) {
-            ScrollView {
+            MoleScrollContainer {
                 VStack(alignment: .leading, spacing: 18) {
                     PageHeaderView(
                         title: "安装包扫描",

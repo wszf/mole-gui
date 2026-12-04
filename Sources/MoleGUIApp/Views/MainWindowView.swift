@@ -61,7 +61,12 @@ struct MainWindowView: View {
                 .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85), value: appState.toastMessage)
             }
         }
-        .sheet(item: $appState.pendingConfirmation) { request in
+        .sheet(
+            item: Binding(
+                get: { appState.launchOptions.screenshotPath == nil ? appState.pendingConfirmation : nil },
+                set: { appState.pendingConfirmation = $0 }
+            )
+        ) { request in
             ConfirmationSheetView(request: request) {
                 let action = appState.pendingConfirmAction
                 appState.pendingConfirmAction = nil
@@ -76,7 +81,7 @@ struct MainWindowView: View {
 
     // MARK: - Sidebar (DESIGN.md Section 2)
 
-    private func sidebarContent(palette: MolePalette) -> some View {
+    func sidebarContent(palette: MolePalette) -> some View {
         VStack(spacing: 0) {
             // App Identity Header (leaves top room for traffic lights)
             HStack(spacing: 11) {
@@ -101,7 +106,7 @@ struct MainWindowView: View {
             .padding(.bottom, 14)
 
             // Navigation items
-            ScrollView {
+            MoleScrollContainer {
                 VStack(spacing: 4) {
                     ForEach(NavigationPage.mainSidebarPages) { page in
                         sidebarRow(page: page, palette: palette)
@@ -186,7 +191,7 @@ struct MainWindowView: View {
     // MARK: - Detail Pages
 
     @ViewBuilder
-    private var detailPageView: some View {
+    var detailPageView: some View {
         switch appState.selectedPage {
         case .overview:
             OverviewView(appState: appState)

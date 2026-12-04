@@ -70,12 +70,16 @@ struct LaunchOptions: Sendable {
     let initialPage: NavigationPage?
     let forcedAppearance: AppAppearance?
     let showConfirmSheet: Bool
+    let screenshotPath: String?
+    let screenshotDelay: Double
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
         #if DEBUG
         var page: NavigationPage?
         var appearance: AppAppearance?
         var showConfirm = false
+        var screenshotPath: String?
+        var screenshotDelay: Double = 4.0
 
         var idx = 0
         while idx < arguments.count {
@@ -95,11 +99,27 @@ struct LaunchOptions: Sendable {
                 idx += 1
                 continue
             }
+            if arg == "-MoleGUIScreenshotPath", idx + 1 < arguments.count {
+                screenshotPath = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIScreenshotDelay", idx + 1 < arguments.count {
+                screenshotDelay = Double(arguments[idx + 1]) ?? 4.0
+                idx += 2
+                continue
+            }
             idx += 1
         }
-        return LaunchOptions(initialPage: page, forcedAppearance: appearance, showConfirmSheet: showConfirm)
+        return LaunchOptions(
+            initialPage: page,
+            forcedAppearance: appearance,
+            showConfirmSheet: showConfirm,
+            screenshotPath: screenshotPath,
+            screenshotDelay: screenshotDelay
+        )
         #else
-        return LaunchOptions(initialPage: nil, forcedAppearance: nil, showConfirmSheet: false)
+        return LaunchOptions(initialPage: nil, forcedAppearance: nil, showConfirmSheet: false, screenshotPath: nil, screenshotDelay: 4.0)
         #endif
     }
 }

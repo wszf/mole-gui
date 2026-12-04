@@ -8,7 +8,7 @@ struct SettingsView: View {
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
 
-        ScrollView {
+        MoleScrollContainer {
             VStack(alignment: .leading, spacing: 18) {
                 PageHeaderView(
                     title: "偏好设置",

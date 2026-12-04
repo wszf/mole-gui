@@ -16,18 +16,13 @@ struct StatusView: View {
         let store = appState.statusStore
         let snap = store.snapshot
 
-        ScrollView {
+        MoleScrollContainer {
             VStack(alignment: .leading, spacing: 18) {
                 PageHeaderView(
                     title: "系统状态监控",
                     subtitle: "实时读取 mo status --json 的硬件健康、CPU 核心负载、内存、磁盘、网络与电池指标"
                 ) {
-                    Toggle(isOn: $autoRefresh) {
-                        Text("自动刷新 (3s)")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    .toggleStyle(.checkbox)
+                    MoleToggleChip(title: "自动刷新 (3s)", isOn: $autoRefresh)
 
                     Button {
                         Task { await store.refreshOnce() }
@@ -74,7 +69,7 @@ struct StatusView: View {
                                 Text(snap.host.isEmpty ? "本机 Mac" : snap.host)
                                     .font(.system(size: 18, weight: .bold, design: .rounded))
                                     .foregroundStyle(palette.textPrimary)
-                                Text(snap.healthScoreMsg.isEmpty ? "系统运行正常" : snap.healthScoreMsg)
+                                Text(localizedHealthMsg(snap.healthScoreMsg))
                                     .font(.system(size: 13))
                                     .foregroundStyle(palette.textSecondary)
                                 HStack(spacing: 16) {
@@ -439,7 +434,7 @@ struct StatusView: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(1)
-                            Text("PID \(proc.pid)")
+                            Text("PID \(String(proc.pid))")
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(palette.textMuted)
                             Spacer()
@@ -482,5 +477,18 @@ struct StatusView: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(palette.bgSubtleSurface.opacity(0.65))
         )
+    }
+
+    private func localizedHealthMsg(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "系统运行正常" }
+        return raw
+            .replacingOccurrences(of: "Disk Almost Full", with: "磁盘空间告急")
+            .replacingOccurrences(of: "Restart Recommended", with: "建议适时重启系统")
+            .replacingOccurrences(of: "High Memory Usage", with: "内存占用偏高")
+            .replacingOccurrences(of: "High CPU Usage", with: "CPU 负载偏高")
+            .replacingOccurrences(of: "Good:", with: "良好：")
+            .replacingOccurrences(of: "Fair:", with: "一般：")
+            .replacingOccurrences(of: "Poor:", with: "需关注：")
+            .replacingOccurrences(of: "Excellent", with: "状态极佳")
     }
 }

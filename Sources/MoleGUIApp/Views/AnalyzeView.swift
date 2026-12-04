@@ -19,19 +19,13 @@ struct AnalyzeView: View {
         let store = appState.analyzeStore
         let snapshot = store.snapshot
 
-        ScrollView {
+        MoleScrollContainer {
             VStack(alignment: .leading, spacing: 18) {
                 PageHeaderView(
                     title: "磁盘空间分析",
                     subtitle: "基于 mo analyze --json 可视化目录占用，双击下钻，诚实标示受限与未测量目录"
                 ) {
-                    Picker("视图模式", selection: $displayMode) {
-                        ForEach(DisplayMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 170)
+                    MoleSegmentedPicker(options: DisplayMode.allCases, selection: $displayMode)
 
                     if store.isScanning {
                         Button {
@@ -55,30 +49,28 @@ struct AnalyzeView: View {
                 GlassCard(padding: 12, cornerRadius: 14) {
                     HStack(spacing: 10) {
                         // Breadcrumb trail
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(Array(store.pathStack.enumerated()), id: \.offset) { index, path in
-                                    if index > 0 {
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(palette.textMuted)
-                                    }
-                                    let isLast = index == store.pathStack.count - 1
-                                    Button {
-                                        store.navigateToBreadcrumb(index: index)
-                                    } label: {
-                                        Text(breadcrumbTitle(for: path))
-                                            .font(.system(size: 12.5, weight: isLast ? .bold : .medium))
-                                            .foregroundStyle(isLast ? palette.textPrimary : palette.textSecondary)
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 4)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                    .fill(isLast ? palette.accentEnd.opacity(0.22) : Color.clear)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
+                        HStack(spacing: 6) {
+                            ForEach(Array(store.pathStack.enumerated()), id: \.offset) { index, path in
+                                if index > 0 {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(palette.textMuted)
                                 }
+                                let isLast = index == store.pathStack.count - 1
+                                Button {
+                                    store.navigateToBreadcrumb(index: index)
+                                } label: {
+                                    Text(breadcrumbTitle(for: path))
+                                        .font(.system(size: 12.5, weight: isLast ? .bold : .medium))
+                                        .foregroundStyle(isLast ? palette.textPrimary : palette.textSecondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(isLast ? palette.accentEnd.opacity(0.22) : Color.clear)
+                                        )
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
 
@@ -152,7 +144,7 @@ struct AnalyzeView: View {
                 if store.isScanning && snapshot == nil {
                     GlassCard(padding: 36, cornerRadius: 18) {
                         VStack(spacing: 14) {
-                            ProgressView().controlSize(.regular)
+                            MoleSpinner(size: 28)
                             Text("正在通过 mo analyze --json 扫描目录空间…")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)

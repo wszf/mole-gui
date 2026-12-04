@@ -89,13 +89,7 @@ struct UninstallView: View {
                             )
                     )
 
-                    Picker("排序", selection: $sortMode) {
-                        ForEach(SortMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 280)
+                    MoleSegmentedPicker(options: SortMode.allCases, selection: $sortMode)
                 }
 
                 // Two-column layout: App Cards List + Right Selection Preview Panel
@@ -111,7 +105,7 @@ struct UninstallView: View {
                             }
                             .frame(maxWidth: .infinity, minHeight: 360)
                         } else {
-                            ScrollView {
+                            MoleScrollContainer {
                                 LazyVStack(spacing: 7) {
                                     ForEach(filteredApps) { app in
                                         appRow(app: app, palette: palette)

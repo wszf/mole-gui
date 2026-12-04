@@ -14,19 +14,14 @@ struct CleanView: View {
         @Bindable var store = appState.cleanStore
 
         VStack(spacing: 0) {
-            ScrollView {
+            MoleScrollContainer {
                 VStack(alignment: .leading, spacing: 18) {
                     PageHeaderView(
                         title: "系统清理",
                         subtitle: "通过 mo clean --dry-run 扫描用户级缓存、日志与开发工具残留，确认后再执行清理"
                     ) {
-                        Toggle(isOn: $store.useDebugFlag) {
-                            Text("详细风险分析")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        .toggleStyle(.checkbox)
-                        .disabled(store.isScanning || store.isExecuting)
+                        MoleToggleChip(title: "详细风险分析", isOn: $store.useDebugFlag)
+                            .disabled(store.isScanning || store.isExecuting)
 
                         if store.isScanning || store.isExecuting {
                             Button {
@@ -51,7 +46,7 @@ struct CleanView: View {
                         GlassCard(padding: 16, cornerRadius: 16, accentTint: palette.accentOrange) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    ProgressView().controlSize(.small)
+                                    MoleSpinner(size: 16)
                                     Text("正在执行用户级清理（mo clean）…")
                                         .font(.system(size: 14, weight: .bold))
                                         .foregroundStyle(palette.textPrimary)
@@ -88,7 +83,7 @@ struct CleanView: View {
                         GlassCard(padding: 16, cornerRadius: 16) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    ProgressView().controlSize(.small)
+                                    MoleSpinner(size: 16)
                                     Text("正在流式扫描可清理分类…")
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
