@@ -1,0 +1,266 @@
+{
+  "collected_at": "2026-12-04T22:29:13.925613+08:00",
+  "host": "demo-mac.local",
+  "platform": "darwin 26.6",
+  "uptime": "22d 8h",
+  "uptime_seconds": 1929963,
+  "procs": 2177,
+  "hardware": {
+    "model": "",
+    "cpu_model": "",
+    "total_ram": "128.0 GB",
+    "disk_size": "926.4 GB",
+    "os_version": "macOS 26.6",
+    "refresh_rate": ""
+  },
+  "health_score": 69,
+  "health_score_msg": "Good: Disk Almost Full, Restart Recommended",
+  "cpu": {
+    "usage": 71.24497876268317,
+    "per_core": [
+      72.72727280424154,
+      72.72727269840942,
+      69.87068107969921,
+      54.545454603181156,
+      79.85220712667805,
+      89.83373302840658,
+      79.85220715572811,
+      69.87068122494952,
+      79.85220712667805,
+      79.85220712667805,
+      59.889155352271054,
+      59.889155294170926,
+      69.87068125399958,
+      69.87068125399958,
+      72.72727271284107,
+      59.889155352271054
+    ],
+    "per_core_estimated": false,
+    "load1": 9.1796875,
+    "load5": 5.697265625,
+    "load15": 5.69775390625,
+    "core_count": 16,
+    "logical_cpu": 16,
+    "p_core_count": 12,
+    "e_core_count": 4
+  },
+  "gpu": [
+    {
+      "name": "Apple M4 Max",
+      "usage": -1,
+      "memory_used": 0,
+      "memory_total": 0,
+      "core_count": 40,
+      "note": "sppci_vendor_Apple"
+    }
+  ],
+  "memory": {
+    "used": 95451283456,
+    "total": 137438953472,
+    "available": 41987670016,
+    "used_percent": 69.44994926452637,
+    "swap_used": 0,
+    "swap_total": 0,
+    "cached": 26782187520,
+    "pressure": ""
+  },
+  "disks": [
+    {
+      "mount": "/",
+      "device": "/dev/disk3s1s1",
+      "used": 976232980416,
+      "total": 994662584320,
+      "used_percent": 98.1471501799176,
+      "fstype": "apfs",
+      "external": false,
+      "smart_status": "verified",
+      "purgeable": 1034776640
+    }
+  ],
+  "trash_size": 0,
+  "trash_approx": false,
+  "disk_io": {
+    "read_rate": 0,
+    "write_rate": 0
+  },
+  "network": [
+    {
+      "name": "en0",
+      "rx_rate_mbs": 0.010986328125,
+      "tx_rate_mbs": 0.016603469848632812,
+      "ip": "192.168.1.10"
+    },
+    {
+      "name": "en4",
+      "rx_rate_mbs": 0,
+      "tx_rate_mbs": 0,
+      "ip": ""
+    },
+    {
+      "name": "en5",
+      "rx_rate_mbs": 0,
+      "tx_rate_mbs": 0,
+      "ip": ""
+    }
+  ],
+  "network_history": {
+    "rx_history": [
+      0.010986328125
+    ],
+    "tx_history": [
+      0.016603469848632812
+    ]
+  },
+  "proxy": {
+    "enabled": true,
+    "type": "SOCKS",
+    "host": "127.0.0.1:7890"
+  },
+  "batteries": [
+    {
+      "percent": 80,
+      "status": "AC",
+      "time_left": "",
+      "health": "Good",
+      "cycle_count": 124,
+      "capacity": 100
+    }
+  ],
+  "thermal": {
+    "cpu_temp": 0,
+    "gpu_temp": 0,
+    "battery_temp": 30.82,
+    "fan_speed": 0,
+    "fan_count": 0,
+    "system_power": 38.885,
+    "adapter_power": 90,
+    "battery_power": 0
+  },
+  "sensors": null,
+  "bluetooth": [
+    {
+      "name": "Demo Bluetooth Device 1",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 2",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 3",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 4",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 5",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 6",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 7",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 8",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 9",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 10",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Demo Bluetooth Device 11",
+      "connected": false,
+      "battery": ""
+    }
+  ],
+  "top_processes": [
+    {
+      "pid": 91206,
+      "ppid": 91204,
+      "name": "analyze-go",
+      "command": "analyze-go",
+      "cpu": 410.6,
+      "memory": 0.1,
+      "memory_bytes": 108462080
+    },
+    {
+      "pid": 84142,
+      "ppid": 1,
+      "name": "system_profiler",
+      "command": "system_profiler",
+      "cpu": 60.6,
+      "memory": 0.1,
+      "memory_bytes": 125468672
+    },
+    {
+      "pid": 80390,
+      "ppid": 1,
+      "name": "system_profiler",
+      "command": "system_profiler",
+      "cpu": 46.6,
+      "memory": 0.1,
+      "memory_bytes": 132694016
+    },
+    {
+      "pid": 402,
+      "ppid": 1,
+      "name": "WindowServer",
+      "command": "WindowServer",
+      "cpu": 37,
+      "memory": 0.3,
+      "memory_bytes": 479625216
+    },
+    {
+      "pid": 472,
+      "ppid": 1,
+      "name": "syspolicyd",
+      "command": "syspolicyd",
+      "cpu": 22.8,
+      "memory": 0,
+      "memory_bytes": 52281344
+    }
+  ],
+  "process_collected_at": "2026-12-04T22:29:13.925613+08:00",
+  "process_stale": false,
+  "zombie_count": 4,
+  "zombie_parents": [
+    {
+      "pid": 77276,
+      "name": "ProxyCore",
+      "count": 3
+    },
+    {
+      "pid": 11485,
+      "name": "Google Chrome",
+      "count": 1
+    }
+  ],
+  "zombie_parents_complete": true,
+  "process_watch": {
+    "enabled": true,
+    "cpu_threshold": 100,
+    "window": "5m0s"
+  },
+  "process_alerts": []
+}

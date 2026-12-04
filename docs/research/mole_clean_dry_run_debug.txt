@@ -1,0 +1,323 @@
+[DEBUG] Debug logging enabled. Session log: /Users/demo/Library/Logs/mole/mole_debug_session.log
+
+Clean Your Mac
+
+Dry Run Mode, Preview only, no deletions
+
+◎ System caches need sudo, run sudo -v && mo clean --dry-run for full preview
+
+⚙ Apple Silicon | Free space: 17.30GB
+⚙ Whitelist: 25 core patterns active
+
+➤ User essentials
+[DEBUG] User app cache: kept ExampleApp, its app is running
+[DEBUG] User app cache: kept ExampleHelper, its app is running
+[DEBUG] PERF [User app cache: path scan] 0.536s
+[DEBUG] Cleaning: User app cache, 76 items
+[DEBUG] === User app cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 76
+[DEBUG] Files to be removed: Showing first 10 of 76 files
+[DEBUG] PERF [User app cache: size calc] 0.470s
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app1 (/Users/demo/Library/Caches/com.example.app1/Cache.db)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app2 (/Users/demo/Library/Caches/com.example.app2/Cache.db)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app3 (com.example.app3)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app4 (/Users/demo/Library/Caches/com.example.app4/Cache.db)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app5 (com.example.app5)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app6 (/Users/demo/Library/Caches/com.example.app6/Cache.db)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app7 (com.example.app7)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app8 (com.example.app8)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app9 (/Users/demo/Library/Caches/com.example.app9/Cache.db)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app10 (/Users/demo/Library/Caches/com.example.app10/Cache.db)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app11 (/Users/demo/Library/Caches/com.example.app11/Cache.db)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app12 (/Users/demo/Library/Caches/com.example.app12/Cache.db)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app13 (com.example.app13)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app14 (/Users/demo/Library/Caches/com.example.app14/Cache.db)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app15 (/Users/demo/Library/Caches/com.example.app15/Cache.db)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app16 (com.example.app16)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app17 (com.example.app17)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app18 (/Users/demo/Library/Caches/com.example.app18/Cache.db)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app19 (com.example.app19)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app20 (/Users/demo/Library/Caches/com.example.app20/Cache.db)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app21 (/Users/demo/Library/Caches/com.example.app21/Cache.db)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app22 (/Users/demo/Library/Caches/com.example.app22/Cache.db)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app23 (com.example.app23)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.example.app24 (com.example.app24)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app25 (/Users/demo/Library/Caches/com.example.app25/package-collection.db)
+[DEBUG] SQLite under user cache dir not conclusively idle, keep: /Users/demo/Library/Caches/com.example.app26 (/Users/demo/Library/Caches/com.example.app26/Cache.db)
+[DEBUG] PERF [User app cache: deletion] 4.249s
+  ○ User app cache · 50 items, 314.3MB dry
+[DEBUG] PERF [User app logs: path scan] 0.208s
+[DEBUG] Cleaning: User app logs, 123 items
+[DEBUG] === User app logs ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 123
+[DEBUG] Files to be removed: Showing first 10 of 123 files
+[DEBUG] PERF [User app logs: size calc] 0.880s
+[DEBUG] PERF [User app logs: deletion] 2.253s
+  ○ User app logs · 123 items, 618.4MB dry
+[DEBUG] PERF [Recent items preferences: path scan] 0.014s
+[DEBUG] Cleaning: Recent items preferences, 0 items
+[DEBUG] PERF [cleanup step: clean_user_essentials] 8.832s
+[DEBUG] PERF [cleanup step: clean_finder_metadata] 0.007s
+
+➤ App caches
+[DEBUG] PERF [Apple ID cache: path scan] 0.011s
+[DEBUG] Cleaning: Apple ID cache, 0 items
+[DEBUG] PERF [Siri suggestions cache: path scan] 0.084s
+[DEBUG] Cleaning: Siri suggestions cache, 23 items
+[DEBUG] === Siri suggestions cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 23
+[DEBUG] Files to be removed: Showing first 10 of 23 files
+[DEBUG] PERF [Siri suggestions cache: size calc] 0.088s
+[DEBUG] PERF [Siri suggestions cache: deletion] 0.176s
+  ○ Siri suggestions cache · 13 items, 106KB dry
+[DEBUG] Finding in /Users/demo/Library/Application Support/CrashReporter: *, age: 30d, type: f
+[DEBUG] PERF [Crash reporter data: path scan] 0.066s
+[DEBUG] Cleaning: Crash reporter data, 37 items
+[DEBUG] === Crash reporter data ===
+[DEBUG] Risk Level: MEDIUM, User data files
+[DEBUG] Item count: 37
+[DEBUG] Files to be removed: Showing first 10 of 37 files
+[DEBUG] PERF [Crash reporter data: size calc] 0.042s
+[DEBUG] PERF [Crash reporter data: deletion] 0.331s
+  ○ Crash reporter data · 37 items, 152KB dry
+[DEBUG] PERF [Messages sticker cache: path scan] 0.074s
+[DEBUG] Cleaning: Messages sticker cache, 41 items
+[DEBUG] === Messages sticker cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 41
+[DEBUG] Files to be removed: Showing first 10 of 41 files
+[DEBUG] PERF [Messages sticker cache: size calc] 0.140s
+[DEBUG] PERF [Messages sticker cache: deletion] 0.368s
+  ○ Messages sticker cache · 41 items, 4.2MB dry
+[DEBUG] PERF [Messages preview attachment cache: path scan] 0.166s
+[DEBUG] Cleaning: Messages preview attachment cache, 125 items
+[DEBUG] === Messages preview attachment cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 125
+[DEBUG] Files to be removed: Showing first 10 of 125 files
+[DEBUG] PERF [Messages preview attachment cache: size calc] 0.423s
+[DEBUG] PERF [Messages preview attachment cache: deletion] 1.108s
+  ○ Messages preview attachment cache · 125 items, 165.9MB dry
+[DEBUG] PERF [Media analysis cache: path scan] 0.022s
+[DEBUG] Cleaning: Media analysis cache, 2 items
+[DEBUG] === Media analysis cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 2
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Media analysis cache: size calc] 0.006s
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Containers/com.apple.mediaanalysisd/Data/Library/Caches/com.example.app27 (com.apple.mediaanalysisd)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Containers/com.apple.mediaanalysisd/Data/Library/Caches/com.example.app28 (com.apple.mediaanalysisd)
+[DEBUG] PERF [Media analysis cache: deletion] 0.160s
+[DEBUG] PERF [Media analysis temp files: path scan] 0.018s
+[DEBUG] Cleaning: Media analysis temp files, 7 items
+[DEBUG] === Media analysis temp files ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 7
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Media analysis temp files: size calc] 0.351s
+[DEBUG] PERF [Media analysis temp files: deletion] 0.062s
+  ○ Media analysis temp files · 7 items, 126.1MB dry
+[DEBUG] PERF [App Store cache: path scan] 0.012s
+[DEBUG] Cleaning: App Store cache, 2 items
+[DEBUG] === App Store cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 2
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [App Store cache: size calc] 0.006s
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Containers/com.apple.AppStore/Data/Library/Caches/com.apple.AppStore (com.apple.AppStore)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Containers/com.apple.AppStore/Data/Library/Caches/com.apple.AppleMediaServices (com.apple.AppStore)
+[DEBUG] PERF [App Store cache: deletion] 0.107s
+[DEBUG] PERF [Wallpaper aerials temp files: path scan] 0.008s
+[DEBUG] Cleaning: Wallpaper aerials temp files, 1 items
+[DEBUG] === Wallpaper aerials temp files ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 1
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Wallpaper aerials temp files: size calc] 0.006s
+[DEBUG] PERF [Wallpaper aerials temp files: deletion] 0.064s
+[DEBUG] PERF [Geod temp files: path scan] 13.955s
+[DEBUG] Cleaning: Geod temp files, 4954 items
+[DEBUG] === Geod temp files ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 4954
+[DEBUG] Files to be removed: Showing first 10 of 4954 files
+[DEBUG] PERF [Geod temp files: size calc] 1.508s
+[DEBUG] PERF [Geod temp files: deletion] 56.645s
+  ○ Geod temp files · 4954 items, 1.11GB dry
+[DEBUG] PERF [Stocks cache: path scan] 0.019s
+[DEBUG] Cleaning: Stocks cache, 9 items
+[DEBUG] === Stocks cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 9
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Stocks cache: size calc] 0.048s
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.example.app29
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.example.app30
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.example.app31
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.apple.AppleMediaServices
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.apple.news.public-production-143441
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.apple.nsurlsessiond
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.apple.stocks
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.example.app32
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.stocks/Data/Library/Caches/com.example.app33
+[DEBUG] PERF [Stocks cache: deletion] 0.166s
+[DEBUG] PERF [macOS Help system cache: path scan] 0.019s
+[DEBUG] Cleaning: macOS Help system cache, 8 items
+[DEBUG] === macOS Help system cache ===
+[DEBUG] Risk Level: HIGH, System files or requires admin access
+[DEBUG] Item count: 8
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [macOS Help system cache: size calc] 0.058s
+[DEBUG] SQLite user cache handle not conclusively idle, keep: /Users/demo/Library/Caches/com.apple.helpd/Cache.db
+[DEBUG] SQLite user cache handle not conclusively idle, keep: /Users/demo/Library/Caches/com.apple.helpd/Cache.db-shm
+[DEBUG] SQLite user cache handle not conclusively idle, keep: /Users/demo/Library/Caches/com.apple.helpd/Cache.db-wal
+[DEBUG] PERF [macOS Help system cache: deletion] 0.193s
+  ○ macOS Help system cache · 5 items, 33.6MB dry
+[DEBUG] PERF [Maps geo tile cache: path scan] 0.022s
+[DEBUG] Cleaning: Maps geo tile cache, 5 items
+[DEBUG] === Maps geo tile cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 5
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Maps geo tile cache: size calc] 0.064s
+[DEBUG] PERF [Maps geo tile cache: deletion] 0.050s
+  ○ Maps geo tile cache · 5 items, 52.0MB dry
+[DEBUG] PERF [Music album art cache: path scan] 0.008s
+[DEBUG] Cleaning: Music album art cache, 1 items
+[DEBUG] === Music album art cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 1
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Music album art cache: size calc] 0.006s
+[DEBUG] Container cache handle not conclusively idle, keep: /Users/demo/Library/Containers/com.apple.AMPArtworkAgent/Data/Library/Caches/com.apple.AMPArtworkAgent
+[DEBUG] PERF [Music album art cache: deletion] 0.157s
+[DEBUG] PERF [CoreDevice service cache: path scan] 0.007s
+[DEBUG] Cleaning: CoreDevice service cache, 1 items
+[DEBUG] === CoreDevice service cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 1
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [CoreDevice service cache: size calc] 0.006s
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/com.example.app34 (com.apple.CoreDevice.CoreDeviceService)
+[DEBUG] PERF [CoreDevice service cache: deletion] 0.266s
+[DEBUG] PERF [Apple Media Services cache: path scan] 0.023s
+[DEBUG] Cleaning: Apple Media Services cache, 6 items
+[DEBUG] === Apple Media Services cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 6
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Apple Media Services cache: size calc] 0.049s
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.AppleMediaServices/DynamicUI (com.apple.AppleMediaServices)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.AppleMediaServices/Engagement (com.apple.AppleMediaServices)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.AppleMediaServices/Metrics (com.apple.AppleMediaServices)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.AppleMediaServices/PaymentSheetsUI (com.apple.AppleMediaServices)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.AppleMediaServices/Storage (com.apple.AppleMediaServices)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.AppleMediaServices/sap-setup-cert.txt (com.apple.AppleMediaServices)
+[DEBUG] PERF [Apple Media Services cache: deletion] 0.143s
+[DEBUG] PERF [Duet Expert cache: path scan] 0.011s
+[DEBUG] Cleaning: Duet Expert cache, 0 items
+[DEBUG] PERF [Parsecd cache: path scan] 0.015s
+[DEBUG] Cleaning: Parsecd cache, 4 items
+[DEBUG] === Parsecd cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 4
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Parsecd cache: size calc] 0.038s
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.parsecd/Cohorts (com.apple.parsecd)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.parsecd/CustomFeedback (com.apple.parsecd)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.parsecd/bag.plist (com.apple.parsecd)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.parsecd/installed_app_whitelist_url (com.apple.parsecd)
+[DEBUG] PERF [Parsecd cache: deletion] 0.126s
+[DEBUG] PERF [Apple Python cache: path scan] 0.014s
+[DEBUG] Cleaning: Apple Python cache, 4 items
+[DEBUG] === Apple Python cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 4
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Apple Python cache: size calc] 0.139s
+[DEBUG] PERF [Apple Python cache: deletion] 0.132s
+  ○ Apple Python cache · 4 items, 37.2MB dry
+  ○ Sandboxed app caches · 766KB dry
+  ○ Group Containers logs/caches · 3.1MB dry
+  ○ Handoff clipboard cache · 12KB dry
+[DEBUG] PERF [cleanup step: clean_app_caches] 86.479s
+
+➤ Browsers
+[DEBUG] PERF [Safari cache: path scan] 0.011s
+[DEBUG] Cleaning: Safari cache, 2 items
+[DEBUG] === Safari cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 2
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Safari cache: size calc] 0.006s
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.Safari/RemoteNotifications (com.apple.Safari)
+[DEBUG] Live user cache owner running, keep: /Users/demo/Library/Caches/com.apple.Safari/WebKitCache (com.apple.Safari)
+[DEBUG] PERF [Safari cache: deletion] 0.071s
+[DEBUG] Deferred cleanup while active: Chrome
+[DEBUG] Keeping Chrome Service Worker cache, its owner is running: /Users/demo/Library/Application Support/Google/Chrome/Default/Service Worker/CacheStorage
+[DEBUG] Keeping Chrome Service Worker cache, its owner is running: /Users/demo/Library/Application Support/Google/Chrome/Profile 4/Service Worker/CacheStorage
+[DEBUG] PERF [cleanup step: clean_browsers] 0.472s
+  ✓ Nothing to clean
+
+➤ Cloud & Office
+[DEBUG] Cleaning cloud storage caches...
+[DEBUG] Cleaning office application caches...
+[DEBUG] Cleaning Word container cache...
+[DEBUG] PERF [Microsoft Word temp files: path scan] 0.015s
+[DEBUG] Cleaning: Microsoft Word temp files, 5 items
+[DEBUG] === Microsoft Word temp files ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 5
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Microsoft Word temp files: size calc] 0.105s
+[DEBUG] PERF [Microsoft Word temp files: deletion] 0.048s
+[DEBUG] Cleaning Excel container cache...
+[DEBUG] PERF [cleanup step: run_cloud_and_office_cleanup] 0.359s
+[DEBUG] PERF [cleanup step: run_cloud_and_office_cleanup] 0.379s
+  ✓ Nothing to clean
+
+➤ Developer tools
+[DEBUG] Starting developer cleanup step: clean_dev_npm
+  ○ npm cache · would clean
+[DEBUG] PERF [npm cache directory: path scan] 0.015s
+[DEBUG] Cleaning: npm cache directory, 3 items
+[DEBUG] === npm cache directory ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 3
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [npm cache directory: size calc] 0.007s
+[DEBUG] PERF [npm cache directory: deletion] 0.283s
+  ○ npm cache directory · 3 items, 216.7MB dry
+[DEBUG] PERF [npm logs: path scan] 0.024s
+[DEBUG] Cleaning: npm logs, 12 items
+[DEBUG] === npm logs ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 12
+[DEBUG] Files to be removed: Showing first 10 of 12 files
+[DEBUG] PERF [npm logs: size calc] 0.048s
+[DEBUG] PERF [npm logs: deletion] 0.107s
+  ○ npm logs · 12 items, 49KB dry
+  ○ pnpm cache · would clean
+  ○ Corepack cache · would clean
+  ○ bun cache · would clean
+[DEBUG] PERF [Yarn v1 cache: path scan] 0.008s
+[DEBUG] Cleaning: Yarn v1 cache, 1 items
+[DEBUG] === Yarn v1 cache ===
+[DEBUG] Risk Level: LOW, Cache/log files, automatically regenerated
+[DEBUG] Item count: 1
+[DEBUG] Files to be removed: All files listed below
+[DEBUG] PERF [Yarn v1 cache: size calc] 0.007s
+[DEBUG] PERF [Yarn v1 cache: deletion] 0.032s
+[DEBUG] PERF [developer cleanup step: clean_dev_npm] 2.347s
+[DEBUG] Starting developer cleanup step: clean_dev_python
+  ○ pip cache · would clean
+  ○ uv cache · would clean
+[DEBUG] PERF [developer cleanup step: clean_dev_python] 0.723s
+[DEBUG] Starting developer cleanup step: clean_dev_go
+  ○ Go module cache · would clean
+  ○ Go build cache · would clean
+[DEBUG] PERF [developer cleanup step: clean_dev_go] 0.244s
+[DEBUG] Starting developer cleanup step: clean_dev_mise

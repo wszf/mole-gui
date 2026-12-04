@@ -1,0 +1,8 @@
+build/
+*.xcodeproj/
+DerivedData/
+.DS_Store
+ops/prompts/
+ops/logs/
+
+ops/hc-stage.sh

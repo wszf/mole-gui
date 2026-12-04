@@ -1,0 +1,127 @@
+{
+  "scan_status": "partial",
+  "path": "/",
+  "overview": true,
+  "entries": [
+    {
+      "scan_status": "complete",
+      "name": "Applications",
+      "path": "/Applications",
+      "size": 27870965760,
+      "is_dir": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "Gradle Cache",
+      "path": "/Users/demo/.gradle/caches",
+      "size": 7281438720,
+      "is_dir": true,
+      "insight": true,
+      "cleanable": true
+    },
+    {
+      "scan_status": "partial",
+      "name": "System Library",
+      "path": "/Library",
+      "size": 5168701440,
+      "is_dir": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "Spotify Cache",
+      "path": "/Users/demo/Library/Application Support/Spotify/PersistentCache",
+      "size": 803335372,
+      "is_dir": true,
+      "insight": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "System Logs",
+      "path": "/Users/demo/Library/Logs",
+      "size": 647604062,
+      "is_dir": true,
+      "insight": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "Homebrew Cache",
+      "path": "/Users/demo/Library/Caches/Homebrew",
+      "size": 463806464,
+      "is_dir": true,
+      "insight": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "Xcode DerivedData",
+      "path": "/Users/demo/Library/Developer/Xcode/DerivedData",
+      "size": 167731200,
+      "is_dir": true,
+      "insight": true,
+      "cleanable": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "Old Downloads (90d+)",
+      "path": "/Users/demo/Downloads",
+      "size": 91795447,
+      "is_dir": true,
+      "insight": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "Xcode Archives",
+      "path": "/Users/demo/Library/Developer/Xcode/Archives",
+      "size": 90116096,
+      "is_dir": true,
+      "insight": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "uv Cache",
+      "path": "/Users/demo/.cache/uv",
+      "size": 27664384,
+      "is_dir": true,
+      "insight": true,
+      "cleanable": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "pip Cache",
+      "path": "/Users/demo/Library/Caches/pip",
+      "size": 26705920,
+      "is_dir": true,
+      "insight": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "iOS Backups",
+      "path": "/Users/demo/Library/Application Support/MobileSync/Backup",
+      "size": 6447602,
+      "is_dir": true,
+      "insight": true
+    },
+    {
+      "scan_status": "unavailable",
+      "name": "Home",
+      "path": "/Users/demo",
+      "size": 0,
+      "is_dir": true
+    },
+    {
+      "scan_status": "unavailable",
+      "name": "User Library",
+      "path": "/Users/demo/Library",
+      "size": 0,
+      "is_dir": true
+    },
+    {
+      "scan_status": "unavailable",
+      "name": "Xcode Simulators",
+      "path": "/Users/demo/Library/Developer/CoreSimulator/Devices",
+      "size": 0,
+      "is_dir": true,
+      "insight": true
+    }
+  ],
+  "total_size": 42646312467
+}
