@@ -125,6 +125,9 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             case .overview:
                 return appState.statusStore.snapshot != nil && (appState.cleanStore.report?.sections.count ?? 0) >= 2 && (appState.cleanStore.report?.totalCategoryCount ?? 0) >= 3
             case .clean:
+                if appState.launchOptions.showConfirmSheet {
+                    return appState.pendingConfirmation != nil && (appState.cleanStore.report?.totalCategoryCount ?? 0) > 0
+                }
                 return (appState.cleanStore.report?.sections.count ?? 0) >= 2 && ((appState.cleanStore.report?.totalCategoryCount ?? 0) >= 4 || !appState.cleanStore.isScanning)
             case .analyze:
                 return appState.analyzeStore.snapshot != nil && !appState.analyzeStore.isScanning
@@ -147,6 +150,11 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             break
         }
         try? await Task.sleep(for: .milliseconds(350))
+    }
+
+    // Ensure DEBUG confirmation preview matches the latest live dry-run report byte-for-byte.
+    if appState.launchOptions.showConfirmSheet, let freshReq = appState.cleanStore.buildConfirmationRequest() {
+        appState.pendingConfirmation = freshReq
     }
 
     let scheme: ColorScheme = (appState.appearance == .light) ? .light : .dark

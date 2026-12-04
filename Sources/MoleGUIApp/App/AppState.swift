@@ -129,7 +129,9 @@ final class AppState {
             }
             #if DEBUG
             if launchOptions.showConfirmSheet {
-                presentPreviewConfirmationForDebug()
+                Task { [weak self] in
+                    await self?.presentLivePreviewConfirmationForDebug()
+                }
             }
             #endif
         case .analyze:
@@ -259,28 +261,43 @@ final class AppState {
     }
 
     #if DEBUG
-    private func presentPreviewConfirmationForDebug() {
-        let req = DestructiveConfirmationRequest(
-            title: "确认清理？",
-            subtitle: "将由 Mole CLI 执行用户级缓存与日志清理（不会使用 sudo）",
-            commandDisplay: "mo clean",
-            arguments: ["clean"],
-            estimatedBytes: 2_690_000_000,
-            estimatedDisplay: "2.69 GB+",
-            categories: [
-                "User app cache · 50 项 · 314 MB",
-                "User app logs · 123 项 · 618 MB",
-                "Geod temp files · 4,954 项 · 1.11 GB",
-                "Messages preview attachment cache · 125 项 · 166 MB",
-                "npm cache directory · 3 项 · 217 MB",
-            ],
-            deletionBehavior: .permanent,
-            confirmButtonLabel: "确认清理 2.69 GB+",
-            warningNote: "Mole 1.75 不支持单独勾选子分类，将清理全部符合白名单规则的用户级可清理项。"
-        )
-        // DEBUG preview hook: never executes any real destructive command!
-        requestConfirmation(req) { [weak self] in
-            self?.showToast("调试预览模式：已拦截真实清理命令")
+    /// Builds the confirmation sheet strictly from the live dry-run `cleanStore.report`
+    /// so every number matches the page behind it (never fabricating fake sizes).
+    private func presentLivePreviewConfirmationForDebug() async {
+        // Wait for the real dry-run scan to produce at least one category (up to 15s)
+        let deadline = Date().addingTimeInterval(15.0)
+        while Date() < deadline {
+            if let report = cleanStore.report, report.totalCategoryCount > 0 {
+                break
+            }
+            if !cleanStore.isScanning {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+
+        if let liveRequest = cleanStore.buildConfirmationRequest() {
+            // DEBUG preview hook: displays real dry-run data, but intercepts confirm so nothing destructive ever runs.
+            requestConfirmation(liveRequest) { [weak self] in
+                self?.showToast("调试预览模式：已拦截真实清理命令")
+            }
+        } else {
+            // Only reached if the real dry-run scan yielded 0 items; clearly labeled as debug sample.
+            let fallback = DestructiveConfirmationRequest(
+                title: "确认清理？（调试示例数据）",
+                subtitle: "当前实机预览暂无可清理项，以下为调试示例占位视图",
+                commandDisplay: "mo clean",
+                arguments: ["clean"],
+                estimatedBytes: 0,
+                estimatedDisplay: "0 B（调试示例）",
+                categories: ["当前无待清理项目（调试示例数据）"],
+                deletionBehavior: .permanent,
+                confirmButtonLabel: "确认清理（调试示例）",
+                warningNote: "此弹窗为调试钩子占位预览，点击确认不会执行任何真实删除。"
+            )
+            requestConfirmation(fallback) { [weak self] in
+                self?.showToast("调试预览模式：已拦截真实清理命令")
+            }
         }
     }
     #endif
