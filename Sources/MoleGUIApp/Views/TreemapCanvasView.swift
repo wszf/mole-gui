@@ -13,28 +13,33 @@ struct TreemapCanvasView: View {
         let palette = MolePalette(colorScheme: colorScheme)
 
         GeometryReader { geo in
-            let bounds = CGRect(origin: .zero, size: geo.size)
-            let tiles = SquarifiedTreemap.layout(entries: entries, in: bounds, maxTiles: 40)
+            let validSize = geo.size.width.isFinite && geo.size.height.isFinite
+                && geo.size.width > 2 && geo.size.height > 2
+            let bounds = validSize ? CGRect(origin: .zero, size: geo.size) : .zero
+            let tiles = validSize ? SquarifiedTreemap.layout(entries: entries, in: bounds, maxTiles: 40) : []
 
             ZStack(alignment: .topLeading) {
                 ForEach(tiles) { tile in
-                    treemapTileView(tile: tile, palette: palette)
+                    if let insetRect = tile.safeInsetRect(maxInset: 2.5, minimumDimension: 1.5) {
+                        treemapTileView(tile: tile, insetRect: insetRect, palette: palette)
+                    }
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            .frame(width: max(0, geo.size.width.isFinite ? geo.size.width : 0),
+                   height: max(0, geo.size.height.isFinite ? geo.size.height : 0))
         }
     }
 
-    private func treemapTileView(tile: TreemapTile, palette: MolePalette) -> some View {
+    private func treemapTileView(tile: TreemapTile, insetRect: CGRect, palette: MolePalette) -> some View {
         let isHovered = hoveredEntry?.id == tile.id
-        let insetRect = tile.rect.insetBy(dx: 2.5, dy: 2.5)
-        let w = max(0, insetRect.width)
-        let h = max(0, insetRect.height)
+        let w = insetRect.width
+        let h = insetRect.height
         let baseColor = tile.entry.scanStatus == .unavailable
             ? (colorScheme == .dark ? Color(hex: 0x5B5E78) : Color(hex: 0x696D88))
             : palette.chartColor(at: tile.colorIndex)
         let isUnmeasured = tile.entry.scanStatus != .complete
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let cornerRadius = min(10, min(w, h) * 0.35)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         return ZStack(alignment: .topLeading) {
             // Fill gradient
@@ -51,7 +56,7 @@ struct TreemapCanvasView: View {
                 )
 
             // Gray diagonal hatching for partial / unavailable entries (DESIGN.md 4.2)
-            if isUnmeasured {
+            if isUnmeasured && w >= 6 && h >= 6 {
                 DiagonalStripePattern(
                     stripeColor: Color.white.opacity(tile.entry.scanStatus == .unavailable ? 0.24 : 0.16),
                     spacing: 10,
@@ -61,11 +66,13 @@ struct TreemapCanvasView: View {
             }
 
             // Inner glass border
-            shape
-                .strokeBorder(
-                    isHovered ? Color.white.opacity(0.85) : Color.white.opacity(0.22),
-                    lineWidth: isHovered ? 2 : 1
-                )
+            if w >= 4 && h >= 4 {
+                shape
+                    .strokeBorder(
+                        isHovered ? Color.white.opacity(0.85) : Color.white.opacity(0.22),
+                        lineWidth: isHovered ? 2 : 1
+                    )
+            }
 
             // Label content scaled gracefully to tile size
             if w > 64 && h > 36 {

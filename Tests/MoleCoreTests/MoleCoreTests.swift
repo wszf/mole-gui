@@ -292,6 +292,68 @@ final class MoleCoreTests: XCTestCase {
         XCTAssertEqual(tiles.filter { $0.entry.scanStatus == .unavailable }.count, 3)
     }
 
+    func testSquarifiedTreemapDegenerateTinyTilesNeverProduceNullOrInfiniteInset() {
+        // Reproduces the real-world crash condition: a 79 GB entry next to tiny MB/KB entries and size-0 unavailable entries.
+        let entries: [AnalyzeEntry] = [
+            AnalyzeEntry(scanStatus: .complete, name: "Xcode Simulators", path: "/Users/test/Devices", size: 79_356_948_480, isDir: true),
+            AnalyzeEntry(scanStatus: .complete, name: "Applications", path: "/Applications", size: 27_870_965_760, isDir: true),
+            AnalyzeEntry(scanStatus: .complete, name: "Gradle Cache", path: "/Users/test/.gradle", size: 7_281_438_720, isDir: true),
+            AnalyzeEntry(scanStatus: .partial, name: "System Library", path: "/Library", size: 5_168_701_440, isDir: true),
+            AnalyzeEntry(scanStatus: .complete, name: "iOS Backups", path: "/Users/test/Backup", size: 6_447_602, isDir: true),
+            AnalyzeEntry(scanStatus: .complete, name: "Tiny Cache", path: "/Users/test/Tiny", size: 12_000, isDir: true),
+            AnalyzeEntry(scanStatus: .complete, name: "Single Byte", path: "/Users/test/Byte", size: 1, isDir: false),
+            AnalyzeEntry(scanStatus: .unavailable, name: "Home", path: "/Users/test", size: 0, isDir: true),
+            AnalyzeEntry(scanStatus: .unavailable, name: "User Library", path: "/Users/test/Library", size: 0, isDir: true),
+        ]
+
+        for bounds in [
+            CGRect(x: 0, y: 0, width: 850, height: 390),
+            CGRect(x: 0, y: 0, width: 120, height: 60),
+            CGRect(x: 0, y: 0, width: 4, height: 4),
+            CGRect.zero,
+            CGRect.null,
+        ] {
+            let tiles = SquarifiedTreemap.layout(entries: entries, in: bounds)
+            for tile in tiles {
+                XCTAssertFalse(tile.rect.isNull)
+                XCTAssertFalse(tile.rect.isInfinite)
+                XCTAssertTrue(tile.rect.origin.x.isFinite && tile.rect.origin.y.isFinite)
+                XCTAssertTrue(tile.rect.width.isFinite && tile.rect.height.isFinite)
+                XCTAssertGreaterThanOrEqual(tile.rect.width, 0)
+                XCTAssertGreaterThanOrEqual(tile.rect.height, 0)
+
+                if let inset = tile.safeInsetRect(maxInset: 2.5, minimumDimension: 1.5) {
+                    XCTAssertFalse(inset.isNull)
+                    XCTAssertFalse(inset.isInfinite)
+                    XCTAssertTrue(inset.midX.isFinite && inset.midY.isFinite)
+                    XCTAssertGreaterThanOrEqual(inset.width, 0.5)
+                    XCTAssertGreaterThanOrEqual(inset.height, 0.5)
+                }
+            }
+        }
+
+        // Explicitly verify a sliver rect narrower than 5pt never yields CGRect.null or infinite midX/midY
+        let sliver = TreemapTile(
+            entry: entries[4],
+            rect: CGRect(x: 100, y: 20, width: 3.0, height: 40.0),
+            colorIndex: 0,
+            share: 0.0001
+        )
+        let inset = sliver.safeInsetRect(maxInset: 2.5, minimumDimension: 1.5)
+        XCTAssertNotNil(inset)
+        XCTAssertTrue(inset!.midX.isFinite && inset!.midY.isFinite)
+        XCTAssertGreaterThan(inset!.width, 0)
+
+        // Sub-pixel sliver should safely return nil instead of null/infinite
+        let subPixel = TreemapTile(
+            entry: entries[6],
+            rect: CGRect(x: 100, y: 20, width: 0.4, height: 10.0),
+            colorIndex: 0,
+            share: 0.0
+        )
+        XCTAssertNil(subPixel.safeInsetRect(maxInset: 2.5, minimumDimension: 1.5))
+    }
+
     // MARK: - Safety Guards & Mock Runner
 
     func testExternalVolumeSafetyGuards() async {

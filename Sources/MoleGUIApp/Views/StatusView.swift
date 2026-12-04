@@ -158,10 +158,12 @@ struct StatusView: View {
 
                     HStack(alignment: .bottom, spacing: 5) {
                         ForEach(Array(snap.cpu.perCore.enumerated()), id: \.offset) { idx, pct in
-                            let clamped = min(max(pct / 100.0, 0.04), 1.0)
-                            let isHigh = pct >= 80
+                            let safePct = pct.isFinite ? pct : 0
+                            let clamped = min(max(safePct / 100.0, 0.04), 1.0)
+                            let isHigh = safePct >= 80
                             VStack(spacing: 3) {
                                 GeometryReader { g in
+                                    let h = (g.size.height.isFinite && g.size.height > 0) ? g.size.height : 0
                                     VStack {
                                         Spacer(minLength: 0)
                                         RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -174,7 +176,7 @@ struct StatusView: View {
                                                     endPoint: .bottom
                                                 )
                                             )
-                                            .frame(height: max(4, g.size.height * clamped))
+                                            .frame(height: min(h, max(h > 0 ? 4 : 0, h * clamped)))
                                     }
                                 }
                                 .frame(height: 68)
@@ -282,6 +284,8 @@ struct StatusView: View {
                         }
 
                         GeometryReader { g in
+                            let w = (g.size.width.isFinite && g.size.width > 0) ? g.size.width : 0
+                            let safePct = pct.isFinite ? min(max(pct, 0), 1) : 0
                             ZStack(alignment: .leading) {
                                 Capsule().fill(palette.bgSubtleSurface)
                                 Capsule()
@@ -290,7 +294,7 @@ struct StatusView: View {
                                             ? LinearGradient(colors: [Color(hex: 0xFF8A2B), palette.accentOrange], startPoint: .leading, endPoint: .trailing)
                                             : LinearGradient(colors: [palette.accentStart, palette.accentCyan], startPoint: .leading, endPoint: .trailing)
                                     )
-                                    .frame(width: max(8, g.size.width * pct))
+                                    .frame(width: min(w, max(w > 0 ? 8 : 0, w * safePct)))
                             }
                         }
                         .frame(height: 8)

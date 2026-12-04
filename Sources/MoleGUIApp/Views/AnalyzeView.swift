@@ -337,11 +337,13 @@ struct AnalyzeView: View {
             // Mini share bar
             if entry.scanStatus != .unavailable {
                 GeometryReader { g in
+                    let w = (g.size.width.isFinite && g.size.width > 0) ? g.size.width : 0
+                    let safeShare = share.isFinite ? min(max(share, 0), 1) : 0
                     ZStack(alignment: .leading) {
                         Capsule().fill(palette.bgSubtleSurface)
                         Capsule()
                             .fill(barColor)
-                            .frame(width: max(4, g.size.width * min(1, share)))
+                            .frame(width: min(w, max(w > 0 ? 4 : 0, w * safeShare)))
                     }
                 }
                 .frame(width: 90, height: 6)

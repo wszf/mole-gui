@@ -13,7 +13,32 @@ public struct TreemapTile: Identifiable, Sendable, Equatable {
         self.entry = entry
         self.rect = rect
         self.colorIndex = colorIndex
-        self.share = share
+        self.share = share.isFinite ? min(max(share, 0), 1) : 0
+    }
+
+    /// Returns a guaranteed finite, non-null inset rectangle safe for SwiftUI `.frame`/`.position` and `CALayer`.
+    /// Returns `nil` for degenerate or sub-point tiles so views can skip them cleanly without crashing.
+    public func safeInsetRect(maxInset: CGFloat = 2.5, minimumDimension: CGFloat = 1.0) -> CGRect? {
+        guard !rect.isNull, !rect.isInfinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.size.width >= minimumDimension, rect.size.height >= minimumDimension
+        else {
+            return nil
+        }
+        let safeMax = max(0, maxInset.isFinite ? maxInset : 0)
+        let dx = min(safeMax, rect.size.width * 0.25)
+        let dy = min(safeMax, rect.size.height * 0.25)
+        let inset = rect.insetBy(dx: dx, dy: dy)
+        guard !inset.isNull, !inset.isInfinite,
+              inset.origin.x.isFinite, inset.origin.y.isFinite,
+              inset.size.width.isFinite, inset.size.height.isFinite,
+              inset.midX.isFinite, inset.midY.isFinite,
+              inset.size.width >= 0.5, inset.size.height >= 0.5
+        else {
+            return nil
+        }
+        return inset
     }
 }
 
@@ -22,7 +47,14 @@ public struct TreemapTile: Identifiable, Sendable, Equatable {
 /// so they remain visible and honestly rendered with diagonal stripes rather than disappearing.
 public enum SquarifiedTreemap {
     public static func layout(entries: [AnalyzeEntry], in bounds: CGRect, maxTiles: Int = 40) -> [TreemapTile] {
-        guard bounds.width > 2, bounds.height > 2, !entries.isEmpty else { return [] }
+        guard !bounds.isNull, !bounds.isInfinite,
+              bounds.origin.x.isFinite, bounds.origin.y.isFinite,
+              bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width > 2, bounds.height > 2,
+              !entries.isEmpty
+        else {
+            return []
+        }
 
         let measured = entries
             .filter { $0.size > 0 }
@@ -31,13 +63,8 @@ public enum SquarifiedTreemap {
 
         let measuredTotal = measured.reduce(Double(0)) { $0 + Double($1.size) }
 
-        // Give unavailable entries a small honest floor area (max 12% of total combined) so users see them.
-        let floorWeight: Double
-        if measuredTotal > 0 {
-            floorWeight = max(1, (measuredTotal * 0.03))
-        } else {
-            floorWeight = 1
-        }
+        // Give unavailable entries a small honest floor area so users see them clearly.
+        let floorWeight: Double = measuredTotal > 0 ? max(1, measuredTotal * 0.03) : 1
 
         struct WeightedItem {
             let entry: AnalyzeEntry
@@ -55,16 +82,26 @@ public enum SquarifiedTreemap {
         }
 
         let totalWeight = items.reduce(0.0) { $0 + $1.weight }
-        guard totalWeight > 0 else { return [] }
+        guard totalWeight.isFinite, totalWeight > 0 else { return [] }
 
-        let totalArea = Double(bounds.width * bounds.height)
-        var scaled: [(WeightedItem, Double)] = items.map { ($0, ($0.weight / totalWeight) * totalArea) }
+        let totalArea = Double(bounds.width) * Double(bounds.height)
+        guard totalArea.isFinite, totalArea > 0 else { return [] }
+
+        var scaled: [(WeightedItem, Double)] = items.compactMap { item in
+            let area = (item.weight / totalWeight) * totalArea
+            guard area.isFinite, area > 0 else { return nil }
+            return (item, area)
+        }
 
         var result: [TreemapTile] = []
         var remainingRect = bounds
 
-        while !scaled.isEmpty, remainingRect.width > 0.5, remainingRect.height > 0.5 {
+        while !scaled.isEmpty,
+              remainingRect.width.isFinite, remainingRect.height.isFinite,
+              remainingRect.width > 0.5, remainingRect.height > 0.5 {
             let shortSide = Double(min(remainingRect.width, remainingRect.height))
+            guard shortSide.isFinite, shortSide > 0.1 else { break }
+
             var row: [(WeightedItem, Double)] = [scaled.removeFirst()]
             var rowSum = row[0].1
 
@@ -80,19 +117,26 @@ public enum SquarifiedTreemap {
                 }
             }
 
-            // Lay out `row` along the short side of `remainingRect`.
+            guard rowSum.isFinite, rowSum > 0 else { continue }
             let horizontalStrip = remainingRect.width >= remainingRect.height
-            let stripThickness = CGFloat(rowSum / max(shortSide, 0.001))
+            let rawThickness = rowSum / shortSide
+            guard rawThickness.isFinite, rawThickness > 0 else { break }
+            let stripThickness = CGFloat(rawThickness)
 
             if horizontalStrip {
-                // Vertical column on the left of remainingRect
                 let colWidth = min(remainingRect.width, stripThickness)
+                guard colWidth.isFinite, colWidth > 0 else { break }
                 var y = remainingRect.minY
                 for (item, area) in row {
-                    let h = colWidth > 0 ? min(remainingRect.maxY - y, CGFloat(area) / colWidth) : 0
-                    let tileRect = CGRect(x: remainingRect.minX, y: y, width: colWidth, height: max(0, h))
-                    let share = measuredTotal > 0 ? Double(item.entry.size) / measuredTotal : 0
-                    result.append(TreemapTile(entry: item.entry, rect: tileRect, colorIndex: item.colorIndex, share: share))
+                    let rawH = CGFloat(area) / colWidth
+                    let h = rawH.isFinite ? max(0, min(remainingRect.maxY - y, rawH)) : 0
+                    if h > 0, y.isFinite, colWidth > 0 {
+                        let tileRect = CGRect(x: remainingRect.minX, y: y, width: colWidth, height: h)
+                        if !tileRect.isNull, tileRect.width.isFinite, tileRect.height.isFinite {
+                            let share = measuredTotal > 0 ? Double(item.entry.size) / measuredTotal : 0
+                            result.append(TreemapTile(entry: item.entry, rect: tileRect, colorIndex: item.colorIndex, share: share))
+                        }
+                    }
                     y += h
                 }
                 remainingRect = CGRect(
@@ -102,14 +146,19 @@ public enum SquarifiedTreemap {
                     height: remainingRect.height
                 )
             } else {
-                // Horizontal row on the top of remainingRect
                 let rowHeight = min(remainingRect.height, stripThickness)
+                guard rowHeight.isFinite, rowHeight > 0 else { break }
                 var x = remainingRect.minX
                 for (item, area) in row {
-                    let w = rowHeight > 0 ? min(remainingRect.maxX - x, CGFloat(area) / rowHeight) : 0
-                    let tileRect = CGRect(x: x, y: remainingRect.minY, width: max(0, w), height: rowHeight)
-                    let share = measuredTotal > 0 ? Double(item.entry.size) / measuredTotal : 0
-                    result.append(TreemapTile(entry: item.entry, rect: tileRect, colorIndex: item.colorIndex, share: share))
+                    let rawW = CGFloat(area) / rowHeight
+                    let w = rawW.isFinite ? max(0, min(remainingRect.maxX - x, rawW)) : 0
+                    if w > 0, x.isFinite, rowHeight > 0 {
+                        let tileRect = CGRect(x: x, y: remainingRect.minY, width: w, height: rowHeight)
+                        if !tileRect.isNull, tileRect.width.isFinite, tileRect.height.isFinite {
+                            let share = measuredTotal > 0 ? Double(item.entry.size) / measuredTotal : 0
+                            result.append(TreemapTile(entry: item.entry, rect: tileRect, colorIndex: item.colorIndex, share: share))
+                        }
+                    }
                     x += w
                 }
                 remainingRect = CGRect(
@@ -128,11 +177,14 @@ public enum SquarifiedTreemap {
         guard !rowAreas.isEmpty, rowSum > 0, shortSide > 0 else { return .infinity }
         let s2 = shortSide * shortSide
         let sum2 = rowSum * rowSum
+        guard s2.isFinite, sum2.isFinite, sum2 > 0 else { return .infinity }
         var worst = 0.0
         for a in rowAreas where a > 0 {
             let r1 = (s2 * a) / sum2
             let r2 = sum2 / (s2 * a)
-            worst = max(worst, max(r1, r2))
+            if r1.isFinite && r2.isFinite {
+                worst = max(worst, max(r1, r2))
+            }
         }
         return worst
     }

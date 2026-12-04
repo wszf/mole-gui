@@ -238,7 +238,8 @@ struct GradientDiskRing: View {
     @State private var shimmerPhase: Double = 0
 
     private var clampedFraction: Double {
-        min(max(usedFraction, 0), 1)
+        guard usedFraction.isFinite else { return 0 }
+        return min(max(usedFraction, 0), 1)
     }
 
     private var displayFraction: Double {
@@ -387,7 +388,8 @@ struct SidebarDiskFooter: View {
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
-        let pct = min(max((disk?.usedPercent ?? 0) / 100.0, 0), 1)
+        let rawPct = (disk?.usedPercent ?? 0) / 100.0
+        let pct = rawPct.isFinite ? min(max(rawPct, 0), 1) : 0
         let isCritical = pct >= 0.90
         let freeText = disk.map { ByteSizeParser.formatDecimal($0.free) } ?? "--"
         let totalText = disk.map { ByteSizeParser.formatDecimal($0.total) } ?? "--"
@@ -566,7 +568,13 @@ struct DiagonalStripePattern: View {
 
     var body: some View {
         Canvas { ctx, size in
+            guard size.width.isFinite, size.height.isFinite,
+                  size.width > 0, size.height > 0,
+                  spacing.isFinite, spacing >= 1.0,
+                  lineWidth.isFinite, lineWidth > 0
+            else { return }
             let maxDim = size.width + size.height
+            guard maxDim.isFinite else { return }
             var path = Path()
             var x: CGFloat = -size.height
             while x < maxDim {
@@ -764,19 +772,20 @@ struct FlowingProgressBar: View {
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
         GeometryReader { geo in
-            let w = geo.size.width
+            let w = (geo.size.width.isFinite && geo.size.width > 0) ? geo.size.width : 0
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
                     .fill(palette.bgSubtleSurface)
                 if let progress {
+                    let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
                     Capsule(style: .continuous)
                         .fill(LinearGradient(colors: [palette.accentStart, palette.accentEnd, palette.accentCyan], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(8, w * min(max(progress, 0), 1)))
-                        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: progress)
-                } else {
+                        .frame(width: min(w, max(w > 0 ? 8 : 0, w * safeProgress)))
+                        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: safeProgress)
+                } else if w > 0 {
                     Capsule(style: .continuous)
                         .fill(LinearGradient(colors: [palette.accentStart, palette.accentCyan, palette.accentEnd], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(60, w * 0.36))
+                        .frame(width: min(w, max(60, w * 0.36)))
                         .offset(x: reduceMotion ? w * 0.32 : phase * w)
                         .onAppear {
                             guard !reduceMotion else { return }
