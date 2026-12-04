@@ -1,0 +1,105 @@
+import Foundation
+import MoleCore
+import SwiftUI
+
+enum NavigationPage: String, CaseIterable, Identifiable, Hashable {
+    case overview
+    case clean
+    case uninstall
+    case analyze
+    case purge
+    case installer
+    case optimize
+    case status
+    case history
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: return "概览"
+        case .clean: return "清理"
+        case .uninstall: return "卸载应用"
+        case .analyze: return "磁盘分析"
+        case .purge: return "项目清理"
+        case .installer: return "安装包"
+        case .optimize: return "系统优化"
+        case .status: return "系统状态"
+        case .history: return "历史记录"
+        case .settings: return "设置"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .overview: return "gauge.with.dots.needle.33percent"
+        case .clean: return "sparkles"
+        case .uninstall: return "square.stack.3d.up.slash"
+        case .analyze: return "square.grid.2x2.fill"
+        case .purge: return "hammer.fill"
+        case .installer: return "shippingbox.fill"
+        case .optimize: return "bolt.shield.fill"
+        case .status: return "waveform.path.ecg"
+        case .history: return "clock.arrow.circlepath"
+        case .settings: return "gearshape.fill"
+        }
+    }
+
+    var iconGradient: [Color] {
+        switch self {
+        case .overview: return [Color(hex: 0x373AAA), Color(hex: 0x6C63FF)]
+        case .clean: return [Color(hex: 0x2B7BFF), Color(hex: 0x3DD6F5)]
+        case .uninstall: return [Color(hex: 0xE24C35), Color(hex: 0xFF8A4C)]
+        case .analyze: return [Color(hex: 0x7A49F8), Color(hex: 0xC855D8)]
+        case .purge: return [Color(hex: 0xEB7C24), Color(hex: 0xFFB020)]
+        case .installer: return [Color(hex: 0x16A394), Color(hex: 0x3DD6F5)]
+        case .optimize: return [Color(hex: 0x22B573), Color(hex: 0x38D9A9)]
+        case .status: return [Color(hex: 0x3D62F5), Color(hex: 0x56CCF2)]
+        case .history: return [Color(hex: 0x5B5E8E), Color(hex: 0x848AC2)]
+        case .settings: return [Color(hex: 0x575466), Color(hex: 0x848AC2)]
+        }
+    }
+
+    static var mainSidebarPages: [NavigationPage] {
+        [.overview, .clean, .uninstall, .analyze, .purge, .installer, .optimize, .status, .history]
+    }
+}
+
+struct LaunchOptions: Sendable {
+    let initialPage: NavigationPage?
+    let forcedAppearance: AppAppearance?
+    let showConfirmSheet: Bool
+
+    static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
+        #if DEBUG
+        var page: NavigationPage?
+        var appearance: AppAppearance?
+        var showConfirm = false
+
+        var idx = 0
+        while idx < arguments.count {
+            let arg = arguments[idx]
+            if arg == "-MoleGUIPage", idx + 1 < arguments.count {
+                page = NavigationPage(rawValue: arguments[idx + 1].lowercased())
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIAppearance", idx + 1 < arguments.count {
+                appearance = AppAppearance(rawValue: arguments[idx + 1].lowercased())
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIShowConfirm" {
+                showConfirm = true
+                idx += 1
+                continue
+            }
+            idx += 1
+        }
+        return LaunchOptions(initialPage: page, forcedAppearance: appearance, showConfirmSheet: showConfirm)
+        #else
+        return LaunchOptions(initialPage: nil, forcedAppearance: nil, showConfirmSheet: false)
+        #endif
+    }
+}

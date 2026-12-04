@@ -1,0 +1,147 @@
+import MoleCore
+import SwiftUI
+
+struct TreemapCanvasView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let entries: [AnalyzeEntry]
+    @Binding var hoveredEntry: AnalyzeEntry?
+    let onDrillDown: (AnalyzeEntry) -> Void
+
+    var body: some View {
+        let palette = MolePalette(colorScheme: colorScheme)
+
+        GeometryReader { geo in
+            let bounds = CGRect(origin: .zero, size: geo.size)
+            let tiles = SquarifiedTreemap.layout(entries: entries, in: bounds, maxTiles: 40)
+
+            ZStack(alignment: .topLeading) {
+                ForEach(tiles) { tile in
+                    treemapTileView(tile: tile, palette: palette)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    private func treemapTileView(tile: TreemapTile, palette: MolePalette) -> some View {
+        let isHovered = hoveredEntry?.id == tile.id
+        let insetRect = tile.rect.insetBy(dx: 2.5, dy: 2.5)
+        let w = max(0, insetRect.width)
+        let h = max(0, insetRect.height)
+        let baseColor = tile.entry.scanStatus == .unavailable
+            ? Color.gray
+            : palette.chartColor(at: tile.colorIndex)
+        let isUnmeasured = tile.entry.scanStatus != .complete
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+
+        return ZStack(alignment: .topLeading) {
+            // Fill gradient
+            shape
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            baseColor.opacity(tile.entry.scanStatus == .unavailable ? 0.35 : (isHovered ? 0.96 : 0.84)),
+                            baseColor.opacity(tile.entry.scanStatus == .unavailable ? 0.22 : (isHovered ? 0.78 : 0.62)),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            // Gray diagonal hatching for partial / unavailable entries (DESIGN.md 4.2)
+            if isUnmeasured {
+                DiagonalStripePattern(
+                    stripeColor: Color.white.opacity(tile.entry.scanStatus == .unavailable ? 0.24 : 0.16),
+                    spacing: 10,
+                    lineWidth: 3
+                )
+                .clipShape(shape)
+            }
+
+            // Inner glass border
+            shape
+                .strokeBorder(
+                    isHovered ? Color.white.opacity(0.85) : Color.white.opacity(0.22),
+                    lineWidth: isHovered ? 2 : 1
+                )
+
+            // Label content scaled gracefully to tile size
+            if w > 64 && h > 36 {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        if tile.entry.isDir {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        Text(tile.entry.name)
+                            .font(.system(size: w > 140 ? 13 : 11.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    if h > 54 {
+                        if tile.entry.scanStatus == .unavailable {
+                            Text("无法测量")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                        } else {
+                            HStack(spacing: 5) {
+                                Text(ByteSizeParser.formatDecimal(tile.entry.size))
+                                    .font(.system(size: w > 140 ? 12.5 : 11, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white.opacity(0.92))
+                                if tile.entry.scanStatus == .partial {
+                                    Text("· 部分测量")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.82))
+                                } else if tile.share >= 0.02 && w > 120 {
+                                    Text(String(format: "%.0f%%", tile.share * 100))
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white.opacity(0.78))
+                                }
+                            }
+                        }
+                    }
+
+                    if h > 82 && tile.entry.cleanable && !tile.entry.isExternalVolume {
+                        Text("可清理洞察")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule(style: .continuous).fill(Color.black.opacity(0.28)))
+                            .padding(.top, 2)
+                    }
+                }
+                .padding(9)
+            }
+        }
+        .frame(width: w, height: h)
+        .shadow(color: isHovered ? baseColor.opacity(0.45) : .clear, radius: 10, x: 0, y: 4)
+        .scaleEffect(isHovered && !reduceMotion ? 1.012 : 1.0)
+        .zIndex(isHovered ? 10 : 1)
+        .position(x: insetRect.midX, y: insetRect.midY)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+        .onHover { hovering in
+            if hovering {
+                hoveredEntry = tile.entry
+            } else if hoveredEntry?.id == tile.id {
+                hoveredEntry = nil
+            }
+        }
+        .onTapGesture(count: 2) {
+            if tile.entry.isDir {
+                onDrillDown(tile.entry)
+            }
+        }
+        .onTapGesture(count: 1) {
+            hoveredEntry = tile.entry
+        }
+        .help("\(tile.entry.name) — \(tile.entry.path)")
+    }
+}
