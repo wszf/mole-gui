@@ -1,8 +1,13 @@
 import AppKit
+import MoleCore
 import SwiftUI
 
 final class MoleAppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (@MainActor () -> Void)?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MoleProcessRegistry.shared.installTerminationHandlers()
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
@@ -12,6 +17,7 @@ final class MoleAppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             onTerminate?()
         }
+        MoleProcessRegistry.shared.terminateAllSynchronously()
     }
 }
 
@@ -173,6 +179,7 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
     }
 
     appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
     appState.pendingConfirmation = nil
     try? await Task.sleep(for: .milliseconds(150))
     exit(0)

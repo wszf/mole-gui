@@ -25,6 +25,15 @@ final class UninstallStore {
         apps.filter { selectedAppIDs.contains($0.id) }
     }
 
+    func cancel() {
+        listTask?.cancel()
+        listTask = nil
+        previewTask?.cancel()
+        previewTask = nil
+        isLoading = false
+        isPreviewing = false
+    }
+
     func loadApps() {
         listTask?.cancel()
         isLoading = true
@@ -374,6 +383,12 @@ final class HistoryStore {
 
     init(runner: MoleRunning) {
         self.runner = runner
+    }
+
+    func cancel() {
+        activeTask?.cancel()
+        activeTask = nil
+        isLoading = false
     }
 
     func load(limit: Int = 50) {

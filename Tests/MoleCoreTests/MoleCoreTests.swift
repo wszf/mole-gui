@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import XCTest
 @testable import MoleCore
@@ -380,5 +381,54 @@ final class MoleCoreTests: XCTestCase {
             XCTFail("Unexpected error type: \(error)")
         }
         XCTAssertTrue(mock.calls.isEmpty)
+    }
+
+    func testProcessGroupCancellationTerminatesGrandchildren() async throws {
+        // Spawns a benign shell that starts a grandchild `sleep 30`, echoes its PID, then waits.
+        final class PIDBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: pid_t = 0
+            func set(_ p: pid_t) { lock.withLock { value = p } }
+            func get() -> pid_t { lock.withLock { value } }
+        }
+        let pidBox = PIDBox()
+
+        let task = Task {
+            try await ProcessGroupExecutor.run(
+                executablePath: "/bin/sh",
+                arguments: ["-c", "sleep 30 & echo $!; wait"],
+                environment: ["PATH": "/usr/bin:/bin"]
+            ) { chunk in
+                let trimmed = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let p = Int32(trimmed), p > 0 {
+                    pidBox.set(p)
+                }
+            }
+        }
+
+        // Wait up to 2s for grandchild PID to be printed
+        let deadline = Date().addingTimeInterval(2.0)
+        while pidBox.get() == 0 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let grandchildPID = pidBox.get()
+        XCTAssertGreaterThan(grandchildPID, 0, "Expected grandchild sleep PID to be reported")
+
+        // Cancel the task and ensure the entire process group (including grandchild) is terminated
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected MoleRunnerError.cancelled")
+        } catch MoleRunnerError.cancelled {
+            // expected
+        } catch is CancellationError {
+            // expected
+        }
+
+        // Give OS a brief moment to reap the terminated grandchild
+        try await Task.sleep(for: .milliseconds(350))
+        let stillAlive = Darwin.kill(grandchildPID, 0) == 0
+        XCTAssertFalse(stillAlive, "Grandchild process \(grandchildPID) must be terminated when parent task is cancelled")
+        XCTAssertEqual(MoleProcessRegistry.shared.activeCount, 0)
     }
 }

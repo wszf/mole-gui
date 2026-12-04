@@ -86,6 +86,9 @@ final class AppState {
         purgeStore.cancel()
         installerStore.cancel()
         optimizeStore.cancel()
+        uninstallStore.cancel()
+        historyStore.cancel()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
     }
 
     func applyWindowAppearance() {
