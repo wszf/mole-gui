@@ -1,0 +1,59 @@
+import Foundation
+
+public enum DeletionBehavior: String, Sendable, Equatable {
+    case permanent
+    case trash
+    case systemMaintenance
+
+    public var badgeTitle: String {
+        switch self {
+        case .permanent: return "永久删除（不进废纸篓）"
+        case .trash: return "移至废纸篓（可恢复）"
+        case .systemMaintenance: return "系统维护（刷新缓存与服务，不删除个人文档）"
+        }
+    }
+
+    public var isPermanent: Bool {
+        self == .permanent
+    }
+}
+
+public struct DestructiveConfirmationRequest: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public let title: String
+    public let subtitle: String
+    public let commandDisplay: String
+    public let arguments: [String]
+    public let estimatedBytes: Int64?
+    public let estimatedDisplay: String
+    public let categories: [String]
+    public let deletionBehavior: DeletionBehavior
+    public let confirmButtonLabel: String
+    public let warningNote: String?
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        subtitle: String,
+        commandDisplay: String,
+        arguments: [String],
+        estimatedBytes: Int64?,
+        estimatedDisplay: String,
+        categories: [String],
+        deletionBehavior: DeletionBehavior,
+        confirmButtonLabel: String,
+        warningNote: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.commandDisplay = commandDisplay
+        self.arguments = arguments
+        self.estimatedBytes = estimatedBytes
+        self.estimatedDisplay = estimatedDisplay
+        self.categories = categories
+        self.deletionBehavior = deletionBehavior
+        self.confirmButtonLabel = confirmButtonLabel
+        self.warningNote = warningNote
+    }
+}

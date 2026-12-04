@@ -1,0 +1,95 @@
+name: MoleGUI
+options:
+  bundleIdPrefix: com.wszf
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    ENABLE_HARDENED_RUNTIME: NO
+    SWIFT_STRICT_CONCURRENCY: complete
+
+targets:
+  MoleCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/MoleCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wszf.MoleCore
+        PRODUCT_NAME: MoleCore
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@loader_path/Frameworks"
+
+  MoleGUI:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/MoleGUIApp
+        excludes:
+          - "Resources/Info.plist"
+    dependencies:
+      - target: MoleCore
+    settings:
+      base:
+        PRODUCT_NAME: MoleGUI
+        PRODUCT_BUNDLE_IDENTIFIER: com.wszf.MoleGUI
+        INFOPLIST_FILE: Sources/MoleGUIApp/Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        COMBINE_HIDPI_IMAGES: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+        ENABLE_PREVIEWS: YES
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+
+  MoleCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/MoleCoreTests
+    dependencies:
+      - target: MoleCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wszf.MoleCoreTests
+        GENERATE_INFOPLIST_FILE: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@loader_path/../Frameworks"
+
+schemes:
+  MoleGUI:
+    build:
+      targets:
+        MoleCore: all
+        MoleGUI: all
+        MoleCoreTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - MoleCoreTests
+    archive:
+      config: Release

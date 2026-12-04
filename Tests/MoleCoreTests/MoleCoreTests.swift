@@ -1,0 +1,322 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import MoleCore
+
+final class MockMoleRunner: MoleRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedCalls: [[String]] = []
+    private let handler: @Sendable ([String]) throws -> MoleCommandResult
+
+    init(handler: @escaping @Sendable ([String]) throws -> MoleCommandResult) {
+        self.handler = handler
+    }
+
+    var calls: [[String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedCalls
+    }
+
+    func binaryPath() -> String? { "/mock/bin/mo" }
+
+    func run(arguments: [String], onOutput: (@Sendable (String) -> Void)?) async throws -> MoleCommandResult {
+        guard PathSafety.validateArguments(arguments) else {
+            throw MoleRunnerError.blockedUnsafeArguments(arguments)
+        }
+        lock.withLock {
+            recordedCalls.append(arguments)
+        }
+        let result = try handler(arguments)
+        if !result.stdout.isEmpty {
+            onOutput?(result.stdout)
+        }
+        return result
+    }
+}
+
+final class MoleCoreTests: XCTestCase {
+    private func repoRootURL() -> URL {
+        // Tests/MoleCoreTests/MoleCoreTests.swift -> repo root
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private func loadResearchSample(_ filename: String) throws -> String {
+        let url = repoRootURL()
+            .appendingPathComponent("docs/research")
+            .appendingPathComponent(filename)
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    // MARK: - ANSI & ByteSize
+
+    func testANSIStripperAndSpinnerCollapse() {
+        let raw = "\u{001B}[32m✓\u{001B}[0m Done\r\n\r⠖ Scanning...\r⠲ Scanning ~/Projects\r⚙ System  90/128 GB RAM"
+        let cleaned = ANSIStripper.clean(raw)
+        XCTAssertTrue(cleaned.contains("✓ Done"))
+        XCTAssertTrue(cleaned.contains("⚙ System  90/128 GB RAM"))
+        XCTAssertFalse(cleaned.contains("\u{001B}"))
+    }
+
+    func testByteSizeParserAndFormatter() {
+        XCTAssertEqual(ByteSizeParser.parseBytes("314.3MB"), 314_300_000)
+        XCTAssertEqual(ByteSizeParser.parseBytes("1.11GB"), 1_110_000_000)
+        XCTAssertEqual(ByteSizeParser.parseBytes("766KB"), 766_000)
+        XCTAssertEqual(ByteSizeParser.parseBytes("0B"), 0)
+        XCTAssertEqual(ByteSizeParser.parseBytes("22.37GB"), 22_370_000_000)
+        XCTAssertNil(ByteSizeParser.parseBytes("N/A (Steam-managed)"))
+        XCTAssertNil(ByteSizeParser.parseBytes("--"))
+
+        XCTAssertEqual(ByteSizeParser.formatDecimal(994_662_584_320), "995 GB")
+        XCTAssertEqual(ByteSizeParser.formatDecimal(18_429_603_904), "18.4 GB")
+        XCTAssertEqual(ByteSizeParser.formatDecimal(314_300_000), "314 MB")
+    }
+
+    // MARK: - JSON Parsers against docs/research/*
+
+    func testStatusJSONParserOnResearchSample() throws {
+        let raw = try loadResearchSample("mole_status.json")
+        let snapshot = try StatusJSONParser.parse(raw)
+        XCTAssertEqual(snapshot.healthScore, 69)
+        XCTAssertEqual(snapshot.cpu.coreCount, 16)
+        XCTAssertEqual(snapshot.cpu.perCore.count, 16)
+        XCTAssertEqual(snapshot.disks.count, 1)
+        let disk = try XCTUnwrap(snapshot.primaryDisk)
+        XCTAssertEqual(disk.mount, "/")
+        XCTAssertEqual(disk.total, 994_662_584_320)
+        XCTAssertEqual(disk.used, 976_232_980_416)
+        XCTAssertEqual(disk.free, 18_429_603_904)
+        XCTAssertGreaterThan(disk.usedPercent, 98.0)
+        XCTAssertEqual(snapshot.batteries.first?.percent, 80)
+        XCTAssertEqual(snapshot.topProcesses.count, 5)
+    }
+
+    func testAnalyzeJSONParserOnResearchSample() throws {
+        let raw = try loadResearchSample("mole_analyze_overview.json")
+        let snapshot = try AnalyzeJSONParser.parse(raw)
+        XCTAssertEqual(snapshot.scanStatus, .partial)
+        XCTAssertTrue(snapshot.overview)
+        XCTAssertEqual(snapshot.entries.count, 15)
+        XCTAssertEqual(snapshot.totalSize, 42_646_312_467)
+
+        let unavailable = snapshot.entries.filter { $0.scanStatus == .unavailable }
+        XCTAssertEqual(unavailable.count, 3)
+        let partial = snapshot.entries.filter { $0.scanStatus == .partial }
+        XCTAssertEqual(partial.count, 1)
+        XCTAssertEqual(partial.first?.name, "System Library")
+    }
+
+    func testUninstallListJSONParserOnResearchSample() throws {
+        let raw = try loadResearchSample("mole_uninstall_list.json")
+        let apps = try UninstallListJSONParser.parse(raw)
+        XCTAssertGreaterThan(apps.count, 50)
+        let xcode = try XCTUnwrap(apps.first(where: { $0.name == "Xcode" }))
+        XCTAssertEqual(xcode.bundleId, "com.apple.dt.Xcode")
+        XCTAssertEqual(xcode.sizeBytes, 4_200_000_000)
+
+        let steamApp = try XCTUnwrap(apps.first(where: { $0.name == "Hades" }))
+        XCTAssertNil(steamApp.sizeBytes)
+    }
+
+    func testHistoryJSONParser() throws {
+        let sample = """
+        {
+          "logs": {"operations": "/tmp/operations.log", "deletions": "/tmp/deletions.log"},
+          "limit": 20,
+          "sessions": [
+            {
+              "command": "clean-dry-run",
+              "run_id": "20261204223345-67185",
+              "attribution": "run",
+              "started_at": "2026-12-04 22:33:45",
+              "ended_at": "2026-12-04 22:35:01",
+              "items": 12,
+              "size": "1.25GB",
+              "operation_count": 110,
+              "failed_tasks": 0,
+              "actions": {"removed": 0, "trashed": 0, "skipped": 110, "failed": 0, "rebuilt": 0, "other": 0}
+            }
+          ],
+          "deletions": [
+            {
+              "timestamp": "2026-12-04 22:34:00",
+              "command": "clean",
+              "action": "removed",
+              "path": "/Users/alice/Library/Caches/demo",
+              "size": "42.5MB",
+              "status": "ok"
+            }
+          ]
+        }
+        """
+        let history = try HistoryJSONParser.parse(sample)
+        XCTAssertEqual(history.sessions.count, 1)
+        XCTAssertEqual(history.sessions.first?.command, "clean-dry-run")
+        XCTAssertEqual(history.deletions.count, 1)
+        XCTAssertEqual(history.deletions.first?.size, "42.5MB")
+    }
+
+    // MARK: - Text Parsers
+
+    func testCleanDryRunTextParserOnResearchSample() throws {
+        let raw = try loadResearchSample("mole_clean_dry_run_debug.txt")
+        let report = CleanDryRunTextParser.parse(raw)
+
+        XCTAssertEqual(report.freeSpaceText, "17.30GB")
+        XCTAssertTrue(report.whitelistSummary?.contains("25 core patterns") == true)
+        XCTAssertFalse(report.notes.isEmpty)
+        XCTAssertGreaterThanOrEqual(report.sections.count, 5)
+
+        let userEssentials = try XCTUnwrap(report.sections.first(where: { $0.title == "User essentials" }))
+        XCTAssertEqual(userEssentials.items.count, 2)
+        XCTAssertEqual(userEssentials.items[0].name, "User app cache")
+        XCTAssertEqual(userEssentials.items[0].itemCount, 50)
+        XCTAssertEqual(userEssentials.items[0].sizeBytes, 314_300_000)
+        XCTAssertEqual(userEssentials.items[0].riskLevel, .safe)
+        XCTAssertFalse(userEssentials.items[0].keptNotes.isEmpty)
+
+        let appCaches = try XCTUnwrap(report.sections.first(where: { $0.title == "App caches" }))
+        let helpCache = try XCTUnwrap(appCaches.items.first(where: { $0.name == "macOS Help system cache" }))
+        XCTAssertEqual(helpCache.riskLevel, .caution)
+        let crashData = try XCTUnwrap(appCaches.items.first(where: { $0.name == "Crash reporter data" }))
+        XCTAssertEqual(crashData.riskLevel, .review)
+
+        let browsers = try XCTUnwrap(report.sections.first(where: { $0.title == "Browsers" }))
+        XCTAssertTrue(browsers.nothingToClean)
+
+        let devTools = try XCTUnwrap(report.sections.first(where: { $0.title == "Developer tools" }))
+        XCTAssertTrue(devTools.items.contains(where: { $0.name == "npm cache" && $0.wouldCleanOnly }))
+        XCTAssertTrue(devTools.items.contains(where: { $0.name == "npm cache directory" && $0.sizeBytes == 216_700_000 }))
+        XCTAssertTrue(report.hasUnmeasuredItems)
+    }
+
+    func testCleanExecutionResultParser() {
+        let output = """
+        Clean Your Mac
+        ➤ User essentials
+          ✓ User app cache · 50 items, 314.3MB
+        ======================================================================
+        Cleanup complete
+        Removed: 932.7MB · 173 items
+        Free space: 18.23GB (+932.7MB)
+        ======================================================================
+        """
+        let result = CleanDryRunTextParser.parseExecutionResult(output, freeSpaceBefore: 17_300_000_000)
+        XCTAssertEqual(result.removedBytes, 932_700_000)
+        XCTAssertEqual(result.itemsRemoved, 173)
+        XCTAssertEqual(result.freeSpaceAfter, 18_230_000_000)
+    }
+
+    func testPurgeDryRunTextParser() {
+        let sample = """
+        ○ DRY RUN MODE, No project artifacts will be removed
+        Purge Project Artifacts
+        ✓ [DRY RUN] ~/Projects/alpha/build, 22.37GB
+        ✓ [DRY RUN] ~/Projects/beta/node_modules, 412.5MB
+        ⚠ Skipped ~/Projects/active/.build (in use; stop what has it open)
+        Would free approximately: 22.78GB
+        """
+        let report = PurgeDryRunTextParser.parse(sample)
+        XCTAssertEqual(report.items.count, 2)
+        XCTAssertEqual(report.items[0].path, "~/Projects/alpha/build")
+        XCTAssertEqual(report.items[0].sizeBytes, 22_370_000_000)
+        XCTAssertEqual(report.skippedItems.count, 1)
+        XCTAssertEqual(report.summarySizeBytes, 22_780_000_000)
+    }
+
+    func testInstallerDryRunTextParser() {
+        let sample = """
+        ○ DRY RUN MODE, No installer files will be removed
+        Select Installers to Remove · 0B, 0 selected
+        ➤ ○ Antigravity.dmg                           235.3MB | Downloads 
+          ○ Example-0.2.0-macOS-arm64.zip              2.3MB | Downloads 
+          ○ sample-installer-1.0.dmg          122.9MB | Downloads 
+        """
+        let report = InstallerDryRunTextParser.parse(sample, homeDirectory: "/Users/test")
+        XCTAssertEqual(report.items.count, 3)
+        XCTAssertEqual(report.items[0].fileName, "Antigravity.dmg")
+        XCTAssertEqual(report.items[0].sizeBytes, 235_300_000)
+        XCTAssertEqual(report.items[0].resolvedPath, "/Users/test/Downloads/Antigravity.dmg")
+        XCTAssertEqual(report.totalBytes, 360_500_000)
+    }
+
+    func testOptimizeDryRunTextParser() {
+        let sample = """
+        Optimize
+        ○ DRY RUN MODE, No files will be modified
+        ⚙ System  90/128 GB RAM | 868/926 GB Disk | Uptime 22d
+        Performance diagnosis
+          ✓ No sustained high-CPU bottleneck detected
+        ➤ Finder Cache Refresh
+          ○ QuickLook thumbnails refreshed
+          ○ Icon services cache rebuilt
+        ➤ Shared File Lists
+          - Shared file lists not readable
+        ➤ Launch Agents Cleanup
+          ◎ Launch Agent com.example.agent: program missing
+        ======================================================================
+        Dry Run Complete, No Changes Made
+        Would apply 2 optimizations
+        11 unchanged | 1 skipped | 3 unavailable | 1 need attention
+        """
+        let report = OptimizeDryRunTextParser.parse(sample)
+        XCTAssertEqual(report.wouldApplyCount, 2)
+        XCTAssertEqual(report.diagnosisLines.count, 1)
+        XCTAssertEqual(report.tasks.count, 4)
+        XCTAssertEqual(report.tasks[0].state, .willApply)
+        XCTAssertEqual(report.tasks[2].state, .skippedOrUnavailable)
+        XCTAssertEqual(report.tasks[3].state, .attention)
+    }
+
+    // MARK: - Treemap Layout
+
+    func testSquarifiedTreemapCoversBoundsAndKeepsUnavailableEntries() throws {
+        let raw = try loadResearchSample("mole_analyze_overview.json")
+        let snapshot = try AnalyzeJSONParser.parse(raw)
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 400)
+        let tiles = SquarifiedTreemap.layout(entries: snapshot.entries, in: bounds)
+
+        XCTAssertEqual(tiles.count, snapshot.entries.count)
+        for tile in tiles {
+            XCTAssertGreaterThan(tile.rect.width, 0)
+            XCTAssertGreaterThan(tile.rect.height, 0)
+            XCTAssertGreaterThanOrEqual(tile.rect.minX, bounds.minX - 0.5)
+            XCTAssertGreaterThanOrEqual(tile.rect.minY, bounds.minY - 0.5)
+            XCTAssertLessThanOrEqual(tile.rect.maxX, bounds.maxX + 0.5)
+            XCTAssertLessThanOrEqual(tile.rect.maxY, bounds.maxY + 0.5)
+        }
+        // Unavailable entries must still appear
+        XCTAssertEqual(tiles.filter { $0.entry.scanStatus == .unavailable }.count, 3)
+    }
+
+    // MARK: - Safety Guards & Mock Runner
+
+    func testExternalVolumeSafetyGuards() async {
+        XCTAssertTrue(PathSafety.isExternalVolume("/Volumes/ExternalSSD"))
+        XCTAssertTrue(PathSafety.isExternalVolume("/Volumes"))
+        XCTAssertFalse(PathSafety.isExternalVolume("/Users/alice"))
+
+        XCTAssertFalse(PathSafety.validateArguments(["clean", "--external", "/Volumes/SSD"]))
+        XCTAssertFalse(PathSafety.validateArguments(["purge", "/Volumes/SSD/proj"]))
+        XCTAssertTrue(PathSafety.validateArguments(["analyze", "--json", "/Volumes/SSD"]))
+        XCTAssertTrue(PathSafety.validateArguments(["clean", "--dry-run"]))
+
+        let mock = MockMoleRunner { _ in MoleCommandResult(exitCode: 0, stdout: "", stderr: "") }
+        do {
+            _ = try await mock.run(arguments: ["clean", "--external", "/Volumes/USB"])
+            XCTFail("Expected safety guard to block --external")
+        } catch let err as MoleRunnerError {
+            if case .blockedUnsafeArguments = err {
+                // expected
+            } else {
+                XCTFail("Unexpected error: \(err)")
+            }
+        } catch {
+            XCTFail("Unexpected error type: \(error)")
+        }
+        XCTAssertTrue(mock.calls.isEmpty)
+    }
+}

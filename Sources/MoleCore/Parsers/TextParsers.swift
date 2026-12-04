@@ -1,0 +1,522 @@
+import Foundation
+
+// MARK: - Clean Dry-Run & Execution Text Parser
+
+public enum CleanDryRunTextParser {
+    public static func parse(_ raw: String) -> CleanPreviewReport {
+        let cleaned = ANSIStripper.clean(raw)
+        let lines = cleaned.components(separatedBy: "\n")
+
+        var sections: [CleanSection] = []
+        var currentSectionTitle: String?
+        var currentItems: [CleanCategoryItem] = []
+        var currentNothingToClean = false
+        var notes: [String] = []
+        var freeSpaceText: String?
+        var whitelistSummary: String?
+        var summaryPotentialBytes: Int64?
+        var summaryHasUnmeasured = false
+
+        // Track debug metadata per category name
+        var activeDebugCategory: String?
+        var riskByCategory: [String: (RiskLevel, String)] = [:]
+        var keptNotesByCategory: [String: [String]] = [:]
+
+        func flushSection() {
+            if let title = currentSectionTitle {
+                sections.append(
+                    CleanSection(
+                        title: title,
+                        items: currentItems,
+                        nothingToClean: currentNothingToClean && currentItems.isEmpty
+                    )
+                )
+            }
+            currentSectionTitle = nil
+            currentItems = []
+            currentNothingToClean = false
+        }
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+
+            // Header / notes
+            if trimmed.hasPrefix("◎ ") {
+                notes.append(String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces))
+                continue
+            }
+            if trimmed.hasPrefix("⚙ ") {
+                let body = String(trimmed.dropFirst(2))
+                if let range = body.range(of: "Free space:") {
+                    freeSpaceText = body[range.upperBound...].trimmingCharacters(in: .whitespaces)
+                } else if body.localizedCaseInsensitiveContains("Whitelist:") {
+                    whitelistSummary = body.trimmingCharacters(in: .whitespaces)
+                }
+                continue
+            }
+
+            // Debug metadata lines
+            if trimmed.hasPrefix("[DEBUG]") {
+                let debugBody = String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+                if debugBody.hasPrefix("=== ") && debugBody.hasSuffix(" ===") {
+                    let cat = String(debugBody.dropFirst(4).dropLast(4)).trimmingCharacters(in: .whitespaces)
+                    activeDebugCategory = cat
+                } else if debugBody.hasPrefix("Risk Level:"), let cat = activeDebugCategory {
+                    let rest = String(debugBody.dropFirst("Risk Level:".count)).trimmingCharacters(in: .whitespaces)
+                    riskByCategory[cat] = (RiskLevel.fromMoleDebug(rest), rest)
+                } else if (debugBody.contains("keep:") || debugBody.contains("kept ") || debugBody.contains("Keeping ")),
+                          let cat = activeDebugCategory {
+                    var arr = keptNotesByCategory[cat, default: []]
+                    if arr.count < 8 {
+                        arr.append(debugBody)
+                        keptNotesByCategory[cat] = arr
+                    }
+                }
+                continue
+            }
+
+            // Section header: `➤ User essentials`
+            if trimmed.hasPrefix("➤ ") {
+                flushSection()
+                currentSectionTitle = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+
+            // Summary lines
+            if trimmed.hasPrefix("Potential space:") {
+                let rest = String(trimmed.dropFirst("Potential space:".count)).trimmingCharacters(in: .whitespaces)
+                if rest.contains("+") { summaryHasUnmeasured = true }
+                summaryPotentialBytes = ByteSizeParser.parseBytes(rest)
+                continue
+            }
+
+            // Nothing to clean inside section
+            if trimmed.hasPrefix("✓ Nothing to clean") || trimmed == "Nothing to clean" {
+                currentNothingToClean = true
+                continue
+            }
+
+            // Category item line:
+            //   ○ User app cache · 50 items, 314.3MB dry
+            //   ○ Sandboxed app caches · 766KB dry
+            //   ○ npm cache · would clean
+            //   ✓ User app cache · 50 items, 314.3MB
+            if trimmed.hasPrefix("○ ") || trimmed.hasPrefix("✓ ") {
+                let content = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if content.localizedCaseInsensitiveContains("Nothing to clean") {
+                    currentNothingToClean = true
+                    continue
+                }
+                if let parsed = parseCleanItemLine(
+                    content,
+                    section: currentSectionTitle ?? "其他",
+                    riskInfo: riskByCategory,
+                    keptNotes: keptNotesByCategory
+                ) {
+                    if currentSectionTitle == nil {
+                        currentSectionTitle = "清理项目"
+                    }
+                    currentItems.append(parsed)
+                }
+            }
+        }
+
+        flushSection()
+
+        return CleanPreviewReport(
+            sections: sections,
+            notes: notes,
+            freeSpaceText: freeSpaceText,
+            whitelistSummary: whitelistSummary,
+            summaryPotentialBytes: summaryPotentialBytes,
+            summaryHasUnmeasured: summaryHasUnmeasured,
+            rawLog: cleaned
+        )
+    }
+
+    private static func parseCleanItemLine(
+        _ content: String,
+        section: String,
+        riskInfo: [String: (RiskLevel, String)],
+        keptNotes: [String: [String]]
+    ) -> CleanCategoryItem? {
+        // Expect separator `·` (or fallback ` - `)
+        let parts = content.components(separatedBy: "·").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count >= 2 else { return nil }
+
+        let name = parts[0]
+        let meta = parts.dropFirst().joined(separator: " · ")
+
+        let inferredRisk = riskInfo[name] ?? inferRisk(section: section, name: name)
+        let kept = keptNotes[name] ?? []
+
+        if meta.localizedCaseInsensitiveContains("would clean") {
+            return CleanCategoryItem(
+                section: section,
+                name: name,
+                itemCount: nil,
+                sizeBytes: nil,
+                sizeText: "将按命令清理",
+                wouldCleanOnly: true,
+                riskLevel: inferredRisk.0,
+                riskDetail: inferredRisk.1,
+                keptNotes: kept
+            )
+        }
+
+        // Remove trailing ` dry` marker if present
+        var metaClean = meta
+        if metaClean.hasSuffix(" dry") {
+            metaClean = String(metaClean.dropLast(4)).trimmingCharacters(in: .whitespaces)
+        }
+
+        var itemCount: Int?
+        var sizeText = metaClean
+        var sizeBytes: Int64?
+
+        // Pattern: `50 items, 314.3MB` or `1 item, 12KB` or `766KB`
+        if let countMatch = metaClean.range(of: #"([0-9]+)\s+items?"#, options: .regularExpression) {
+            let digits = metaClean[countMatch].components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+            itemCount = Int(digits)
+        }
+
+        let commaParts = metaClean.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if let lastPart = commaParts.last, let parsedBytes = ByteSizeParser.parseBytes(lastPart) {
+            sizeBytes = parsedBytes
+            sizeText = ByteSizeParser.formatDecimal(parsedBytes)
+        } else if let parsedBytes = ByteSizeParser.parseBytes(metaClean) {
+            sizeBytes = parsedBytes
+            sizeText = ByteSizeParser.formatDecimal(parsedBytes)
+        }
+
+        return CleanCategoryItem(
+            section: section,
+            name: name,
+            itemCount: itemCount,
+            sizeBytes: sizeBytes,
+            sizeText: sizeText,
+            wouldCleanOnly: false,
+            riskLevel: inferredRisk.0,
+            riskDetail: inferredRisk.1,
+            keptNotes: kept
+        )
+    }
+
+    private static func inferRisk(section: String, name: String) -> (RiskLevel, String) {
+        let lower = "\(section) \(name)".lowercased()
+        if lower.contains("system") || lower.contains("help") || lower.contains("crash") {
+            return (.review, "系统或诊断数据")
+        }
+        if lower.contains("download") || lower.contains("backup") || lower.contains("archive") {
+            return (.caution, "可能包含重要历史文件")
+        }
+        return (.safe, "缓存或日志文件，可自动重建")
+    }
+
+    /// Parses the output of a real `mo clean` execution to extract freed space & before/after free space.
+    public static func parseExecutionResult(_ raw: String, freeSpaceBefore: Int64? = nil) -> CleanExecutionResult {
+        let cleaned = ANSIStripper.clean(raw)
+        let lines = cleaned.components(separatedBy: "\n")
+
+        var removedBytes: Int64 = 0
+        var removedText = "0 B"
+        var itemsRemoved: Int?
+        var freeAfterBytes: Int64?
+        var freeAfterText: String?
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("Removed:") || trimmed.hasPrefix("Space freed:") {
+                let valuePart = trimmed.components(separatedBy: ":").dropFirst().joined(separator: ":").trimmingCharacters(in: .whitespaces)
+                if let parsed = ByteSizeParser.parseBytes(valuePart) {
+                    removedBytes = parsed
+                    removedText = ByteSizeParser.formatDecimal(parsed, includePlus: valuePart.contains("+"))
+                } else {
+                    removedText = valuePart
+                }
+                if let match = valuePart.range(of: #"([0-9]+)\s+items?"#, options: .regularExpression) {
+                    let digits = valuePart[match].components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+                    itemsRemoved = Int(digits)
+                }
+            } else if trimmed.hasPrefix("Free space:") {
+                let valuePart = String(trimmed.dropFirst("Free space:".count)).trimmingCharacters(in: .whitespaces)
+                freeAfterText = valuePart
+                freeAfterBytes = ByteSizeParser.parseBytes(valuePart)
+            }
+        }
+
+        // Fallback: sum individual ✓ lines if summary wasn't found
+        if removedBytes == 0 {
+            let preview = parse(cleaned)
+            if preview.measuredTotalBytes > 0 {
+                removedBytes = preview.measuredTotalBytes
+                removedText = ByteSizeParser.formatDecimal(removedBytes)
+            }
+        }
+
+        return CleanExecutionResult(
+            removedBytes: removedBytes,
+            removedText: removedText,
+            itemsRemoved: itemsRemoved,
+            freeSpaceBefore: freeSpaceBefore,
+            freeSpaceAfter: freeAfterBytes,
+            freeSpaceAfterText: freeAfterText,
+            rawLog: cleaned
+        )
+    }
+}
+
+// MARK: - Purge Dry-Run Text Parser
+
+public enum PurgeDryRunTextParser {
+    public static func parse(_ raw: String) -> PurgePreviewReport {
+        let cleaned = ANSIStripper.clean(raw)
+        let lines = cleaned.components(separatedBy: "\n")
+
+        var items: [PurgeArtifactItem] = []
+        var skipped: [PurgeArtifactItem] = []
+        var summaryBytes: Int64?
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+
+            // `✓ [DRY RUN] ~/Projects/foo/build, 22.37GB` or `✓ ~/Projects/foo/build, 22.37GB`
+            if trimmed.hasPrefix("✓ ") || trimmed.hasPrefix("○ ") {
+                var body = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if body.hasPrefix("[DRY RUN]") {
+                    body = String(body.dropFirst("[DRY RUN]".count)).trimmingCharacters(in: .whitespaces)
+                }
+                if body.hasPrefix("DRY RUN MODE") { continue }
+
+                // Split on last comma: `path, size`
+                if let commaIdx = body.lastIndex(of: ",") {
+                    let pathPart = String(body[..<commaIdx]).trimmingCharacters(in: .whitespaces)
+                    let sizePart = String(body[body.index(after: commaIdx)...]).trimmingCharacters(in: .whitespaces)
+                    guard !pathPart.isEmpty, pathPart.contains("/") else { continue }
+                    let bytes = ByteSizeParser.parseBytes(sizePart)
+                    let displaySize = bytes.map { ByteSizeParser.formatDecimal($0) } ?? sizePart
+                    items.append(PurgeArtifactItem(path: pathPart, sizeText: displaySize, sizeBytes: bytes))
+                }
+            } else if trimmed.contains("Skipped ") {
+                if let range = trimmed.range(of: "Skipped ") {
+                    let rest = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    let parts = rest.components(separatedBy: " (")
+                    let path = parts.first?.trimmingCharacters(in: .whitespaces) ?? rest
+                    let reason = parts.count > 1 ? parts[1].replacingOccurrences(of: ")", with: "") : "已跳过"
+                    skipped.append(PurgeArtifactItem(path: path, sizeText: "--", sizeBytes: nil, skippedReason: reason))
+                }
+            } else if trimmed.localizedCaseInsensitiveContains("Would free approximately:") ||
+                      trimmed.localizedCaseInsensitiveContains("Estimated space freed:") {
+                if let colonIdx = trimmed.firstIndex(of: ":") {
+                    let sizePart = String(trimmed[trimmed.index(after: colonIdx)...])
+                    summaryBytes = ByteSizeParser.parseBytes(sizePart)
+                }
+            }
+        }
+
+        return PurgePreviewReport(
+            items: items,
+            skippedItems: skipped,
+            summarySizeBytes: summaryBytes,
+            rawLog: cleaned
+        )
+    }
+}
+
+// MARK: - Installer Dry-Run Text Parser
+
+public enum InstallerDryRunTextParser {
+    public static func parse(_ raw: String, homeDirectory: String = NSHomeDirectory()) -> InstallerPreviewReport {
+        let cleaned = ANSIStripper.clean(raw)
+        let lines = cleaned.components(separatedBy: "\n")
+
+        var items: [InstallerFileItem] = []
+        var seen = Set<String>()
+
+        // Example lines:
+        //   ➤ ○ Antigravity.dmg                           235.3MB | Downloads
+        //     ○ Example-0.2.0-macOS-arm64.zip              2.3MB | Downloads
+        let pattern = #"^(?:➤\s*)?[○●✓]\s+(.+?)\s+([0-9]+(?:\.[0-9]+)?\s*(?:TB|GB|MB|KB|B))\s*\|\s*(.+)$"#
+        let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty,
+                  let regex,
+                  let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)),
+                  let nameRange = Range(match.range(at: 1), in: trimmed),
+                  let sizeRange = Range(match.range(at: 2), in: trimmed),
+                  let sourceRange = Range(match.range(at: 3), in: trimmed)
+            else { continue }
+
+            let fileName = String(trimmed[nameRange]).trimmingCharacters(in: .whitespaces)
+            let rawSize = String(trimmed[sizeRange]).trimmingCharacters(in: .whitespaces)
+            let source = String(trimmed[sourceRange]).trimmingCharacters(in: .whitespaces)
+
+            let key = "\(source)|\(fileName)"
+            guard !seen.contains(key) else { continue }
+            seen.insert(key)
+
+            let bytes = ByteSizeParser.parseBytes(rawSize)
+            let formattedSize = bytes.map { ByteSizeParser.formatDecimal($0) } ?? rawSize
+            let resolved = resolveInstallerPath(fileName: fileName, source: source, homeDirectory: homeDirectory)
+
+            items.append(
+                InstallerFileItem(
+                    fileName: fileName,
+                    sizeText: formattedSize,
+                    sizeBytes: bytes,
+                    source: source,
+                    resolvedPath: resolved
+                )
+            )
+        }
+
+        return InstallerPreviewReport(items: items, rawLog: cleaned)
+    }
+
+    private static func resolveInstallerPath(fileName: String, source: String, homeDirectory: String) -> String? {
+        let map: [String: String] = [
+            "Downloads": "\(homeDirectory)/Downloads",
+            "Desktop": "\(homeDirectory)/Desktop",
+            "Documents": "\(homeDirectory)/Documents",
+            "Public": "\(homeDirectory)/Public",
+            "Homebrew": "\(homeDirectory)/Library/Caches/Homebrew/downloads",
+            "iCloud": "\(homeDirectory)/Library/Mobile Documents/com~apple~CloudDocs/Downloads",
+        ]
+        if let dir = map[source] {
+            return "\(dir)/\(fileName)"
+        }
+        return nil
+    }
+}
+
+// MARK: - Optimize Dry-Run Text Parser
+
+public enum OptimizeDryRunTextParser {
+    public static func parse(_ raw: String) -> OptimizePreviewReport {
+        let cleaned = ANSIStripper.clean(raw)
+        let lines = cleaned.components(separatedBy: "\n")
+
+        var systemSummary: String?
+        var diagnosisLines: [String] = []
+        var tasks: [OptimizeTaskItem] = []
+        var currentSection: String?
+        var wouldApplyCount = 0
+        var summaryLine: String?
+        var inDiagnosis = false
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("====") { continue }
+
+            if trimmed.hasPrefix("⚙ ") {
+                systemSummary = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            if trimmed == "Performance diagnosis" {
+                inDiagnosis = true
+                continue
+            }
+            if trimmed.hasPrefix("➤ ") {
+                inDiagnosis = false
+                currentSection = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            if inDiagnosis {
+                if trimmed.hasPrefix("✓ ") || trimmed.hasPrefix("◎ ") || trimmed.hasPrefix("○ ") || trimmed.hasPrefix("- ") {
+                    diagnosisLines.append(String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces))
+                }
+                continue
+            }
+
+            if trimmed.hasPrefix("Would apply ") {
+                let digits = trimmed.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+                wouldApplyCount = Int(digits) ?? wouldApplyCount
+                continue
+            }
+            if trimmed.contains("unchanged") && trimmed.contains("|") {
+                summaryLine = trimmed
+                continue
+            }
+
+            if let section = currentSection {
+                if trimmed.hasPrefix("○ ") || trimmed.hasPrefix("✓ ") {
+                    let detail = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                    let state = classifyOptimizeDetail(detail)
+                    tasks.append(OptimizeTaskItem(section: section, detail: detail, state: state))
+                } else if trimmed.hasPrefix("◎ ") {
+                    let detail = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                    tasks.append(OptimizeTaskItem(section: section, detail: detail, state: .attention))
+                } else if trimmed.hasPrefix("- ") {
+                    let detail = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                    tasks.append(OptimizeTaskItem(section: section, detail: detail, state: .skippedOrUnavailable))
+                }
+            }
+        }
+
+        if wouldApplyCount == 0 {
+            wouldApplyCount = tasks.filter { $0.state == .willApply }.count
+        }
+
+        return OptimizePreviewReport(
+            systemSummary: systemSummary,
+            diagnosisLines: diagnosisLines,
+            tasks: tasks,
+            wouldApplyCount: wouldApplyCount,
+            summaryLine: summaryLine,
+            rawLog: cleaned
+        )
+    }
+
+    private static func classifyOptimizeDetail(_ detail: String) -> OptimizeTaskState {
+        let lower = detail.lowercased()
+        if lower.contains("skipped") || lower.contains("not readable") || lower.contains("unavailable") || lower.contains("not available") {
+            return .skippedOrUnavailable
+        }
+        if lower.contains("already ") || lower.contains("valid") || lower.contains("all healthy") || lower.contains("is healthy") || lower.contains("no databases") || lower.contains("no legacy") {
+            return .healthy
+        }
+        return .willApply
+    }
+}
+
+// MARK: - Uninstall Dry-Run Preview Parser
+
+public enum UninstallDryRunTextParser {
+    public static func parse(_ raw: String, appNames: [String]) -> UninstallDryRunPreview {
+        let cleaned = ANSIStripper.clean(raw)
+        let lines = cleaned.components(separatedBy: "\n")
+
+        var files: [String] = []
+        var warnings: [String] = []
+        var estimatedSize: String?
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") {
+                files.append(trimmed)
+            } else if let idx = trimmed.range(of: "/Users/") ?? trimmed.range(of: "/Applications/") ?? trimmed.range(of: "/Library/") {
+                let pathCandidate = String(trimmed[idx.lowerBound...]).trimmingCharacters(in: .whitespaces)
+                if !pathCandidate.isEmpty {
+                    files.append(pathCandidate)
+                }
+            } else if trimmed.contains("⚠") || trimmed.hasPrefix("◎ ") || trimmed.localizedCaseInsensitiveContains("Steam launcher") {
+                warnings.append(trimmed)
+            } else if trimmed.contains("·"), let bytes = ByteSizeParser.parseBytes(trimmed) {
+                estimatedSize = ByteSizeParser.formatDecimal(bytes)
+            }
+        }
+
+        return UninstallDryRunPreview(
+            appNames: appNames,
+            filesToRemove: files,
+            warnings: warnings,
+            estimatedSizeText: estimatedSize,
+            rawLog: cleaned
+        )
+    }
+}
