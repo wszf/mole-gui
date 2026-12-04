@@ -100,7 +100,7 @@ struct StatusView: View {
                 } else {
                     GlassCard(padding: 36, cornerRadius: 18) {
                         VStack(spacing: 12) {
-                            ProgressView()
+                            MoleSpinner(size: 24)
                             Text("正在采集系统状态快照…")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)

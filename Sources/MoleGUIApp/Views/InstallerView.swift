@@ -50,7 +50,7 @@ struct InstallerView: View {
                         GlassCard(padding: 16, cornerRadius: 16) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    ProgressView().controlSize(.small)
+                                    MoleSpinner(size: 16)
                                     Text("正在扫描遗留安装包…")
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)

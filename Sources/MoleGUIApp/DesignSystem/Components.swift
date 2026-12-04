@@ -37,10 +37,23 @@ struct MoleScrollContainer<Content: View>: View {
 }
 
 /// Pure SwiftUI glass segmented control (matches DESIGN.md palette in both dark & light mode).
-struct MoleSegmentedPicker<Option: Hashable & Identifiable & RawRepresentable>: View where Option.RawValue == String {
+struct MoleSegmentedPicker<Option: Hashable & Identifiable>: View {
     @Environment(\.colorScheme) private var colorScheme
     let options: [Option]
     @Binding var selection: Option
+    let label: (Option) -> String
+
+    init(options: [Option], selection: Binding<Option>, label: @escaping (Option) -> String) {
+        self.options = options
+        self._selection = selection
+        self.label = label
+    }
+
+    init(options: [Option], selection: Binding<Option>) where Option: RawRepresentable, Option.RawValue == String {
+        self.options = options
+        self._selection = selection
+        self.label = { $0.rawValue }
+    }
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
@@ -50,7 +63,7 @@ struct MoleSegmentedPicker<Option: Hashable & Identifiable & RawRepresentable>: 
                 Button {
                     selection = option
                 } label: {
-                    Text(option.rawValue)
+                    Text(label(option))
                         .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? .white : palette.textSecondary)
                         .padding(.horizontal, 12)
@@ -620,9 +633,7 @@ struct TerminalLogCard: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                         if isRunning {
-                            ProgressView()
-                                .controlSize(.small)
-                                .scaleEffect(0.75)
+                            MoleSpinner(size: 13)
                         }
                     }
                     .contentShape(Rectangle())

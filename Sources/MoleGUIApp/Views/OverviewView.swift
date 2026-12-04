@@ -369,10 +369,13 @@ struct OverviewView: View {
     private func sectionSize(matching key: String, report: CleanPreviewReport?) -> String {
         guard let report else { return appState.cleanStore.isScanning ? "扫描中…" : "待扫描" }
         guard let sec = report.sections.first(where: { $0.title.localizedCaseInsensitiveContains(key) }) else {
-            return "0 B"
+            return appState.cleanStore.isScanning ? "扫描中…" : "0 B"
         }
         if sec.totalBytes > 0 {
             return ByteSizeParser.formatDecimal(sec.totalBytes, includePlus: sec.items.contains(where: \.wouldCleanOnly))
+        }
+        if appState.cleanStore.isScanning && sec.items.isEmpty && !sec.nothingToClean {
+            return "扫描中…"
         }
         return sec.items.isEmpty ? "无需清理" : "\(sec.items.count) 项"
     }
@@ -380,7 +383,10 @@ struct OverviewView: View {
     private func sectionSubtitle(matching key: String, report: CleanPreviewReport?) -> String {
         guard let report else { return "预览可清理缓存" }
         guard let sec = report.sections.first(where: { $0.title.localizedCaseInsensitiveContains(key) }) else {
-            return "暂无可清理项"
+            return appState.cleanStore.isScanning ? "正在扫描该分类…" : "暂无可清理项"
+        }
+        if appState.cleanStore.isScanning && sec.items.isEmpty && !sec.nothingToClean {
+            return "正在扫描该分类…"
         }
         if sec.nothingToClean || sec.items.isEmpty {
             return "状态干净，无需清理"

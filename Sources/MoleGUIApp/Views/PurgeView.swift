@@ -64,7 +64,7 @@ struct PurgeView: View {
                         GlassCard(padding: 16, cornerRadius: 16) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    ProgressView().controlSize(.small)
+                                    MoleSpinner(size: 16)
                                     Text(store.isExecuting ? "正在执行 mo purge --yes…" : "正在扫描常见开发目录（大型代码仓库可能耗时较长，可随时取消）…")
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)

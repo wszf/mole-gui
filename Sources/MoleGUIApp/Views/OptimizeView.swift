@@ -56,7 +56,7 @@ struct OptimizeView: View {
                         GlassCard(padding: 16, cornerRadius: 16) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    ProgressView().controlSize(.small)
+                                    MoleSpinner(size: 16)
                                     Text(store.isExecuting ? "正在执行系统优化…" : "正在检查系统服务与缓存状态…")
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
@@ -115,9 +115,17 @@ struct OptimizeView: View {
                                                 .foregroundStyle(colorForState(task.state, palette: palette))
                                                 .frame(width: 18)
                                             VStack(alignment: .leading, spacing: 2) {
-                                                Text(task.section)
-                                                    .font(.system(size: 13, weight: .bold))
-                                                    .foregroundStyle(palette.textPrimary)
+                                                let localizedTitle = MoleMessageLocalizer.localizeOptimizeSection(task.section)
+                                                HStack(spacing: 6) {
+                                                    Text(localizedTitle)
+                                                        .font(.system(size: 13, weight: .bold))
+                                                        .foregroundStyle(palette.textPrimary)
+                                                    if localizedTitle != task.section {
+                                                        Text(task.section)
+                                                            .font(.system(size: 10.5))
+                                                            .foregroundStyle(palette.textMuted)
+                                                    }
+                                                }
                                                 Text(task.detail)
                                                     .font(.system(size: 12))
                                                     .foregroundStyle(palette.textSecondary)

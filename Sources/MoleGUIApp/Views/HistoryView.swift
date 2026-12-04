@@ -151,7 +151,7 @@ struct HistoryView: View {
                 } else if store.isLoading {
                     GlassCard(padding: 36, cornerRadius: 18) {
                         VStack(spacing: 12) {
-                            ProgressView()
+                            MoleSpinner(size: 24)
                             Text("正在读取历史记录…")
                                 .font(.system(size: 13.5))
                                 .foregroundStyle(palette.textSecondary)

@@ -157,4 +157,29 @@ public enum MoleMessageLocalizer {
         default: return raw
         }
     }
+
+    public static func localizeOptimizeSection(_ raw: String) -> String {
+        let map: [String: String] = [
+            "Finder Cache Refresh": "访达缓存刷新",
+            "App State Cleanup": "应用状态清理",
+            "Broken Config Repair": "损坏配置修复",
+            "Network Cache Refresh": "网络缓存刷新",
+            "Database Optimization": "数据库优化",
+            "Prevent Finder .DS_Store": "阻止生成 .DS_Store",
+            "Legacy Overrides": "遗留系统覆盖检查",
+            "Network Stack Refresh": "网络栈刷新",
+            "Permission Repair": "目录权限检查",
+            "Spotlight Optimization": "聚焦搜索索引优化",
+            "Spotlight Orphan Rules": "聚焦孤立规则清理",
+            "Periodic Maintenance": "系统定期维护",
+            "Shared File Lists": "共享文件列表",
+            "Disk Health": "磁盘健康检查",
+            "Login Items": "登录项检查",
+            "Quarantine Database Cleanup": "隔离数据库清理",
+            "Launch Agents Cleanup": "启动代理清理",
+            "Notifications": "通知中心维护",
+            "Usage Data": "使用数据健康",
+        ]
+        return map[raw.trimmingCharacters(in: .whitespaces)] ?? raw
+    }
 }

@@ -32,13 +32,11 @@ struct SettingsView: View {
                             .font(.system(size: 12.5))
                             .foregroundStyle(palette.textSecondary)
 
-                        Picker("外观", selection: $appState.appearance) {
-                            ForEach(AppAppearance.allCases) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 380)
+                        MoleSegmentedPicker(
+                            options: AppAppearance.allCases,
+                            selection: $appState.appearance,
+                            label: { $0.displayName }
+                        )
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

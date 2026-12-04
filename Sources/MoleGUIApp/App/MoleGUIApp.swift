@@ -32,8 +32,9 @@ struct MoleGUIApp: App {
                 .preferredColorScheme(appState.appearance.colorScheme)
                 .frame(minWidth: 1000, minHeight: 660)
                 .task {
-                    appDelegate.onTerminate = { [weak appState] in
-                        appState?.cancelAllTasks()
+                    let state = appState
+                    appDelegate.onTerminate = { [weak state] in
+                        state?.cancelAllTasks()
                     }
                     await appState.bootstrap()
                     #if DEBUG

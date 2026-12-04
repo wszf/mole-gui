@@ -48,7 +48,9 @@ struct UninstallView: View {
             VStack(alignment: .leading, spacing: 16) {
                 PageHeaderView(
                     title: "卸载应用",
-                    subtitle: "基于 mo uninstall --list 列出已安装应用，支持预览残留并通过终端安全卸载（默认移至废纸篓）"
+                    subtitle: store.apps.isEmpty
+                        ? "基于 mo uninstall --list 列出已安装应用，支持预览残留并通过终端安全卸载（默认移至废纸篓）"
+                        : "共发现 \(store.apps.count) 款应用 · 合计 \(ByteSizeParser.formatDecimal(store.apps.compactMap(\.sizeBytes).reduce(0, +)))，默认卸载移至废纸篓"
                 ) {
                     Button {
                         store.loadApps()
@@ -98,7 +100,7 @@ struct UninstallView: View {
                     GlassCard(padding: 12, cornerRadius: 18) {
                         if store.isLoading && store.apps.isEmpty {
                             VStack(spacing: 12) {
-                                ProgressView()
+                                MoleSpinner(size: 24)
                                 Text("正在扫描已安装应用…")
                                     .font(.system(size: 13.5))
                                     .foregroundStyle(palette.textSecondary)
