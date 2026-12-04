@@ -301,9 +301,11 @@ struct StatusView: View {
 
                         HStack(spacing: 12) {
                             Text("已用 \(String(format: "%.1f%%", disk.usedPercent))")
-                            Text("可清除 \(ByteSizeParser.formatDecimal(disk.purgeable))")
+                            if let purgeable = disk.purgeable, purgeable > 0 {
+                                Text("可清除 \(ByteSizeParser.formatDecimal(purgeable))")
+                            }
                             if !disk.smartStatus.isEmpty {
-                                Text("SMART: \(disk.smartStatus)")
+                                Text("SMART: \(disk.smartStatus == "verified" ? "已验证" : disk.smartStatus)")
                             }
                         }
                         .font(.system(size: 11))
@@ -390,7 +392,7 @@ struct StatusView: View {
                         Text("电池与功耗")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
-                        Text(bat.map { "状态：\($0.status) · 健康：\($0.health)" } ?? "台式机或无电池信息")
+                        Text(bat.map { "状态：\(MoleMessageLocalizer.localizeBatteryStatus($0.status)) · 健康：\(MoleMessageLocalizer.localizeBatteryHealth($0.health))" } ?? "台式机或无电池信息")
                             .font(.system(size: 11.5))
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -484,15 +486,6 @@ struct StatusView: View {
     }
 
     private func localizedHealthMsg(_ raw: String) -> String {
-        guard !raw.isEmpty else { return "系统运行正常" }
-        return raw
-            .replacingOccurrences(of: "Disk Almost Full", with: "磁盘空间告急")
-            .replacingOccurrences(of: "Restart Recommended", with: "建议适时重启系统")
-            .replacingOccurrences(of: "High Memory Usage", with: "内存占用偏高")
-            .replacingOccurrences(of: "High CPU Usage", with: "CPU 负载偏高")
-            .replacingOccurrences(of: "Good:", with: "良好：")
-            .replacingOccurrences(of: "Fair:", with: "一般：")
-            .replacingOccurrences(of: "Poor:", with: "需关注：")
-            .replacingOccurrences(of: "Excellent", with: "状态极佳")
+        MoleMessageLocalizer.localizeHealthMessage(raw)
     }
 }

@@ -57,6 +57,7 @@ struct OverviewView: View {
                             )
 
                             // Consistent Breakdown Row from the SAME DiskInfo
+                            // Only show APFS purgeable when Mole actually reports a non-nil purgeable value > 0
                             HStack(spacing: 18) {
                                 diskMetricPill(
                                     label: "已使用",
@@ -64,13 +65,15 @@ struct OverviewView: View {
                                     dotColor: (disk?.usedPercent ?? 0) >= 90 ? palette.accentOrange : palette.accentEnd,
                                     palette: palette
                                 )
-                                Divider().frame(height: 24)
-                                diskMetricPill(
-                                    label: "可清除(APFS)",
-                                    value: disk.map { ByteSizeParser.formatDecimal($0.purgeable) } ?? "--",
-                                    dotColor: palette.accentCyan,
-                                    palette: palette
-                                )
+                                if let purgeable = disk?.purgeable, purgeable > 0 {
+                                    Divider().frame(height: 24)
+                                    diskMetricPill(
+                                        label: "可清除(APFS)",
+                                        value: ByteSizeParser.formatDecimal(purgeable),
+                                        dotColor: palette.accentCyan,
+                                        palette: palette
+                                    )
+                                }
                                 Divider().frame(height: 24)
                                 diskMetricPill(
                                     label: "废纸篓",
@@ -389,15 +392,6 @@ struct OverviewView: View {
         guard let raw, !raw.isEmpty else {
             return "点击右上角「重新扫描」获取最新磁盘与健康评估。"
         }
-        var text = raw
-        text = text.replacingOccurrences(of: "Disk Almost Full", with: "磁盘空间告急")
-        text = text.replacingOccurrences(of: "Restart Recommended", with: "建议适时重启系统")
-        text = text.replacingOccurrences(of: "High Memory Usage", with: "内存占用偏高")
-        text = text.replacingOccurrences(of: "High CPU Usage", with: "CPU 负载偏高")
-        text = text.replacingOccurrences(of: "Good:", with: "良好：")
-        text = text.replacingOccurrences(of: "Fair:", with: "一般：")
-        text = text.replacingOccurrences(of: "Poor:", with: "需关注：")
-        text = text.replacingOccurrences(of: "Excellent", with: "状态极佳")
-        return text
+        return MoleMessageLocalizer.localizeHealthMessage(raw)
     }
 }

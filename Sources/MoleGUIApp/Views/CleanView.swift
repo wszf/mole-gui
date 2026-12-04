@@ -105,12 +105,12 @@ struct CleanView: View {
                         GlassCard(padding: 14, cornerRadius: 14) {
                             VStack(alignment: .leading, spacing: 6) {
                                 if let wl = report.whitelistSummary {
-                                    Label("白名单保护：\(wl)", systemImage: "checkmark.shield.fill")
+                                    Label(MoleMessageLocalizer.localizeWhitelist(wl), systemImage: "checkmark.shield.fill")
                                         .font(.system(size: 12.5, weight: .medium))
                                         .foregroundStyle(palette.safe)
                                 }
                                 ForEach(report.notes, id: \.self) { note in
-                                    Label(localizeCleanNote(note), systemImage: "info.circle")
+                                    Label(MoleMessageLocalizer.localizeCleanNote(note), systemImage: "info.circle")
                                         .font(.system(size: 12))
                                         .foregroundStyle(palette.textSecondary)
                                 }
@@ -220,7 +220,7 @@ struct CleanView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(localizedSectionTitle(section.title))
+                        Text(MoleMessageLocalizer.localizeSectionTitle(section.title))
                             .font(.system(size: 15.5, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                         Text(section.title)
@@ -248,9 +248,17 @@ struct CleanView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.name)
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundStyle(palette.textPrimary)
+                                        let localizedName = MoleMessageLocalizer.localizeCategoryTitle(item.name)
+                                        HStack(spacing: 6) {
+                                            Text(localizedName)
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                                .foregroundStyle(palette.textPrimary)
+                                            if localizedName != item.name {
+                                                Text(item.name)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(palette.textMuted)
+                                            }
+                                        }
                                         if let detail = item.riskDetail {
                                             Text(detail)
                                                 .font(.system(size: 11.5))
@@ -353,24 +361,5 @@ struct CleanView: View {
         .overlay(alignment: .top) {
             Divider().overlay(palette.cardBorder)
         }
-    }
-
-    private func localizedSectionTitle(_ raw: String) -> String {
-        switch raw.lowercased() {
-        case "user essentials": return "用户基础缓存与日志"
-        case "app caches": return "应用缓存"
-        case "browsers": return "浏览器缓存"
-        case "cloud & office": return "云盘与办公软件"
-        case "developer tools": return "开发者工具缓存"
-        case "system caches": return "系统缓存"
-        default: return raw
-        }
-    }
-
-    private func localizeCleanNote(_ note: String) -> String {
-        if note.localizedCaseInsensitiveContains("System caches need sudo") {
-            return "提示：系统级缓存需要 sudo 权限，MoleGUI 为保障安全默认跳过，仅清理用户级目录。"
-        }
-        return note
     }
 }

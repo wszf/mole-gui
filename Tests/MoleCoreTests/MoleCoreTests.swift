@@ -431,4 +431,47 @@ final class MoleCoreTests: XCTestCase {
         XCTAssertFalse(stillAlive, "Grandchild process \(grandchildPID) must be terminated when parent task is cancelled")
         XCTAssertEqual(MoleProcessRegistry.shared.activeCount, 0)
     }
+
+    func testDiskInfoPurgeableIsNilWhenOmittedInJSON() throws {
+        let json = """
+        {
+          "disks": [
+            {
+              "mount": "/",
+              "device": "/dev/disk3s1s1",
+              "used": 900000000000,
+              "total": 1000000000000,
+              "used_percent": 90.0,
+              "fstype": "apfs",
+              "external": false,
+              "smart_status": "verified"
+            }
+          ]
+        }
+        """
+        let snapshot = try StatusJSONParser.parse(json)
+        let disk = try XCTUnwrap(snapshot.primaryDisk)
+        XCTAssertNil(disk.purgeable)
+    }
+
+    func testMoleMessageLocalizerTranslatesKnownMoleOutputs() {
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeWhitelist("Whitelist: 25 core patterns active"),
+            "已启用 25 条核心白名单保护规则"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeWhitelist("Whitelist: 25 core + 4 custom patterns active"),
+            "已启用 25 条核心 + 4 条自定义白名单保护规则"
+        )
+        XCTAssertTrue(
+            MoleMessageLocalizer.localizeCleanNote("Trash · skipped, grant Full Disk Access to your terminal")
+                .contains("废纸篓已跳过")
+        )
+        XCTAssertTrue(
+            MoleMessageLocalizer.localizeCleanNote("System caches need sudo, run sudo -v && mo clean --dry-run for full preview")
+                .contains("管理员权限")
+        )
+        XCTAssertEqual(MoleMessageLocalizer.localizeCategoryTitle("User app cache"), "用户应用缓存")
+        XCTAssertEqual(MoleMessageLocalizer.localizeBatteryStatus("AC"), "外接电源")
+    }
 }

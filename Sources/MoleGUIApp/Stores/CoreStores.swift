@@ -164,10 +164,11 @@ final class CleanStore {
         var categories: [String] = []
         for section in report.sections {
             for item in section.items {
+                let title = MoleMessageLocalizer.localizeCategoryTitle(item.name)
                 if let count = item.itemCount {
-                    categories.append("\(item.name) · \(count) 项 · \(item.sizeText)")
+                    categories.append("\(title) · \(count) 项 · \(item.sizeText)")
                 } else {
-                    categories.append("\(item.name) · \(item.sizeText)")
+                    categories.append("\(title) · \(item.sizeText)")
                 }
             }
         }

@@ -372,7 +372,7 @@ public struct DiskInfo: Sendable, Codable, Equatable, Identifiable {
     public let fstype: String
     public let external: Bool
     public let smartStatus: String
-    public let purgeable: Int64
+    public let purgeable: Int64?
 
     public var free: Int64 {
         max(0, total - used)
@@ -390,7 +390,7 @@ public struct DiskInfo: Sendable, Codable, Equatable, Identifiable {
         case purgeable
     }
 
-    public init(mount: String = "/", device: String = "", used: Int64 = 0, total: Int64 = 0, usedPercent: Double = 0, fstype: String = "apfs", external: Bool = false, smartStatus: String = "", purgeable: Int64 = 0) {
+    public init(mount: String = "/", device: String = "", used: Int64 = 0, total: Int64 = 0, usedPercent: Double = 0, fstype: String = "apfs", external: Bool = false, smartStatus: String = "", purgeable: Int64? = nil) {
         self.mount = mount
         self.device = device
         self.used = used
@@ -412,7 +412,7 @@ public struct DiskInfo: Sendable, Codable, Equatable, Identifiable {
         fstype = try c.decodeIfPresent(String.self, forKey: .fstype) ?? ""
         external = try c.decodeIfPresent(Bool.self, forKey: .external) ?? false
         smartStatus = try c.decodeIfPresent(String.self, forKey: .smartStatus) ?? ""
-        purgeable = try c.decodeIfPresent(Int64.self, forKey: .purgeable) ?? 0
+        purgeable = try c.decodeIfPresent(Int64.self, forKey: .purgeable)
     }
 }
 
