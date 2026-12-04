@@ -65,4 +65,35 @@ open build/Release/MoleGUI.app
 
 1. **`screencapture` 权限限制说明**：本机终端环境未授予 macOS “屏幕录制（Screen Recording）”权限，直接运行 `screencapture -l <windowID>` 返回 `could not create image from window`。为确保能够真实检视界面质量并保留 `docs/screenshots/` 截图证据，我们在 `#if DEBUG` 下内置了基于 `SwiftUI.ImageRenderer`（2x Retina）的实时应用自渲染快照钩子（`-MoleGUIScreenshotPath`），在真实 `MoleGUI.app` 进程中等待实际 `mo` 只读/dry-run 命令返回真实数据后直接输出截图。
 2. **耗时扫描体验**：在本机 ~1TB 磁盘上，`mo clean --dry-run` 全程约需 60–90 秒（其中 `Geod temp files` 含近 5000 个小文件耗时较长），`mo analyze --json` 全盘概览约需 20–30 秒。我们在 `CleanStore` 中实现了流式增量解析（扫描过程中即实时展示已发现的分节与大小），所有长耗时扫描均支持一键取消并自动终止子进程（应用退出时也会调用 `cancelAllTasks()` 清理子进程）。
-3. **非破坏性验证**：所有自动化测试均通过 `MockMoleRunner` 运行；本阶段验证过程中未执行任何真实 `mo clean` / `mo purge --yes` / `mo optimize` / `mo uninstall` 破坏性命令。
+---
+
+## 5. Stage p2 修复与打磨记录
+
+### 5.1 磁盘分析页（Analyze）运行期崩溃根因与修复
+- **复现与诊断**：核查 `~/Library/Logs/DiagnosticReports/MoleGUI-*.ips` 与 `build/shots/analyze_now.json`，崩溃堆栈为 `CA::Layer::set_bounds` ← `SwiftUICore ShapeLayerHelper.visitPaint`（`EXC_BREAKPOINT / SIGTRAP`）。
+- **根因**：当全盘概览中同时存在极大目录（如 `Xcode Simulators` 79.4 GB）与极小目录（如 `iOS Backups` 6.4 MB，占比仅 0.005%）时，矩形树图生成的窄块宽/高会小于 `5pt`。`TreemapCanvasView` 原直接调用 `tile.rect.insetBy(dx: 2.5, dy: 2.5)` 返回 `CGRect.null`（origin 为 `+inf, +inf`），导致 `.position(x: insetRect.midX, y: insetRect.midY)` 向 `CALayer` 传入非有限几何坐标引发崩溃。
+- **修复与全面审计**：
+  - 在 `TreemapTile` 中新增 `safeInsetRect(maxInset:minimumDimension:)`，动态按 `min(maxInset, dim * 0.25)` 内缩，对退化/亚像素块安全返回 `nil` 并跳过渲染；所有 `frame`、`position`、`cornerRadius` 均经 `isFinite` 校验。
+  - 在 `SquarifiedTreemap.layout` 中对输入 `bounds`、面积缩放、条带厚度增加完整有限性校验。
+  - 全面审计并加固了 `DiagonalStripePattern`、`FlowingProgressBar`、`GradientDiskRing`、`SidebarDiskFooter`、`AnalyzeView` 与 `StatusView` 中全部 `GeometryReader` / `Canvas` 的非有限值与负数防护。
+  - 新增单元测试 `testSquarifiedTreemapDegenerateTinyTilesNeverProduceNullOrInfiniteInset` 覆盖极端比例（79 GB vs 1 B + size 0）及窄边界场景。
+
+### 5.2 确认弹窗与实时预览数据一致性（安全相关）
+- 核实真实清理路径 `CleanStore.buildConfirmationRequest()` 与清理页底部汇总栏、概览页严格共享同一份 `CleanPreviewReport`。
+- 移除 `AppState` 中 `#if DEBUG` 钩子 `-MoleGUIShowConfirm` 硬编码的假体积与固定分类列表；改为等待真实 dry-run 扫描产出数据后直接调用 `cleanStore.buildConfirmationRequest()` 构建弹窗（并拦截真实删除操作，默认焦点始终保持在「取消」）；仅在实机无任何可清理项时才回退为明确标注「调试示例数据」的占位视图。
+
+### 5.3 取消或退出时的 Mole 子进程树彻底清理
+- 原 `Foundation.Process.terminate()` 仅向顶层 `mo` 进程发送 `SIGTERM`，导致 `clean.sh` 等子 `bash` 进程在应用退出或被 `SIGTERM` 终止后成为孤儿进程。
+- 重构 `LiveMoleRunner` 底层为基于 Darwin `posix_spawn` + `POSIX_SPAWN_SETPGROUP`（`pgroup = 0`）的 `ProcessGroupExecutor`，确保每个 Mole 命令及其全部派生子进程归属独立进程组。
+- 新增 `MoleProcessRegistry` 全局注册表：任务取消时通过 `kill(-pgid, SIGTERM)` 并在 250ms 后对存活进程组升级 `SIGKILL`；应用启动时安装 `SIGTERM` / `SIGINT` / `atexit` 及 `applicationWillTerminate` 同步清理钩子，确保应用正常退出或被外部终止后不遗留任何 `mo` / `clean.sh` / `analyze-go` 子进程。
+- 新增单元测试 `testProcessGroupCancellationTerminatesGrandchildren` 验证父任务取消后孙进程立即终止。
+
+### 5.4 Mole 输出中文化与 APFS 可清除空间图例
+- 新增纯函数且经单元测试的 `MoleMessageLocalizer`，将 `Whitelist: N core patterns active`、`Trash · skipped, grant Full Disk Access...`、`System caches need sudo...`、常见清理子分类名、系统优化分节名与电池状态本地化为规范简体中文（终端日志卡片继续保留 Mole 原始输出）。
+- 将 `DiskInfo.purgeable` 改为可选类型 `Int64?`：当 `mo status --json` 省略该字段时不再回退显示 `0 B`，概览页磁盘环下方与状态页自动隐藏「可清除(APFS)」图例项；新增 `testDiskInfoPurgeableIsNilWhenOmittedInJSON` 单测验证。
+
+### 5.5 界面打磨与验证结果
+- 统一全部页面的加载指示器为纯 SwiftUI `MoleSpinner`；设置页外观切换升级为玻璃渐变 `MoleSegmentedPicker`；概览页扫描进行中不再提前将尚未扫描到的分类误显示为 `0 B`；修复了 `MoleGUIApp.swift` 中的 Swift 6 捕获警告。
+- **构建与测试**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 warnings / 0 errors**；`./Scripts/test.sh` 全部 **17/17** 单元测试通过。
+- **实机全页面验证**：在真实窗口中运行 `analyze` 满 45 秒（覆盖完整 `mo analyze --json` 返回渲染）以及全量 10 个页面，验证 `~/Library/Logs/DiagnosticReports/` **零新增崩溃报告**，且 `clean` 扫描中途收到 `SIGTERM` 退出后 **零残留 `mo` / `clean.sh` / `analyze-go` 进程**。
+
