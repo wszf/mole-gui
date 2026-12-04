@@ -122,6 +122,32 @@ struct MoleToggleChip: View {
     }
 }
 
+/// Renders a native `TextField` interactively, and a clean text representation in DEBUG `ImageRenderer` snapshots.
+struct MoleTextField: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.moleStaticSnapshotMode) private var staticSnapshotMode
+
+    let placeholder: String
+    @Binding var text: String
+    var font: Font = .system(size: 13)
+
+    var body: some View {
+        let palette = MolePalette(colorScheme: colorScheme)
+        if staticSnapshotMode {
+            Text(text.isEmpty ? placeholder : text)
+                .font(font)
+                .foregroundStyle(text.isEmpty ? palette.textMuted : palette.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .lineLimit(1)
+        } else {
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(font)
+                .foregroundStyle(palette.textPrimary)
+        }
+    }
+}
+
 /// Pure SwiftUI gradient spinner (avoids AppKit NSProgressIndicator rendering artifacts).
 struct MoleSpinner: View {
     @Environment(\.colorScheme) private var colorScheme

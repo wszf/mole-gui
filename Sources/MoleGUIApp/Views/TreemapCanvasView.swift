@@ -101,16 +101,26 @@ struct TreemapCanvasView: View {
                                     .font(.system(size: w > 140 ? 12.5 : 11, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.white.opacity(0.92))
-                                if tile.entry.scanStatus == .partial {
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                if tile.entry.scanStatus == .partial && w > 118 {
                                     Text("· 部分测量")
                                         .font(.system(size: 10, weight: .medium))
                                         .foregroundStyle(.white.opacity(0.82))
-                                } else if tile.share >= 0.02 && w > 120 {
+                                        .lineLimit(1)
+                                } else if tile.entry.scanStatus == .complete && tile.share >= 0.02 && w > 120 {
                                     Text(String(format: "%.0f%%", tile.share * 100))
                                         .font(.system(size: 10.5, weight: .medium))
                                         .monospacedDigit()
                                         .foregroundStyle(.white.opacity(0.78))
+                                        .lineLimit(1)
                                 }
+                            }
+                            if tile.entry.scanStatus == .partial && w <= 118 && h > 72 {
+                                Text("部分测量")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.82))
+                                    .lineLimit(1)
                             }
                         }
                     }

@@ -66,10 +66,7 @@ struct UninstallView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(palette.textMuted)
-                        TextField("搜索应用名称、Bundle ID 或路径…", text: $searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13))
-                            .foregroundStyle(palette.textPrimary)
+                        MoleTextField(placeholder: "搜索应用名称、Bundle ID 或路径…", text: $searchText)
                         if !searchText.isEmpty {
                             Button {
                                 searchText = ""

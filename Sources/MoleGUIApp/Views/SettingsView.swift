@@ -81,9 +81,21 @@ struct SettingsView: View {
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(palette.textSecondary)
                             HStack(spacing: 10) {
-                                TextField("/opt/homebrew/bin/mo", text: $appState.customMolePath)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 12.5, design: .monospaced))
+                                MoleTextField(
+                                    placeholder: "/opt/homebrew/bin/mo",
+                                    text: $appState.customMolePath,
+                                    font: .system(size: 12.5, design: .monospaced)
+                                )
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(palette.bgSubtleSurface)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(palette.cardBorder, lineWidth: 1)
+                                        )
+                                )
                                 if !appState.customMolePath.isEmpty {
                                     Button("恢复默认") {
                                         appState.customMolePath = ""
