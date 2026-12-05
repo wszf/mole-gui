@@ -119,4 +119,42 @@ open build/Release/MoleGUI.app
   - 实机 `mo clean --dry-run` 在扫描耗时超过 180 秒超时上限时，确认 `-MoleGUIShowConfirm` 严格拒绝弹出半成品/不一致弹窗，并在退出后彻底清理子进程树（零残留 `mo` / `clean.sh` 进程，零新增崩溃报告）。
   - 使用基于 `docs/research/mole_clean_dry_run_debug.txt` 的只读 dry-run 夹具验证完整扫描完成流程：确认弹窗严格在 `cleanStore.isScanning == false` 后弹出，警告横幅完整双行换行无截断、底部 `/Volumes` 不拆行，且侧栏徽标、底部汇总栏与确认弹窗金额/分类数（`2.68 GB+` / `共 24 项`）逐字节一致，全程未触发任何真实删除或 Documents TCC 授权弹窗。
 
+---
+
+## 7. Stage p4 原生应用卸载器（AppCleaner 风格）
+
+### 7.1 已实现能力
+1. **`MoleCore` 原生卸载引擎（`Sources/MoleCore/Uninstaller/`）**：
+   - **领域模型（`UninstallerModels.swift`）**：新增 `UninstallTab`（应用程序 / 插件 / 小组件 / 偏好设置面板）、`AppItemKind`、`InstalledApp`、`RelatedFileCategory`（10 大类）、`RelatedFileMatchReason`、`RelatedFile`、`RelatedFileGroup`、`UninstallScanReport`、`TrashRemovalResult`、`SmartDeleteCandidate`。
+   - **严格路径安全白名单与系统应用保护（`UninstallSafetyPolicy.swift`）**：
+     - `UninstallPathAllowlist` 明确允许用户域（`~/Applications` 与 `~/Library/{Application Support, Caches, HTTPStorages, WebKit, Cookies, Preferences, Preferences/ByHost, Containers, Group Containers, Saved Application State, Autosave Information, Logs, Logs/DiagnosticReports, CrashReporter, LaunchAgents, Application Scripts, Internet Plug-Ins, PreferencePanes, QuickLook, Screen Savers, Spotlight, Widgets, Audio/Plug-Ins, Contextual Menu Items, Input Methods}`）及本地域（`/Applications`、`/Library/{Application Support, Caches, Preferences, Logs, LaunchAgents, LaunchDaemons, PrivilegedHelperTools, Internet Plug-Ins, PreferencePanes, QuickLook, Screen Savers, Spotlight, Widgets, Audio/Plug-Ins}`、`/private/var/db/receipts`）的**子项**。
+     - 硬性拒绝：任何 `/Volumes/*` 外接磁盘路径、`/System/*`、`/usr/*`、`/bin`、`/sbin`、`/etc`、`/dev`、`/opt`、其他用户主目录 `/Users/<other>`、`..` 路径跳转、指向拒绝目录的符号链接，以及任何允许目录的根目录本身。
+     - `SystemAppProtection` 自动保护系统卷应用、所有 `com.apple.*` 应用、外接磁盘应用以及 MoleGUI 自身（`com.wszf.MoleGUI`）与官方 Mole（`com.tw93.MoleApp`）：允许只读扫描查看关联文件，但强制禁用卸载/移至废纸篓操作并显示「系统/Apple 应用受保护，不能卸载」。
+   - **保守关联文件扫描器（`RelatedFileScanner.swift`）**：
+     - `AppMatchProfile` 按 Bundle ID（含 Group Containers `TEAMID.bundleId` 与安装包回执）、应用名与可执行文件名进行保守匹配；内置短名（`<4` 字符）与常见泛词黑名单（如 `Notes`、`Mail`、`Helper`、`App`、`Client` 等），避免误匹配。
+     - 支持 `Application Support` / `Caches` 一级厂商子目录精确匹配（仅选中子目录中明确归属该应用的目录，绝不整夹选中厂商目录）；支持解析 `LaunchAgents` / `LaunchDaemons` plist 内部 `Label` / `ProgramArguments` / `AssociatedBundleIdentifiers` 引用；支持解析 Finder 替身（Alias，使用 `[.withoutUI, .withoutMounting]`）。
+     - 合并 `/Applications`、`~/Applications` 与 `mo uninstall --list` 清单；额外支持发现插件（Internet Plug-Ins / QuickLook / Screen Savers / Spotlight / Audio Plug-Ins / 右键菜单 / 输入法）、小组件（Widgets）与偏好设置面板（PreferencePanes）。
+   - **可测试废纸篓移除服务（`TrashRemover.swift`）**：
+     - 抽象 `TrashRemoving` 协议与 `LiveTrashRemover` 实现：移除前逐项复检白名单、受保护标记、非管理员可写性与 `/Volumes` 防护，仅调用 `FileManager.default.trashItem(at:resultingItemURL:)`（绝不执行 `removeItem` / `rm` / `sudo`）。
+   - **SmartDelete 核心分析器（`SmartDeleteService.swift`）**：
+     - `SmartDeleteAnalyzer` 可针对已移入废纸篓的 `.app` 路径扫描其资料库残留（自动排除已在废纸篓中的 `.app` 本体），仅产出待确认候选项，绝不自动删除。
+2. **原生 AppCleaner 风格界面与交互（`Sources/MoleGUIApp/`）**：
+   - 独立 `UninstallStore.swift` 与全面升级的 `UninstallView.swift`：顶部 4 标签切换（应用程序 / 插件 / 小组件 / 偏好设置面板）、醒目拖拽扫描区（支持窗口内拖放 `.app` / Alias / `.prefPane` / 插件，并通过 `Info.plist` + `MoleAppDelegate.application(_:open:)` 支持拖到 Dock 图标）、左侧搜索/排序清单、右侧按分类分组的复选框清单（路径、匹配原因、体积与访达定位）。
+   - 运行中应用检测：实时检测运行状态，展示警告横幅并提供「先退出再扫描」按钮（发送温和 `terminate()`，不强杀）。
+   - 权限透明说明：不可写或系统级项（如 App Store 应用本体、`/Library/LaunchDaemons`、`/private/var/db/receipts`）明确标注「需要管理员权限」，默认不勾选且不静默跳过。
+   - 一致性汇总与安全确认：底部栏实时计算已勾选项目数与十进制体积，点击「移到废纸篓…」打开统一 `ConfirmationSheetView`（徽标明确显示 **移至废纸篓（可恢复）**，默认焦点 **取消**，红色确认按钮）；保留「在终端中卸载」作为 Mole CLI 备用入口。
+   - 偏好设置新增「SmartDelete 废纸篓残留联动」开关（纯 SwiftUI `MoleSwitch`，**默认关闭**）。
+
+### 7.2 只读预览 vs 确认后移至废纸篓边界、已知限制与后续项
+- **只读预览（自动触发/零修改）**：应用/插件/小组件/偏好面板发现、拖拽解析、关联文件扫描、运行态检查、权限检测以及 `mo uninstall --list` / `--dry-run` 均为 100% 只读操作。
+- **仅确认后移至废纸篓**：只有用户在确认弹窗中显式点击「移至废纸篓（N 项）」后，才调用 `LiveTrashRemover` 将已勾选且通过白名单校验的用户可写项移入系统废纸篓（可恢复）。
+- **管理员权限项说明（刻意不做不安全 `sudo rm`）**：对于当前用户不可写的系统级文件（例如 root 所有的 Mac App Store `.app` 本体、`/Library/LaunchDaemons`、`/Library/PrivilegedHelperTools`、`/private/var/db/receipts`），本阶段采用**清晰列出 + 标注「需要管理员权限」+ 默认禁用勾选**策略；后续可按需接入官方 `SMAppService` / `Authorization` 提权服务或 Finder AppleEvent 授权移入废纸篓，而非使用不安全的 `sudo rm`。
+- **SmartDelete 后台监听说明**：本阶段已完成设置页开关（默认关闭）与核心 `SmartDeleteAnalyzer`（已通过隔离合成目录单测）；常驻后台 `~/.Trash` FSEvents 监听与登录项服务将在后续阶段按需补充，本阶段未对真实废纸篓开启监听。
+
+### 7.3 Stage p4 构建、单元测试与只读发现验证结果
+- **构建与单测**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **27/27** 单元测试通过（含 `UninstallerTests` 新增 9 项隔离临时目录测试，覆盖路径白名单、符号链接逃逸拦截、系统应用保护、短名/泛词防误报、全分类扫描与厂商子目录隔离、插件/小组件/偏好面板发现、SmartDelete 残留分析与 `MockTrashRemover` 安全拦截）。
+- **实机只读发现验证（未执行任何删除/卸载/移至废纸篓操作）**：
+  - 对本机第三方应用 `/Applications/The Unarchiver.app` 执行纯只读扫描发现与拦截式确认弹窗预览，保存深/浅色截图至 `docs/screenshots/uninstall_dark.png`、`docs/screenshots/uninstall_light.png`、`docs/screenshots/uninstall_confirm_dark.png`、`docs/screenshots/uninstall_plugins_dark.png` 与 `docs/screenshots/settings_dark.png`。
+  - 验证确认：主程序本体（root 所有）被正确标注「需要管理员权限」且保持未勾选；3 项用户资料库关联文件（`4.4 MB`）默认勾选且底部汇总栏与确认弹窗（**移至废纸篓（可恢复）**、默认焦点「取消」）数据完全一致；插件标签页正确发现本机 14 项插件并对 Apple 内置插件标注「受保护」；验证结束后确认 `/Applications/The Unarchiver.app` 原封未动、零残留进程。
+
 
