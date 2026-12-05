@@ -129,6 +129,19 @@ final class AppState {
                 await watcher.recordOwnRemoval(path: path, bundleID: bundleID)
             }
         }
+        self.uninstallStore.onBeforeUndoRestore = { path, bundleID in
+            Task {
+                await watcher.recordOwnRemoval(path: path, bundleID: bundleID)
+            }
+        }
+        let status = self.statusStore
+        let history = self.historyStore
+        self.uninstallStore.onEnvironmentMutated = {
+            Task {
+                await status.refreshOnce()
+                history.load()
+            }
+        }
         applyWindowAppearance()
     }
 

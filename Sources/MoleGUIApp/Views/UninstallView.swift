@@ -68,7 +68,7 @@ struct UninstallView: View {
                     .disabled(store.isLoading)
                 }
 
-                // Category tabs (Apps / Plugins / Widgets / Preference Panes) + Drop Zone
+                // Category tabs (Apps / Plugins / Widgets / Preference Panes)
                 HStack(spacing: 12) {
                     MoleSegmentedPicker(
                         options: UninstallTab.allCases,
@@ -102,7 +102,7 @@ struct UninstallView: View {
                 // Prominent AppCleaner-style Drop Zone
                 dropZoneBanner(palette: palette)
 
-                // Two-column layout: Left Searchable List + Right Related Files Inspector
+                // Two-column layout: Left Searchable List + Right Related Files / Result Inspector
                 HStack(alignment: .top, spacing: 16) {
                     leftInventoryColumn(palette: palette)
                         .frame(width: 336)
@@ -253,13 +253,10 @@ struct UninstallView: View {
     }
 
     private func inventoryRow(item: InstalledApp, palette: MolePalette) -> some View {
-        let isActive = store.inspectedApp?.id == item.id
-        let icon = NSWorkspace.shared.icon(forFile: item.path)
+        let isActive = store.inspectedApp?.id == item.id && store.missingAppNotice == nil && !store.showsFullPostTrashResultCard
 
         return HStack(spacing: 10) {
-            Image(nsImage: icon)
-                .resizable()
-                .frame(width: 32, height: 32)
+            safeAppIconView(for: item.path, size: 32, palette: palette)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -303,190 +300,474 @@ struct UninstallView: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            store.inspectApp(item)
+            store.inspectApp(item, orderedVisibleItems: filteredItems)
         }
     }
 
-    // MARK: - Right Column: Related Files Inspector
+    // MARK: - Right Column: Result Card / Missing-Bundle Card / Related Files Inspector
 
     private func rightInspectorColumn(palette: MolePalette) -> some View {
         GlassCard(padding: 0, cornerRadius: 18) {
-            if let app = store.inspectedApp {
-                VStack(spacing: 0) {
-                    // Header: Inspected App Identity
-                    inspectorAppHeader(app: app, palette: palette)
-                        .padding(18)
-
-                    Divider().overlay(palette.cardBorder)
-
-                    // Status / Protection / Running / Result Banners
-                    VStack(spacing: 10) {
-                        if app.isSystemOrProtected {
-                            statusBanner(
-                                icon: "lock.shield.fill",
-                                color: palette.review,
-                                title: app.protectionReason ?? "系统/Apple 应用受保护，不能卸载",
-                                detail: "你可以只读浏览该应用的关联文件分布，但「移到废纸篓」操作已锁定禁用。"
-                            )
-                        }
-
-                        if app.isRunning && !app.isSystemOrProtected {
-                            HStack(alignment: .center, spacing: 10) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(palette.review)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("该应用当前正在运行")
-                                        .font(.system(size: 12.5, weight: .bold))
-                                        .foregroundStyle(palette.review)
-                                    Text("建议先退出再扫描或卸载，以免锁定的缓存或偏好文件残留。")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(palette.textSecondary)
-                                }
-                                Spacer()
-                                Button("先退出再扫描") {
-                                    Task {
-                                        let msg = await store.quitInspectedAppAndRescan()
-                                        appState.showToast(msg)
-                                    }
-                                }
-                                .buttonStyle(SecondaryGlassButtonStyle())
-                                .fixedSize()
-                            }
-                            .padding(12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.review.opacity(0.12))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(palette.review.opacity(0.32), lineWidth: 1)
-                                    )
-                            )
-                        }
-
-                        if let result = store.lastTrashResult {
-                            trashResultBanner(result: result, palette: palette)
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, (app.isSystemOrProtected || app.isRunning || store.lastTrashResult != nil) ? 12 : 0)
-
-                    // Related Files Checklist
-                    if store.isScanningRelated {
-                        VStack(spacing: 12) {
-                            MoleSpinner(size: 26)
-                            Text("正在扫描「\(app.name)」的关联残留文件…")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(palette.textPrimary)
-                            Text("正在检查 Application Support、Caches、Preferences、Containers、LaunchAgents、日志与安装回执")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.textSecondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .padding(32)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if let report = store.scanReport {
-                        // Selection control strip
-                        HStack(spacing: 8) {
-                            Text("共发现 \(report.relatedFiles.count) 项关联文件 · 总计 \(ByteSizeParser.formatDecimal(report.totalBytes))")
-                                .font(.system(size: 12, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-
-                            if report.adminOnlyCount > 0 {
-                                Text("含 \(report.adminOnlyCount) 项需管理员授权（默认未选）")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(palette.review)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(palette.review.opacity(0.14)))
-                                    .fixedSize()
-                            }
-
-                            Spacer(minLength: 4)
-
-                            if app.canUninstall && store.removableFilesCount > 0 {
-                                Button("全选") { store.selectAllRemovable() }
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(palette.accentCyan)
-                                    .buttonStyle(.plain)
-                                    .fixedSize()
-                                Text("·").foregroundStyle(palette.textMuted)
-                                Button("全不选") { store.deselectAll() }
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(palette.textSecondary)
-                                    .buttonStyle(.plain)
-                                    .fixedSize()
-                            }
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 12)
-                        .padding(.bottom, 8)
-
-                        MoleScrollContainer {
-                            VStack(alignment: .leading, spacing: 14) {
-                                ForEach(report.groupedFiles) { group in
-                                    relatedGroupSection(group: group, app: app, palette: palette)
-                                }
-
-                                // Optional Mole CLI fallback disclosure
-                                if app.kind == .application {
-                                    moleTerminalFallbackDisclosure(app: app, palette: palette)
-                                }
-                            }
-                            .padding(.horizontal, 18)
-                            .padding(.bottom, 16)
-                        }
-                        .frame(maxHeight: .infinity)
-                    }
-
-                    Divider().overlay(palette.cardBorder)
-
-                    // Sticky Footer Action Bar (Consistent running total + Trash-on-confirm)
-                    inspectorFooterBar(app: app, palette: palette)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 14)
-                }
+            if store.showsFullPostTrashResultCard, let post = store.postTrashState {
+                fullPostTrashResultCard(post: post, palette: palette)
+            } else if let notice = store.missingAppNotice {
+                missingAppStateCard(notice: notice, palette: palette)
+            } else if let app = store.inspectedApp {
+                liveAppInspector(app: app, palette: palette)
             } else {
-                // Empty Inspector State
-                VStack(spacing: 14) {
-                    SquircleIcon(
-                        symbol: "sparkles.rectangle.stack.fill",
-                        colors: [Color(hex: 0x373AAA), Color(hex: 0x3DD6F5)],
-                        size: 56,
-                        iconScale: 0.48
-                    )
-                    Text("选择或拖入应用开始深度扫描")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .foregroundStyle(palette.textPrimary)
-                    Text("MoleGUI 将按 Bundle ID、应用名与可执行文件名保守匹配 ~/Library、/Library 及安装回执，展示每项路径与大小，由你逐项勾选并经确认后移至废纸篓。")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(palette.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 400)
-
-                    HStack(spacing: 16) {
-                        featurePill(icon: "checkmark.shield.fill", text: "路径白名单防护", palette: palette)
-                        featurePill(icon: "trash.fill", text: "废纸篓可恢复", palette: palette)
-                        featurePill(icon: "lock.fill", text: "系统应用受保护", palette: palette)
-                    }
-                    .padding(.top, 4)
-                }
-                .padding(32)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyInspectorState(palette: palette)
             }
         }
     }
 
-    private func inspectorAppHeader(app: InstalledApp, palette: MolePalette) -> some View {
-        let icon = NSWorkspace.shared.icon(forFile: app.path)
+    // MARK: - First-Class Post-Trash Result Card (Full Pane)
 
-        return HStack(alignment: .center, spacing: 14) {
-            Image(nsImage: icon)
-                .resizable()
-                .frame(width: 48, height: 48)
+    private func fullPostTrashResultCard(post: UninstallPostTrashState, palette: MolePalette) -> some View {
+        let result = post.result
+        let accent: Color = result.hasPartialFailure ? palette.review : palette.safe
+
+        return VStack(spacing: 0) {
+            // Hero Result Header
+            HStack(alignment: .top, spacing: 14) {
+                SquircleIcon(
+                    symbol: result.hasPartialFailure ? "exclamationmark.triangle.fill" : "checkmark.seal.fill",
+                    colors: result.hasPartialFailure
+                        ? [Color(hex: 0xEB7C24), Color(hex: 0xFFB020)]
+                        : [Color(hex: 0x22B573), Color(hex: 0x3DD6F5)],
+                    size: 50,
+                    iconScale: 0.48
+                )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(result.hasPartialFailure ? "部分移至废纸篓" : "已移至废纸篓")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(accent)
+                        badgePill("可恢复", color: palette.accentCyan)
+                    }
+
+                    Text("已将 \(result.trashedPaths.count) 项移至废纸篓 · 释放 \(ByteSizeParser.formatDecimal(result.freedBytes))")
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text("目标应用：\(post.app.name)（\(post.app.bundleIdentifier == "unknown" ? store.abbreviateHomePath(post.app.path) : post.app.bundleIdentifier)）· 已从左侧列表移除并同步刷新磁盘空间")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(20)
+
+            Divider().overlay(palette.cardBorder)
+
+            // Body: Moved Items + Partial Failures + Optional Restore Feedback
+            MoleScrollContainer {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let restore = post.restoreResult {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Image(systemName: restore.isFullSuccess ? "arrow.uturn.backward.circle.fill" : "exclamationmark.circle.fill")
+                                    .foregroundStyle(restore.isFullSuccess ? palette.safe : palette.review)
+                                Text("撤销还原结果：已还原 \(restore.restoredPaths.count) 项，\(restore.failures.count) 项未还原")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundStyle(palette.textPrimary)
+                            }
+                            ForEach(restore.failures) { fail in
+                                HStack(spacing: 6) {
+                                    badgePill(fail.outcome.statusBadge, color: palette.accentOrange)
+                                    Text(fail.name)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    if let reason = fail.outcome.detailText {
+                                        Text("· \(reason)")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(palette.textSecondary)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer()
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(palette.review.opacity(0.11))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(palette.review.opacity(0.32), lineWidth: 1)
+                                )
+                        )
+                    }
+
+                    // Moved items list
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Text("已移入废纸篓的项目（\(result.trashedRecords.count) 项）")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            Text("最近操作 · 可随时撤销")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.textMuted)
+                        }
+
+                        if result.trashedRecords.isEmpty {
+                            ForEach(result.trashedPaths, id: \.self) { path in
+                                movedPathRow(
+                                    categoryLabel: "已移至废纸篓",
+                                    path: path,
+                                    sizeDisplay: "--",
+                                    palette: palette
+                                )
+                            }
+                        } else {
+                            ForEach(result.trashedRecords) { record in
+                                movedPathRow(
+                                    categoryLabel: record.category.displayName,
+                                    path: record.originalPath,
+                                    sizeDisplay: record.sizeDisplay,
+                                    palette: palette
+                                )
+                            }
+                        }
+                    }
+
+                    // Failures / skips / admin-cancelled items if any
+                    let nonSuccessItems = result.itemResults.filter { $0.outcome != .trashed }
+                    if !nonSuccessItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("未移入废纸篓的项目（\(nonSuccessItems.count) 项）")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundStyle(palette.review)
+
+                            ForEach(nonSuccessItems) { item in
+                                HStack(spacing: 8) {
+                                    badgePill(item.outcome.statusBadge, color: outcomeColor(item.outcome, palette: palette))
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        Text(item.name)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text(item.outcome.detailText ?? store.abbreviateHomePath(item.path))
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(palette.textSecondary)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(palette.review.opacity(0.08))
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(18)
+            }
+            .frame(maxHeight: .infinity)
+
+            Divider().overlay(palette.cardBorder)
+
+            // Footer Actions: Reveal in Trash / Undo / Done
+            HStack(spacing: 10) {
+                Button {
+                    if !store.revealLastTrashedInFinder() {
+                        appState.showToast("废纸篓中未找到已记录的目标路径（可能已被清空或手动移出）")
+                    }
+                } label: {
+                    Label("在废纸篓中显示", systemImage: "trash")
+                }
+                .buttonStyle(SecondaryGlassButtonStyle())
+                .fixedSize()
+                .disabled(!result.canRevealInTrash)
+
+                Button {
+                    Task {
+                        let msg = await store.undoLastTrash()
+                        appState.showToast(msg)
+                    }
+                } label: {
+                    Label(store.isUndoingTrash ? "正在还原…" : "撤销", systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(SecondaryGlassButtonStyle())
+                .fixedSize()
+                .disabled(!result.canUndo || store.isUndoingTrash)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    store.dismissPostActionAndSelectNext(orderedVisibleItems: filteredItems)
+                } label: {
+                    Label(store.pendingNextApp != nil ? "完成并查看下一款" : "完成", systemImage: "checkmark")
+                }
+                .buttonStyle(PrimaryGradientButtonStyle())
+                .fixedSize()
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+        }
+    }
+
+    // MARK: - First-Class Missing-Bundle / 「已移除」 Card (Reported Example App Bug Fix)
+
+    private func missingAppStateCard(notice: MissingAppNotice, palette: MolePalette) -> some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 16) {
+                SquircleIcon(
+                    symbol: "app.badge.checkmark.fill",
+                    colors: [Color(hex: 0x5B5E8E), Color(hex: 0x3DD6F5)],
+                    size: 56,
+                    iconScale: 0.48
+                )
+
+                VStack(spacing: 6) {
+                    badgePill("已移除", color: palette.accentCyan)
+
+                    Text("「\(notice.app.name)」已不在原路径")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
+
+                    Text("此应用已不在原路径（可能已在访达、系统废纸篓或其他工具中删除），已自动从应用列表中移除，所有卸载操作已禁用。")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text("原路径")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.textMuted)
+                            .frame(width: 58, alignment: .leading)
+                        Text(store.abbreviateHomePath(notice.app.path))
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if notice.app.bundleIdentifier != "unknown" && !notice.app.bundleIdentifier.isEmpty {
+                        HStack(spacing: 8) {
+                            Text("Bundle ID")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 58, alignment: .leading)
+                            Text(notice.app.bundleIdentifier)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: 420, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.bgSubtleSurface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.cardBorder, lineWidth: 1)
+                        )
+                )
+
+                HStack(spacing: 10) {
+                    Button {
+                        store.loadItems(for: store.activeTab, force: true)
+                        store.dismissPostActionAndSelectNext(orderedVisibleItems: filteredItems)
+                    } label: {
+                        Label("刷新全部列表", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+
+                    Button {
+                        store.dismissPostActionAndSelectNext(orderedVisibleItems: filteredItems)
+                    } label: {
+                        Label(store.pendingNextApp != nil ? "查看下一款应用" : "返回列表", systemImage: "arrow.right")
+                    }
+                    .buttonStyle(PrimaryGradientButtonStyle())
+                }
+                .padding(.top, 4)
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - Live App Inspector
+
+    private func liveAppInspector(app: InstalledApp, palette: MolePalette) -> some View {
+        VStack(spacing: 0) {
+            inspectorAppHeader(app: app, palette: palette)
+                .padding(18)
+
+            Divider().overlay(palette.cardBorder)
+
+            // Status / Protection / Running / Partial Post-Trash Banners
+            VStack(spacing: 10) {
+                if app.isSystemOrProtected {
+                    statusBanner(
+                        icon: "lock.shield.fill",
+                        color: palette.review,
+                        title: app.protectionReason ?? "系统/Apple 应用受保护，不能卸载",
+                        detail: "你可以只读浏览该应用的关联文件分布，但「移到废纸篓」操作已锁定禁用。"
+                    )
+                }
+
+                if app.isRunning && !app.isSystemOrProtected {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(palette.review)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("该应用当前正在运行")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundStyle(palette.review)
+                            Text("建议先退出再扫描或卸载，以免锁定的缓存或偏好文件残留。")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        Spacer()
+                        Button("先退出再扫描") {
+                            Task {
+                                let msg = await store.quitInspectedAppAndRescan()
+                                appState.showToast(msg)
+                            }
+                        }
+                        .buttonStyle(SecondaryGlassButtonStyle())
+                        .fixedSize()
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(palette.review.opacity(0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(palette.review.opacity(0.32), lineWidth: 1)
+                            )
+                    )
+                }
+
+                // Inline Result Card for partial failure or leftovers-only removal (remaining files still shown below)
+                if let post = store.postTrashState {
+                    partialTrashResultBanner(post: post, palette: palette)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, (app.isSystemOrProtected || app.isRunning || store.postTrashState != nil) ? 12 : 0)
+
+            // Related Files Checklist
+            if store.isScanningRelated {
+                VStack(spacing: 12) {
+                    MoleSpinner(size: 26)
+                    Text("正在扫描「\(app.name)」的关联残留文件…")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("正在检查 Application Support、Caches、Preferences、Containers、LaunchAgents、日志与安装回执")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let report = store.scanReport {
+                HStack(spacing: 8) {
+                    Text("共发现 \(report.relatedFiles.count) 项关联文件 · 总计 \(ByteSizeParser.formatDecimal(report.totalBytes))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    if report.adminOnlyCount > 0 {
+                        Text("含 \(report.adminOnlyCount) 项需管理员授权（默认未选）")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.review)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(palette.review.opacity(0.14)))
+                            .fixedSize()
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if app.canUninstall && store.removableFilesCount > 0 {
+                        Button("全选") { store.selectAllRemovable() }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.accentCyan)
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                        Text("·").foregroundStyle(palette.textMuted)
+                        Button("全不选") { store.deselectAll() }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+
+                MoleScrollContainer {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(report.groupedFiles) { group in
+                            relatedGroupSection(group: group, app: app, palette: palette)
+                        }
+
+                        if app.kind == .application && store.canUseTerminalHandoff {
+                            moleTerminalFallbackDisclosure(app: app, palette: palette)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 16)
+                }
+                .frame(maxHeight: .infinity)
+            }
+
+            Divider().overlay(palette.cardBorder)
+
+            inspectorFooterBar(app: app, palette: palette)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+        }
+    }
+
+    private func emptyInspectorState(palette: MolePalette) -> some View {
+        VStack(spacing: 14) {
+            SquircleIcon(
+                symbol: "sparkles.rectangle.stack.fill",
+                colors: [Color(hex: 0x373AAA), Color(hex: 0x3DD6F5)],
+                size: 56,
+                iconScale: 0.48
+            )
+            Text("选择或拖入应用开始深度扫描")
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundStyle(palette.textPrimary)
+            Text("MoleGUI 将按 Bundle ID、应用名与可执行文件名保守匹配 ~/Library、/Library 及安装回执，展示每项路径与大小，由你逐项勾选并经确认后移至废纸篓。")
+                .font(.system(size: 12.5))
+                .foregroundStyle(palette.textSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 400)
+
+            HStack(spacing: 16) {
+                featurePill(icon: "checkmark.shield.fill", text: "路径白名单防护", palette: palette)
+                featurePill(icon: "trash.fill", text: "废纸篓可恢复", palette: palette)
+                featurePill(icon: "lock.fill", text: "系统应用受保护", palette: palette)
+            }
+            .padding(.top, 4)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func inspectorAppHeader(app: InstalledApp, palette: MolePalette) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            safeAppIconView(for: app.path, size: 48, palette: palette)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
@@ -534,9 +815,10 @@ struct UninstallView: View {
                 }
                 .buttonStyle(SecondaryGlassButtonStyle())
                 .help("在访达中显示")
+                .disabled(!UninstallPostActionHelper.isAppBundlePresent(app))
 
                 Button {
-                    store.rescanInspectedApp()
+                    store.rescanInspectedApp(orderedVisibleItems: filteredItems)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12.5))
@@ -711,7 +993,7 @@ struct UninstallView: View {
                             Label("在终端中卸载", systemImage: "terminal.fill")
                         }
                         .buttonStyle(SecondaryGlassButtonStyle())
-                        .disabled(!app.canUninstall)
+                        .disabled(!store.canUseTerminalHandoff)
 
                         Button {
                             store.previewWithMoleDryRun()
@@ -719,7 +1001,7 @@ struct UninstallView: View {
                             Label(store.isPreviewingMole ? "预览中…" : "Mole dry-run 对照", systemImage: "eye")
                         }
                         .buttonStyle(SecondaryGlassButtonStyle())
-                        .disabled(store.isPreviewingMole)
+                        .disabled(store.isPreviewingMole || !store.canUseTerminalHandoff)
                     }
 
                     if let preview = store.molePreview {
@@ -774,13 +1056,14 @@ struct UninstallView: View {
                 }
                 .buttonStyle(SecondaryGlassButtonStyle())
                 .fixedSize()
-                .disabled(!app.canUninstall)
+                .disabled(!store.canUseTerminalHandoff)
             }
 
             Button {
                 if let req = store.buildTrashConfirmationRequest() {
+                    let currentOrder = filteredItems
                     appState.requestConfirmation(req) {
-                        store.executeConfirmedTrashRemoval()
+                        store.executeConfirmedTrashRemoval(orderedVisibleItems: currentOrder)
                     }
                 }
             } label: {
@@ -795,25 +1078,27 @@ struct UninstallView: View {
         }
     }
 
-    // MARK: - Small UI Helpers
+    // MARK: - Inline Partial Result Banner (When Residual Items Remain Below)
 
-    private func trashResultBanner(result: TrashRemovalResult, palette: MolePalette) -> some View {
-        let accent: Color = result.wasAdminCancelled || result.failedCount > 0 ? palette.review : palette.safe
+    private func partialTrashResultBanner(post: UninstallPostTrashState, palette: MolePalette) -> some View {
+        let result = post.result
+        let accent: Color = result.hasPartialFailure ? palette.review : palette.safe
+
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: result.wasAdminCancelled ? "info.circle.fill" : "checkmark.circle.fill")
+                Image(systemName: result.hasPartialFailure ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(accent)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(
                         result.wasAdminCancelled
-                            ? "已移至废纸篓 \(result.trashedPaths.count) 项 · 管理员授权已取消（未自动重试）"
-                            : "已将 \(result.trashedPaths.count) 项移至废纸篓，释放 \(ByteSizeParser.formatDecimal(result.freedBytes))"
+                            ? "已移至废纸篓 \(result.trashedPaths.count) 项（\(ByteSizeParser.formatDecimal(result.freedBytes))）· 管理员授权已取消（未自动重试）"
+                            : "已将 \(result.trashedPaths.count) 项移至废纸篓，释放 \(ByteSizeParser.formatDecimal(result.freedBytes)) · 下方为剩余仍存在的项目"
                     )
                     .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(accent)
-                    Text("所有已移除项目均位于系统废纸篓中，可随时还原。")
+                    Text("已移入废纸篓的项目可随时还原；下方保留尚未移除或失败的项目供继续处理。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -822,17 +1107,9 @@ struct UninstallView: View {
 
             if !result.itemResults.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(result.itemResults.prefix(8)) { item in
-                        let outcomeColor: Color = {
-                            switch item.outcome {
-                            case .trashed: return palette.safe
-                            case .cancelled: return palette.review
-                            case .skipped: return palette.textSecondary
-                            case .failed: return palette.accentOrange
-                            }
-                        }()
+                    ForEach(result.itemResults.prefix(6)) { item in
                         HStack(spacing: 6) {
-                            badgePill(item.outcome.statusBadge, color: outcomeColor)
+                            badgePill(item.outcome.statusBadge, color: outcomeColor(item.outcome, palette: palette))
                             Text(item.name)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(palette.textPrimary)
@@ -848,7 +1125,34 @@ struct UninstallView: View {
                         }
                     }
                 }
-                .padding(.top, 2)
+            }
+
+            HStack(spacing: 8) {
+                if result.canRevealInTrash {
+                    Button {
+                        if !store.revealLastTrashedInFinder() {
+                            appState.showToast("废纸篓中未找到已记录的目标路径")
+                        }
+                    } label: {
+                        Label("在废纸篓中显示", systemImage: "trash")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+                }
+
+                if result.canUndo {
+                    Button {
+                        Task {
+                            let msg = await store.undoLastTrash()
+                            appState.showToast(msg)
+                        }
+                    } label: {
+                        Label(store.isUndoingTrash ? "正在还原…" : "撤销", systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+                    .disabled(store.isUndoingTrash)
+                }
             }
         }
         .padding(12)
@@ -860,6 +1164,58 @@ struct UninstallView: View {
                         .strokeBorder(accent.opacity(0.32), lineWidth: 1)
                 )
         )
+    }
+
+    // MARK: - Small UI Helpers
+
+    @ViewBuilder
+    private func safeAppIconView(for path: String, size: CGFloat, palette: MolePalette) -> some View {
+        if FileManager.default.fileExists(atPath: path) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                .resizable()
+                .frame(width: size, height: size)
+        } else {
+            SquircleIcon(
+                symbol: "app.dashed",
+                colors: [Color(hex: 0x575466), Color(hex: 0x848AC2)],
+                size: size,
+                iconScale: 0.48
+            )
+        }
+    }
+
+    private func movedPathRow(categoryLabel: String, path: String, sizeDisplay: String, palette: MolePalette) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.safe)
+            badgePill(categoryLabel, color: palette.accentEnd)
+            Text(store.abbreviateHomePath(path))
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 6)
+            Text(sizeDisplay)
+                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(palette.textSecondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(palette.bgSubtleSurface.opacity(0.75))
+        )
+    }
+
+    private func outcomeColor(_ outcome: TrashItemOutcome, palette: MolePalette) -> Color {
+        switch outcome {
+        case .trashed: return palette.safe
+        case .cancelled: return palette.review
+        case .skipped: return palette.textSecondary
+        case .failed: return palette.accentOrange
+        }
     }
 
     private func statusBanner(icon: String, color: Color, title: String, detail: String) -> some View {
@@ -898,6 +1254,7 @@ struct UninstallView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
             .background(Capsule().fill(color.opacity(0.15)))
+            .fixedSize()
     }
 
     private func featurePill(icon: String, text: String, palette: MolePalette) -> some View {

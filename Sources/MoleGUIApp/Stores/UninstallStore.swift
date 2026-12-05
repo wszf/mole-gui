@@ -8,8 +8,12 @@ final class UninstallStore {
     private let runner: MoleRunning
     private let scanner: RelatedFileScanning
     let trashCoordinator: CompositeTrashCoordinator
+    let trashRestorer: TrashRestoring
     let allowlist: UninstallPathAllowlist
+
     var onAppTrashed: ((String, String?) -> Void)?
+    var onBeforeUndoRestore: ((String, String?) -> Void)?
+    var onEnvironmentMutated: (() -> Void)?
 
     private var listTask: Task<Void, Never>?
     private var loadingTab: UninstallTab?
@@ -25,11 +29,15 @@ final class UninstallStore {
     var isScanningRelated = false
     var isPreviewingMole = false
     var isTrashing = false
+    var isUndoingTrash = false
 
     var inspectedApp: InstalledApp?
     var scanReport: UninstallScanReport?
     var selectedFileIDs: Set<String> = []
     var lastTrashResult: TrashRemovalResult?
+    var postTrashState: UninstallPostTrashState?
+    var missingAppNotice: MissingAppNotice?
+    var pendingNextApp: InstalledApp?
     var molePreview: UninstallDryRunPreview?
     var errorMessage: String?
 
@@ -37,11 +45,13 @@ final class UninstallStore {
         runner: MoleRunning,
         scanner: RelatedFileScanning = LocalRelatedFileScanner(),
         trashCoordinator: CompositeTrashCoordinator = CompositeTrashCoordinator(),
+        trashRestorer: TrashRestoring = LiveTrashRestorer(),
         allowlist: UninstallPathAllowlist = UninstallPathAllowlist()
     ) {
         self.runner = runner
         self.scanner = scanner
         self.trashCoordinator = trashCoordinator
+        self.trashRestorer = trashRestorer
         self.allowlist = allowlist
     }
 
@@ -63,14 +73,40 @@ final class UninstallStore {
         selectedFiles.reduce(0) { $0 + $1.sizeBytes }
     }
 
+    var selectedAdminCount: Int {
+        selectedFiles.filter(\.needsAdmin).count
+    }
+
     var removableFilesCount: Int {
         guard let report = scanReport, report.app.canUninstall else { return 0 }
         return report.relatedFiles.filter(\.isSelectable).count
     }
 
+    /// True when the detail pane should show the dedicated full-pane Post-Trash Result Card.
+    var showsFullPostTrashResultCard: Bool {
+        guard let post = postTrashState else { return false }
+        let hasRemainingFiles = !(scanReport?.relatedFiles.isEmpty ?? true)
+        return post.bundleWasRemoved && !hasRemainingFiles
+    }
+
     var canRequestTrashRemoval: Bool {
+        guard missingAppNotice == nil, !showsFullPostTrashResultCard else { return false }
         guard let app = inspectedApp, app.canUninstall, !app.isRunning else { return false }
-        return !isScanningRelated && !isTrashing && !selectedFiles.isEmpty
+        guard !isScanningRelated, !isTrashing, !isUndoingTrash else { return false }
+        let files = selectedFiles
+        guard !files.isEmpty else { return false }
+        // If no post-trash residual context exists, require the primary bundle itself to still exist.
+        if postTrashState == nil && !UninstallPostActionHelper.isAppBundlePresent(app) {
+            return false
+        }
+        return true
+    }
+
+    var canUseTerminalHandoff: Bool {
+        guard missingAppNotice == nil, !showsFullPostTrashResultCard else { return false }
+        guard let app = inspectedApp, app.kind == .application, app.canUninstall else { return false }
+        if postTrashState?.bundleWasRemoved == true { return false }
+        return UninstallPostActionHelper.isAppBundlePresent(app)
     }
 
     func cancel() {
@@ -87,6 +123,7 @@ final class UninstallStore {
         isScanningRelated = false
         isPreviewingMole = false
         isTrashing = false
+        isUndoingTrash = false
     }
 
     // MARK: - Discovery (Read-Only)
@@ -137,28 +174,38 @@ final class UninstallStore {
                 guard !Task.isCancelled else { return }
                 let discovered = await scanner.discoverApplications(moleInventory: moleItems)
                 guard !Task.isCancelled else { return }
-                self?.apps = discovered
+                let liveOnly = UninstallPostActionHelper.pruneMissingApps(discovered)
+                self?.apps = liveOnly
                 if self?.loadingTab == .applications {
                     self?.loadingTab = nil
                     self?.isLoading = false
                 }
+                self?.reconcileInspectedAppAfterListRefresh()
             } else {
                 let discovered = await scanner.discoverExtras(for: tab)
                 guard !Task.isCancelled else { return }
-                self?.extrasByTab[tab] = discovered
+                let liveOnly = UninstallPostActionHelper.pruneMissingApps(discovered)
+                self?.extrasByTab[tab] = liveOnly
                 if self?.loadingTab == tab {
                     self?.loadingTab = nil
                     self?.isLoading = false
                 }
+                self?.reconcileInspectedAppAfterListRefresh()
             }
         }
     }
 
     // MARK: - Related File Scanning (Read-Only)
 
-    func inspectApp(_ app: InstalledApp) {
+    func inspectApp(_ app: InstalledApp, orderedVisibleItems: [InstalledApp] = []) {
         scanTask?.cancel()
         molePreviewTask?.cancel()
+
+        // Guard: never open a dead/deleted bundle as a live 0 B app.
+        if !UninstallPostActionHelper.isAppBundlePresent(app) {
+            transitionToRemovedState(for: app, orderedVisibleItems: orderedVisibleItems)
+            return
+        }
 
         // Refresh live running status before scanning
         let liveRunning = Self.isBundleRunning(app.bundleIdentifier)
@@ -181,6 +228,9 @@ final class UninstallStore {
         scanReport = nil
         selectedFileIDs = []
         lastTrashResult = nil
+        postTrashState = nil
+        missingAppNotice = nil
+        pendingNextApp = nil
         molePreview = nil
         isScanningRelated = true
         errorMessage = nil
@@ -196,9 +246,53 @@ final class UninstallStore {
         }
     }
 
-    func rescanInspectedApp() {
+    /// Safe per-app refresh (↻ button in detail header):
+    /// - If the inspected app bundle no longer exists on disk, NEVER wipes `postTrashState` into a blank 0 B detail;
+    ///   instead preserves the post-trash result card or transitions to the dedicated 「已移除」 state and drops the ghost from the list.
+    /// - If the bundle still exists, rescans directly from disk with no stale cache.
+    func rescanInspectedApp(orderedVisibleItems: [InstalledApp] = []) {
         guard let app = inspectedApp else { return }
-        inspectApp(app)
+        scanTask?.cancel()
+        molePreviewTask?.cancel()
+
+        let currentPost = postTrashState
+        let scanner = self.scanner
+        isScanningRelated = true
+        errorMessage = nil
+
+        scanTask = Task { [weak self] in
+            let decision = await UninstallPostActionHelper.evaluateRescan(
+                for: app,
+                previousPostTrash: currentPost,
+                scanner: scanner
+            )
+            guard !Task.isCancelled else { return }
+            self?.isScanningRelated = false
+
+            switch decision {
+            case .activeReport(let freshReport):
+                self?.missingAppNotice = nil
+                if self?.postTrashState?.bundleWasRemoved == true {
+                    self?.postTrashState = nil
+                }
+                self?.inspectedApp = freshReport.app
+                self?.scanReport = freshReport
+                self?.selectedFileIDs = freshReport.defaultSelectedIDs
+            case .alreadyRemovedWithTrashResult(let preserved):
+                self?.postTrashState = preserved
+                self?.lastTrashResult = preserved.result
+                self?.missingAppNotice = nil
+                self?.scanReport = nil
+                self?.selectedFileIDs = []
+                self?.dropAppFromInventory(app, orderedVisibleItems: orderedVisibleItems)
+            case .missingBundle(let notice):
+                self?.missingAppNotice = notice
+                self?.postTrashState = nil
+                self?.scanReport = nil
+                self?.selectedFileIDs = []
+                self?.dropAppFromInventory(app, orderedVisibleItems: orderedVisibleItems)
+            }
+        }
     }
 
     /// Inspects a dropped file URL (`.app`, Finder alias to `.app`, `.prefPane`, `.qlgenerator`, `.saver`, `.plugin`, etc.).
@@ -237,7 +331,7 @@ final class UninstallStore {
             $0.bundleIdentifier?.lowercased() == lowerID
         }
         guard !running.isEmpty else {
-            inspectApp(app)
+            rescanInspectedApp()
             return "「\(app.name)」已退出，正在重新扫描"
         }
 
@@ -253,7 +347,7 @@ final class UninstallStore {
             try? await Task.sleep(for: .milliseconds(200))
         }
 
-        inspectApp(app)
+        rescanInspectedApp()
         if Self.isBundleRunning(app.bundleIdentifier) {
             return "已向「\(app.name)」发送退出请求，请在应用确认保存并退出后点击「重新扫描」"
         }
@@ -282,12 +376,8 @@ final class UninstallStore {
 
     // MARK: - Trash Confirmation & Execution (ONLY via Confirmation Sheet)
 
-    var selectedAdminCount: Int {
-        selectedFiles.filter(\.needsAdmin).count
-    }
-
     func buildTrashConfirmationRequest() -> DestructiveConfirmationRequest? {
-        guard let app = inspectedApp, app.canUninstall, !app.isRunning else { return nil }
+        guard canRequestTrashRemoval, let app = inspectedApp else { return nil }
         let files = selectedFiles
         guard !files.isEmpty else { return nil }
 
@@ -324,10 +414,10 @@ final class UninstallStore {
     }
 
     /// Executes Finder/FileManager Trash removal strictly AFTER explicit user confirmation.
-    /// User-writable items execute first via `LiveTrashRemover`, then any explicitly checked
-    /// admin items via `LiveAdminTrashRemover` (`NSWorkspace.recycle` / Finder fallback).
-    func executeConfirmedTrashRemoval() {
-        guard let app = inspectedApp, app.canUninstall, !app.isRunning else { return }
+    /// Records destination Trash URLs for Reveal/Undo, updates inventory + disk ring + history,
+    /// and transitions cleanly to the first-class Post-Trash Result state.
+    func executeConfirmedTrashRemoval(orderedVisibleItems: [InstalledApp] = []) {
+        guard canRequestTrashRemoval, let app = inspectedApp else { return }
         let targets = selectedFiles
         guard !targets.isEmpty else { return }
 
@@ -341,38 +431,141 @@ final class UninstallStore {
 
         let coordinator = self.trashCoordinator
         let allowlist = self.allowlist
+        let snapshotOrder = orderedVisibleItems.isEmpty ? currentTabItems : orderedVisibleItems
 
         trashTask = Task { [weak self] in
             let result = await coordinator.moveToTrash(items: targets, allowlist: allowlist)
             guard !Task.isCancelled else { return }
-            self?.lastTrashResult = result
-            self?.isTrashing = false
+            guard let self else { return }
 
-            // Remove trashed items from current view & refresh inventory
+            self.lastTrashResult = result
+            self.isTrashing = false
+
             let trashedSet = Set(result.trashedPaths)
-            if trashedSet.contains(app.path) {
-                self?.apps.removeAll { $0.id == app.id }
-                for tab in UninstallTab.allCases where tab != .applications {
-                    self?.extrasByTab[tab]?.removeAll { $0.id == app.id }
+            let bundleWasRemoved = trashedSet.contains(app.path) || !UninstallPostActionHelper.isAppBundlePresent(app)
+
+            self.postTrashState = UninstallPostTrashState(
+                app: app,
+                result: result,
+                bundleWasRemoved: bundleWasRemoved,
+                restoreResult: nil
+            )
+            self.missingAppNotice = nil
+
+            if bundleWasRemoved {
+                self.dropAppFromInventory(app, orderedVisibleItems: snapshotOrder)
+            }
+
+            if let existing = self.scanReport {
+                let remaining = existing.relatedFiles.filter {
+                    !trashedSet.contains($0.path) && FileManager.default.fileExists(atPath: $0.path)
+                }
+                if remaining.isEmpty && bundleWasRemoved {
+                    self.scanReport = nil
+                    self.selectedFileIDs = []
+                } else {
+                    self.scanReport = UninstallScanReport(
+                        app: existing.app,
+                        relatedFiles: remaining,
+                        scannedAt: Date(),
+                        warnings: existing.warnings
+                    )
+                    let remainingIDs = Set(remaining.map(\.id))
+                    self.selectedFileIDs = self.selectedFileIDs.intersection(remainingIDs)
                 }
             }
-            if let existing = self?.scanReport {
-                let remaining = existing.relatedFiles.filter { !trashedSet.contains($0.path) }
-                self?.scanReport = UninstallScanReport(
-                    app: existing.app,
-                    relatedFiles: remaining,
-                    scannedAt: Date(),
-                    warnings: existing.warnings
-                )
-                self?.selectedFileIDs.subtract(trashedSet)
+
+            self.onEnvironmentMutated?()
+        }
+    }
+
+    // MARK: - Post-Trash Actions: Reveal in Trash, Undo, Advance to Next
+
+    func revealLastTrashedInFinder() -> Bool {
+        guard let urls = postTrashState?.result.trashURLs, !urls.isEmpty else { return false }
+        let existingURLs = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existingURLs.isEmpty else { return false }
+        NSWorkspace.shared.activateFileViewerSelecting(existingURLs)
+        return true
+    }
+
+    func undoLastTrash() async -> String {
+        guard let post = postTrashState, post.result.canUndo, !isUndoingTrash else {
+            return "当前没有可撤销的废纸篓记录"
+        }
+
+        isUndoingTrash = true
+        defer { isUndoingTrash = false }
+
+        // Suppress SmartDelete during our own undo restore.
+        onBeforeUndoRestore?(post.app.path, post.app.bundleIdentifier)
+
+        let restoreResult = await trashRestorer.restore(
+            records: post.result.trashedRecords,
+            allowlist: allowlist
+        )
+
+        let appRestored = restoreResult.restoredPaths.contains(post.app.path)
+            || UninstallPostActionHelper.isAppBundlePresent(post.app)
+
+        if appRestored {
+            reinsertAppIntoInventory(post.app)
+        }
+
+        onEnvironmentMutated?()
+
+        if restoreResult.isFullSuccess {
+            postTrashState = nil
+            lastTrashResult = nil
+            missingAppNotice = nil
+            pendingNextApp = nil
+            if appRestored {
+                inspectApp(post.app)
             }
+            return "已撤销并还原 \(restoreResult.restoredPaths.count) 项至原路径"
+        }
+
+        // Partial or failed restore: preserve result card with exact per-item restore diagnostics.
+        postTrashState = UninstallPostTrashState(
+            id: post.id,
+            app: post.app,
+            result: post.result,
+            bundleWasRemoved: !appRestored,
+            restoreResult: restoreResult
+        )
+        if restoreResult.restoredPaths.isEmpty {
+            return "未能还原项目：\(restoreResult.failures.first?.outcome.detailText ?? "废纸篓中找不到原文件")"
+        }
+        return "已还原 \(restoreResult.restoredPaths.count) 项，另有 \(restoreResult.failures.count) 项未能还原"
+    }
+
+    /// Dismisses the Post-Trash Result Card or Missing-App Card and selects the next app
+    /// in the current filtered/sorted list (or falls back to the clean empty/drop-zone state).
+    func dismissPostActionAndSelectNext(orderedVisibleItems: [InstalledApp] = []) {
+        let candidateNext = pendingNextApp
+        postTrashState = nil
+        missingAppNotice = nil
+        lastTrashResult = nil
+        pendingNextApp = nil
+        scanReport = nil
+        selectedFileIDs = []
+
+        if let next = candidateNext, UninstallPostActionHelper.isAppBundlePresent(next) {
+            inspectApp(next, orderedVisibleItems: orderedVisibleItems)
+            return
+        }
+        let fallbackList = orderedVisibleItems.isEmpty ? currentTabItems : orderedVisibleItems
+        if let firstLive = fallbackList.first(where: { UninstallPostActionHelper.isAppBundlePresent($0) }) {
+            inspectApp(firstLive, orderedVisibleItems: fallbackList)
+        } else {
+            inspectedApp = nil
         }
     }
 
     // MARK: - Fallback: Mole CLI Dry-Run & Terminal Handoff
 
     func previewWithMoleDryRun() {
-        guard let app = inspectedApp, app.kind == .application else { return }
+        guard canUseTerminalHandoff, let app = inspectedApp else { return }
         molePreviewTask?.cancel()
         isPreviewingMole = true
         molePreview = nil
@@ -400,6 +593,63 @@ final class UninstallStore {
         guard let app = inspectedApp, app.kind == .application else { return "mo uninstall" }
         let escaped = app.uninstallName.replacingOccurrences(of: "'", with: "'\\''")
         return "mo uninstall '\(escaped)'"
+    }
+
+    // MARK: - Internal State Helpers
+
+    private func transitionToRemovedState(for app: InstalledApp, orderedVisibleItems: [InstalledApp]) {
+        inspectedApp = app
+        scanReport = nil
+        selectedFileIDs = []
+        molePreview = nil
+        isScanningRelated = false
+
+        if let existingPost = postTrashState, existingPost.app.id == app.id {
+            postTrashState = UninstallPostTrashState(
+                id: existingPost.id,
+                app: existingPost.app,
+                result: existingPost.result,
+                bundleWasRemoved: true,
+                restoreResult: existingPost.restoreResult
+            )
+            missingAppNotice = nil
+        } else {
+            postTrashState = nil
+            missingAppNotice = MissingAppNotice(app: app)
+        }
+        dropAppFromInventory(app, orderedVisibleItems: orderedVisibleItems)
+    }
+
+    private func dropAppFromInventory(_ app: InstalledApp, orderedVisibleItems: [InstalledApp]) {
+        let referenceOrder = orderedVisibleItems.isEmpty ? currentTabItems : orderedVisibleItems
+        if pendingNextApp == nil || pendingNextApp?.id == app.id {
+            pendingNextApp = UninstallPostActionHelper.nextAppAfterRemoving(removedID: app.id, from: referenceOrder)
+        }
+        apps.removeAll { $0.id == app.id }
+        for tab in UninstallTab.allCases where tab != .applications {
+            extrasByTab[tab]?.removeAll { $0.id == app.id }
+        }
+    }
+
+    private func reinsertAppIntoInventory(_ app: InstalledApp) {
+        if app.kind == .application {
+            if !apps.contains(where: { $0.id == app.id }) {
+                apps.insert(app, at: 0)
+            }
+        } else {
+            var list = extrasByTab[app.kind.tab] ?? []
+            if !list.contains(where: { $0.id == app.id }) {
+                list.insert(app, at: 0)
+                extrasByTab[app.kind.tab] = list
+            }
+        }
+    }
+
+    private func reconcileInspectedAppAfterListRefresh() {
+        guard let app = inspectedApp else { return }
+        if !UninstallPostActionHelper.isAppBundlePresent(app) && missingAppNotice == nil && postTrashState == nil {
+            transitionToRemovedState(for: app, orderedVisibleItems: currentTabItems)
+        }
     }
 
     // MARK: - Helpers
