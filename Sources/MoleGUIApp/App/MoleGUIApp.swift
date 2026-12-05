@@ -47,30 +47,7 @@ struct MoleGUIApp: App {
                 .environment(\.moleForceReduceMotion, appState.launchOptions.forceReduceMotion)
                 .frame(minWidth: 1000, minHeight: 660)
                 .task {
-                    let state = appState
-                    appDelegate.onTerminate = { [weak state] in
-                        state?.cancelAllTasks()
-                    }
-                    appDelegate.onOpenURLs = { [weak state] urls in
-                        state?.handleExternalDroppedURLs(urls)
-                    }
-                    appDelegate.shouldStayAliveWhenWindowsClosed = { [weak state] in
-                        state?.smartDeleteEnabled ?? false
-                    }
-                    await appState.bootstrap()
-                    #if DEBUG
-                    if let p8Dir = appState.launchOptions.cleanProgressBatchDir {
-                        await captureCleanProgressBatchSnapshots(toDirectory: p8Dir, appState: appState)
-                    } else if let batchDir = appState.launchOptions.cleanBatchScreenshotDir {
-                        await captureCleanSelectBatchSnapshots(toDirectory: batchDir, appState: appState)
-                    } else if let outputPath = appState.launchOptions.screenshotPath {
-                        await captureDebugWindowSnapshot(
-                            to: outputPath,
-                            delay: appState.launchOptions.screenshotDelay,
-                            appState: appState
-                        )
-                    }
-                    #endif
+                    await startAppLifecycleIfNeeded()
                 }
         }
         .defaultSize(width: 1180, height: 760)
@@ -107,6 +84,62 @@ struct MoleGUIApp: App {
             }
         }
     }
+
+    init() {
+        #if DEBUG
+        let state = _appState.wrappedValue
+        if state.launchOptions.cleanProgressBatchDir != nil
+            || state.launchOptions.cleanBatchScreenshotDir != nil
+            || state.launchOptions.screenshotPath != nil {
+            let delegate = _appDelegate.wrappedValue
+            delegate.onDidFinishLaunching = {
+                Task { @MainActor in
+                    await runDebugBootstrapAndSnapshots(appState: state, appDelegate: delegate)
+                }
+            }
+        }
+        #endif
+    }
+
+    @MainActor
+    private func startAppLifecycleIfNeeded() async {
+        await runDebugBootstrapAndSnapshots(appState: appState, appDelegate: appDelegate)
+    }
+}
+
+@MainActor
+private var didStartMoleGUILifecycle = false
+
+@MainActor
+private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: MoleAppDelegate) async {
+    guard !didStartMoleGUILifecycle else { return }
+    didStartMoleGUILifecycle = true
+
+    appDelegate.onTerminate = { [weak appState] in
+        appState?.cancelAllTasks()
+    }
+    appDelegate.onOpenURLs = { [weak appState] urls in
+        appState?.handleExternalDroppedURLs(urls)
+    }
+    appDelegate.shouldStayAliveWhenWindowsClosed = { [weak appState] in
+        appState?.smartDeleteEnabled ?? false
+    }
+
+    await appState.bootstrap()
+
+    #if DEBUG
+    if let p8Dir = appState.launchOptions.cleanProgressBatchDir {
+        await captureCleanProgressBatchSnapshots(toDirectory: p8Dir, appState: appState)
+    } else if let batchDir = appState.launchOptions.cleanBatchScreenshotDir {
+        await captureCleanSelectBatchSnapshots(toDirectory: batchDir, appState: appState)
+    } else if let outputPath = appState.launchOptions.screenshotPath {
+        await captureDebugWindowSnapshot(
+            to: outputPath,
+            delay: appState.launchOptions.screenshotDelay,
+            appState: appState
+        )
+    }
+    #endif
 }
 
 #if DEBUG
@@ -344,6 +377,9 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             case .overview:
                 return appState.statusStore.snapshot != nil && (appState.cleanStore.report?.sections.count ?? 0) >= 2 && (appState.cleanStore.report?.totalCategoryCount ?? 0) >= 3
             case .clean:
+                if appState.launchOptions.showMockMoleCleanProgress {
+                    return appState.cleanStore.isExecuting && appState.cleanStore.executionProgress != nil
+                }
                 if appState.launchOptions.showCleanResultFixture {
                     return appState.cleanStore.executionResult != nil
                 }

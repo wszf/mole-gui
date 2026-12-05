@@ -600,6 +600,9 @@ extension CleanStore {
     /// DEBUG-only mocked `mo clean` streaming log hook (never launches `mo clean` or deletes any file).
     func loadDebugMockMoleCleanMidProgress() {
         cancel()
+        report = nil
+        snapshot = nil
+        selectionModel = nil
         isExecuting = true
         isExecutingFullMoleClean = true
         isCancellingExecution = false

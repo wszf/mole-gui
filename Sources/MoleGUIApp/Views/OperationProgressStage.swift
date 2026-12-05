@@ -553,7 +553,12 @@ struct OperationProgressStage: View {
                         palette: palette
                     )
                 } else if progress.isIndeterminate {
-                    FlowingProgressBar()
+                    FlowingProgressBar(
+                        colors: style == .permanent
+                            ? [palette.accentEnd, Color(hex: 0xFF8A2B), palette.accentOrange]
+                            : [palette.accentStart, palette.accentCyan, palette.accentEnd],
+                        height: 9
+                    )
                 } else {
                     determinateBar(
                         fraction: progress.fraction,

@@ -216,27 +216,37 @@ extension View {
 /// Pure SwiftUI gradient spinner (avoids AppKit NSProgressIndicator rendering artifacts).
 struct MoleSpinner: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.moleForceReduceMotion) private var forceReduceMotion
     var size: CGFloat = 18
     @State private var angle: Double = 0
 
+    private var reduceMotion: Bool {
+        systemReduceMotion || forceReduceMotion
+    }
+
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
-        Circle()
-            .trim(from: 0.08, to: 0.78)
-            .stroke(
-                LinearGradient(colors: [palette.accentCyan, palette.accentEnd], startPoint: .leading, endPoint: .trailing),
-                style: StrokeStyle(lineWidth: max(2.2, size * 0.14), lineCap: .round)
-            )
-            .frame(width: size, height: size)
-            .rotationEffect(.degrees(angle))
-            .onAppear {
-                guard !reduceMotion else { return }
-                angle = 0
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                    angle = 360
+        if reduceMotion {
+            Circle()
+                .stroke(palette.accentCyan.opacity(0.65), lineWidth: max(2.0, size * 0.14))
+                .frame(width: size, height: size)
+        } else {
+            Circle()
+                .trim(from: 0.08, to: 0.78)
+                .stroke(
+                    LinearGradient(colors: [palette.accentCyan, palette.accentEnd], startPoint: .leading, endPoint: .trailing),
+                    style: StrokeStyle(lineWidth: max(2.2, size * 0.14), lineCap: .round)
+                )
+                .frame(width: size, height: size)
+                .rotationEffect(.degrees(angle))
+                .onAppear {
+                    angle = 0
+                    withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                        angle = 360
+                    }
                 }
-            }
+        }
     }
 }
 
@@ -866,13 +876,22 @@ struct SecondaryGlassButtonStyle: ButtonStyle {
 
 struct FlowingProgressBar: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.moleForceReduceMotion) private var forceReduceMotion
+    @Environment(\.moleStaticSnapshotMode) private var staticSnapshotMode
     var progress: Double? = nil
+    var colors: [Color]? = nil
+    var height: CGFloat = 6
 
-    @State private var phase: CGFloat = -0.5
+    @State private var phase: CGFloat = -0.36
+
+    private var reduceMotion: Bool {
+        systemReduceMotion || forceReduceMotion
+    }
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
+        let activeColors = colors ?? [palette.accentStart, palette.accentCyan, palette.accentEnd]
         GeometryReader { geo in
             let w = (geo.size.width.isFinite && geo.size.width > 0) ? geo.size.width : 0
             ZStack(alignment: .leading) {
@@ -881,16 +900,16 @@ struct FlowingProgressBar: View {
                 if let progress {
                     let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
                     Capsule(style: .continuous)
-                        .fill(LinearGradient(colors: [palette.accentStart, palette.accentEnd, palette.accentCyan], startPoint: .leading, endPoint: .trailing))
+                        .fill(LinearGradient(colors: activeColors, startPoint: .leading, endPoint: .trailing))
                         .frame(width: min(w, max(w > 0 ? 8 : 0, w * safeProgress)))
                         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: safeProgress)
                 } else if w > 0 {
                     Capsule(style: .continuous)
-                        .fill(LinearGradient(colors: [palette.accentStart, palette.accentCyan, palette.accentEnd], startPoint: .leading, endPoint: .trailing))
+                        .fill(LinearGradient(colors: activeColors, startPoint: .leading, endPoint: .trailing))
                         .frame(width: min(w, max(60, w * 0.36)))
-                        .offset(x: reduceMotion ? w * 0.32 : phase * w)
+                        .offset(x: (reduceMotion || staticSnapshotMode) ? w * 0.30 : phase * w)
                         .onAppear {
-                            guard !reduceMotion else { return }
+                            guard !reduceMotion && !staticSnapshotMode else { return }
                             phase = -0.36
                             withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: false)) {
                                 phase = 1.05
@@ -900,7 +919,7 @@ struct FlowingProgressBar: View {
             }
             .clipShape(Capsule(style: .continuous))
         }
-        .frame(height: 6)
+        .frame(height: height)
     }
 }
 

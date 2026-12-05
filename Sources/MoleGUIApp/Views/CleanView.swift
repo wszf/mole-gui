@@ -43,14 +43,6 @@ struct CleanView: View {
                                 Label("取消扫描", systemImage: "xmark")
                             }
                             .buttonStyle(SecondaryGlassButtonStyle())
-                        } else if store.isExecuting && store.completionTransition == nil {
-                            Button {
-                                store.requestCancelExecution()
-                            } label: {
-                                Label(store.isCancellingExecution ? "正在停止…" : "取消清理", systemImage: "xmark")
-                            }
-                            .buttonStyle(SecondaryGlassButtonStyle())
-                            .disabled(store.isCancellingExecution)
                         }
 
                         if !store.showsOperationProgressStage {
@@ -547,15 +539,9 @@ struct CleanView: View {
 
                 Spacer()
 
-                if store.completionTransition == nil {
-                    Button {
-                        store.requestCancelExecution()
-                    } label: {
-                        Label(store.isCancellingExecution ? "正在停止…" : "取消清理", systemImage: "xmark")
-                    }
-                    .buttonStyle(SecondaryGlassButtonStyle())
-                    .disabled(store.isCancellingExecution)
-                }
+                Label("不触碰 /Volumes · 不使用 sudo", systemImage: "checkmark.shield.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
             } else if store.selectionResult != nil || store.executionResult != nil {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.selectionResult != nil ? "本次清理已完成" : "本次清理已完成（永久删除，不可撤销）")

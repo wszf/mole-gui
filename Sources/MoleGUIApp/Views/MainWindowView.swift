@@ -206,17 +206,25 @@ struct MainWindowView: View {
                     .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                 Spacer()
-                if page == .clean, let report = appState.cleanStore.report, report.measuredTotalBytes > 0 {
-                    Text(ByteSizeParser.formatDecimal(report.measuredTotalBytes))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.accentCyan)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(palette.accentCyan.opacity(0.14))
-                        )
+                if page == .clean, !appState.cleanStore.isExecutingFullMoleClean {
+                    let badgeBytes: Int64 = {
+                        if let snap = appState.cleanStore.snapshot {
+                            return snap.totalMeasuredBytes
+                        }
+                        return appState.cleanStore.report?.measuredTotalBytes ?? 0
+                    }()
+                    if badgeBytes > 0 {
+                        Text(ByteSizeParser.formatDecimal(badgeBytes))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.accentCyan)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(palette.accentCyan.opacity(0.14))
+                            )
+                    }
                 }
             }
             .padding(.horizontal, 10)
