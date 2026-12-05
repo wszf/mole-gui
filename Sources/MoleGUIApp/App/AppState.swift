@@ -113,7 +113,21 @@ final class AppState {
         self.statusStore = StatusStore(runner: runner)
         self.cleanStore = CleanStore(runner: runner)
         self.analyzeStore = AnalyzeStore(runner: runner)
+        #if DEBUG
+        let uninstallAllowlist: UninstallPathAllowlist
+        if let extraDir = launchOptions.smartDeleteExtraWatchDir {
+            uninstallAllowlist = UninstallPathAllowlist(extraAllowedDirectories: [extraDir])
+        } else {
+            uninstallAllowlist = UninstallPathAllowlist()
+        }
+        self.uninstallStore = UninstallStore(
+            runner: runner,
+            scanner: LocalRelatedFileScanner(allowlist: uninstallAllowlist),
+            allowlist: uninstallAllowlist
+        )
+        #else
         self.uninstallStore = UninstallStore(runner: runner)
+        #endif
         if let tab = launchOptions.uninstallTab {
             self.uninstallStore.activeTab = tab
         }
@@ -207,14 +221,22 @@ final class AppState {
                 cleanStore.startDryRunScan()
             }
         case .clean:
+            #if DEBUG
+            if launchOptions.showCleanResultFixture {
+                presentSyntheticCleanResultFixtureForDebug()
+            } else {
+                if cleanStore.report == nil && !cleanStore.isScanning {
+                    cleanStore.startDryRunScan()
+                }
+                if launchOptions.showConfirmSheet {
+                    Task { [weak self] in
+                        await self?.presentLivePreviewConfirmationForDebug()
+                    }
+                }
+            }
+            #else
             if cleanStore.report == nil && !cleanStore.isScanning {
                 cleanStore.startDryRunScan()
-            }
-            #if DEBUG
-            if launchOptions.showConfirmSheet {
-                Task { [weak self] in
-                    await self?.presentLivePreviewConfirmationForDebug()
-                }
             }
             #endif
         case .analyze:
@@ -229,6 +251,10 @@ final class AppState {
             #if DEBUG
             if launchOptions.showAdminConfirmFixture {
                 presentSyntheticAdminConfirmFixtureForDebug()
+            } else if launchOptions.showRemovedAppFixture {
+                Task { [weak self] in
+                    await self?.presentRemovedAppFixtureForDebug()
+                }
             } else if launchOptions.inspectAppTarget != nil || launchOptions.showConfirmSheet {
                 Task { [weak self] in
                     await self?.runDebugUninstallInspection()
@@ -397,13 +423,24 @@ final class AppState {
             appearance: appearance,
             allowlist: uninstallStore.allowlist,
             coordinator: uninstallStore.trashCoordinator,
+            restorer: uninstallStore.trashRestorer,
             autoConfirmDummy: shouldAutoConfirm,
             onIgnoreApp: { [weak self] bid in
                 self?.ignoreSmartDeleteBundleID(bid)
             },
+            onBeforeUndoRestore: { [weak self] path, bid in
+                guard let watcher = self?.smartDeleteWatcher else { return }
+                Task {
+                    await watcher.recordOwnRemoval(path: path, bundleID: bid)
+                }
+            },
             onTrashCompleted: { [weak self] result in
                 guard let self else { return }
                 self.showToast("SmartDelete 已移至废纸篓 \(result.trashedPaths.count) 项（\(ByteSizeParser.formatDecimal(result.freedBytes))）")
+                Task {
+                    await self.statusStore.refreshOnce()
+                    self.historyStore.load()
+                }
                 #if DEBUG
                 if self.launchOptions.debugAutoConfirmDummy {
                     self.cancelAllTasks()
@@ -606,6 +643,23 @@ final class AppState {
             try? await Task.sleep(for: .milliseconds(200))
         }
 
+        if launchOptions.autoTrashDummyUninstall,
+           !uninstallStore.isScanningRelated {
+            let paths = uninstallStore.selectedFiles.map(\.path)
+            if DebugHookConfig.isAutoConfirmSafeForDummyFixtures(paths: paths) {
+                uninstallStore.executeConfirmedTrashRemoval()
+                let trashDeadline = Date().addingTimeInterval(15.0)
+                while (uninstallStore.isTrashing || uninstallStore.postTrashState == nil) && Date() < trashDeadline {
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                if launchOptions.autoUndoAfterDummyTrash {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    _ = await uninstallStore.undoLastTrash()
+                }
+            }
+            return
+        }
+
         if launchOptions.showConfirmSheet,
            !uninstallStore.isScanningRelated,
            let req = uninstallStore.buildTrashConfirmationRequest() {
@@ -613,6 +667,41 @@ final class AppState {
                 self?.showToast("调试预览模式：已拦截移至废纸篓操作")
             }
         }
+    }
+
+    /// DEBUG-only fixture simulating clicking ↻ on a removed app (exercises the exact `rescanInspectedApp` missing-bundle path).
+    private func presentRemovedAppFixtureForDebug() async {
+        let listDeadline = Date().addingTimeInterval(15.0)
+        while uninstallStore.isLoading && Date() < listDeadline {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        let missingPath = (NSHomeDirectory() as NSString).appendingPathComponent("Scratch/MoleGUI-p6-fixtures/Dummy P6 Missing.app")
+        let ghostApp = InstalledApp(
+            name: "Dummy P6",
+            bundleIdentifier: "com.wszf.dummy.molegui-p6",
+            path: missingPath,
+            sizeBytes: 12_000,
+            source: "拖拽导入"
+        )
+        uninstallStore.inspectedApp = ghostApp
+        uninstallStore.rescanInspectedApp()
+    }
+
+    /// DEBUG-only synthetic Clean post-run result fixture (never runs real `mo clean`).
+    private func presentSyntheticCleanResultFixtureForDebug() {
+        let freeNow = statusStore.snapshot?.primaryDisk?.free ?? 41_200_000_000
+        cleanStore.report = nil
+        cleanStore.executionResult = CleanExecutionResult(
+            removedBytes: 2_680_000_000,
+            removedText: "2.68 GB",
+            itemsRemoved: 248,
+            freeSpaceBefore: freeNow - 2_680_000_000,
+            freeSpaceAfter: freeNow,
+            freeSpaceAfterText: ByteSizeParser.formatDecimal(freeNow),
+            failures: [],
+            rawLog: "$ mo clean (DEBUG synthetic fixture)\nRemoved: 2.68GB (248 items)\nFree space: \(ByteSizeParser.formatDecimal(freeNow))\n"
+        )
+        cleanStore.liveLog = cleanStore.executionResult?.rawLog ?? ""
     }
 
     /// DEBUG-only synthetic fixture to verify the ConfirmationSheet admin authorization notice visually

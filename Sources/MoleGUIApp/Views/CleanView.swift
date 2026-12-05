@@ -160,57 +160,84 @@ struct CleanView: View {
     }
 
     private func celebrationCard(result: CleanExecutionResult, palette: MolePalette) -> some View {
-        GlassCard(padding: 22, cornerRadius: 20, accentTint: palette.safe) {
-            HStack(spacing: 20) {
-                SquircleIcon(
-                    symbol: "checkmark.seal.fill",
-                    colors: [Color(hex: 0x22B573), Color(hex: 0x3DD6F5)],
-                    size: 56,
-                    iconScale: 0.50
-                )
-                .scaleEffect(reduceMotion ? 1.0 : celebrateScale)
-                .onAppear {
-                    guard !reduceMotion else { return }
-                    celebrateScale = 0.85
-                    withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
-                        celebrateScale = 1.0
+        GlassCard(padding: 22, cornerRadius: 20, accentTint: result.failures.isEmpty ? palette.safe : palette.review) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 20) {
+                    SquircleIcon(
+                        symbol: result.failures.isEmpty ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
+                        colors: result.failures.isEmpty
+                            ? [Color(hex: 0x22B573), Color(hex: 0x3DD6F5)]
+                            : [Color(hex: 0xEB7C24), Color(hex: 0xFFB020)],
+                        size: 56,
+                        iconScale: 0.50
+                    )
+                    .scaleEffect(reduceMotion ? 1.0 : celebrateScale)
+                    .onAppear {
+                        guard !reduceMotion else { return }
+                        celebrateScale = 0.85
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) {
+                            celebrateScale = 1.0
+                        }
                     }
-                }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("清理完成")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.safe)
-                    Text("已释放 \(result.removedText)")
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            Text(result.failures.isEmpty ? "清理完成" : "清理完成（含部分跳过/失败）")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(result.failures.isEmpty ? palette.safe : palette.review)
+                            Text("永久删除 · 不进废纸篓 · 不可撤销")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(palette.accentOrange)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(palette.accentOrange.opacity(0.15)))
+                        }
+                        Text("已释放 \(result.removedText)")
+                            .font(.system(size: 34, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textPrimary)
+
+                        HStack(spacing: 16) {
+                            if let before = result.freeSpaceBefore {
+                                Text("清理前可用：\(ByteSizeParser.formatDecimal(before))")
+                            }
+                            if let afterText = result.freeSpaceAfterText {
+                                Text("清理后可用：\(afterText)")
+                                    .foregroundStyle(palette.accentCyan)
+                            }
+                            if let items = result.itemsRemoved {
+                                Text("共清理 \(items) 项")
+                            }
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(palette.textPrimary)
+                        .foregroundStyle(palette.textSecondary)
+                    }
 
-                    HStack(spacing: 16) {
-                        if let before = result.freeSpaceBefore {
-                            Text("清理前可用：\(ByteSizeParser.formatDecimal(before))")
-                        }
-                        if let afterText = result.freeSpaceAfterText {
-                            Text("清理后可用：\(afterText)")
-                                .foregroundStyle(palette.accentCyan)
-                        }
-                        if let items = result.itemsRemoved {
-                            Text("共清理 \(items) 项")
+                    Spacer()
+
+                    Button {
+                        appState.cleanStore.startDryRunScan()
+                    } label: {
+                        Label("重新扫描", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(PrimaryGradientButtonStyle())
+                }
+
+                if !result.failures.isEmpty {
+                    Divider().overlay(palette.cardBorder)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("执行期间报告的失败/跳过项（\(result.failures.count) 项）")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(palette.review)
+                        ForEach(result.failures.prefix(6), id: \.self) { fail in
+                            Text("• \(fail)")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(2)
                         }
                     }
-                    .font(.system(size: 12.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.textSecondary)
                 }
-
-                Spacer()
-
-                Button {
-                    appState.cleanStore.startDryRunScan()
-                } label: {
-                    Label("重新扫描", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(SecondaryGlassButtonStyle())
             }
         }
     }
@@ -318,42 +345,71 @@ struct CleanView: View {
         let store = appState.cleanStore
         let report = store.report
         let totalText = report.map { ByteSizeParser.formatDecimal($0.measuredTotalBytes, includePlus: $0.hasUnmeasuredItems) } ?? "--"
-        let canClean = (report != nil) && !store.isScanning && !store.isExecuting && ((report?.totalCategoryCount ?? 0) > 0)
 
         return HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("预计可释放总计")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(totalText)
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.textPrimary)
-                    if let report {
-                        Text("共 \(report.totalCategoryCount) 个分类 · 永久删除")
+            if let result = store.executionResult {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本次清理已完成（永久删除，不可撤销）")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.safe)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("已释放 \(result.removedText)")
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textPrimary)
+                        Text("已刷新磁盘容量与历史记录，点击右侧可重新扫描")
                             .font(.system(size: 12))
                             .foregroundStyle(palette.textMuted)
                     }
                 }
-            }
 
-            Spacer()
+                Spacer()
 
-            Button {
-                guard let req = store.buildConfirmationRequest() else { return }
-                let freeBefore = appState.statusStore.snapshot?.primaryDisk?.free
-                appState.requestConfirmation(req) {
-                    showRawLog = true
-                    appState.cleanStore.executeConfirmedClean(freeSpaceBefore: freeBefore) {
-                        Task { await appState.statusStore.refreshOnce() }
+                Button {
+                    store.startDryRunScan()
+                } label: {
+                    Label("重新扫描", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(PrimaryGradientButtonStyle())
+                .disabled(store.isScanning || store.isExecuting)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("预计可释放总计")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(totalText)
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textPrimary)
+                        if let report {
+                            Text("共 \(report.totalCategoryCount) 个分类 · 永久删除")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.textMuted)
+                        }
                     }
                 }
-            } label: {
-                Label("开始清理…", systemImage: "sparkles")
+
+                Spacer()
+
+                Button {
+                    guard let req = store.buildConfirmationRequest() else { return }
+                    let freeBefore = appState.statusStore.snapshot?.primaryDisk?.free
+                    appState.requestConfirmation(req) {
+                        showRawLog = true
+                        appState.cleanStore.executeConfirmedClean(freeSpaceBefore: freeBefore) {
+                            Task {
+                                await appState.statusStore.refreshOnce()
+                                appState.historyStore.load()
+                            }
+                        }
+                    }
+                } label: {
+                    Label("开始清理…", systemImage: "sparkles")
+                }
+                .buttonStyle(DestructiveGradientButtonStyle())
+                .disabled(!store.canStartClean)
             }
-            .buttonStyle(DestructiveGradientButtonStyle())
-            .disabled(!canClean)
         }
         .padding(.horizontal, 26)
         .padding(.vertical, 14)

@@ -70,6 +70,11 @@ final class CleanStore {
     var lastScanDate: Date?
     var useDebugFlag = false
 
+    var canStartClean: Bool {
+        guard let report else { return false }
+        return executionResult == nil && !isScanning && !isExecuting && report.totalCategoryCount > 0
+    }
+
     init(runner: MoleRunning) {
         self.runner = runner
     }
@@ -145,6 +150,7 @@ final class CleanStore {
                     freeSpaceBefore: freeSpaceBefore
                 )
                 store.executionResult = parsed
+                store.report = nil // Clear stale pre-clean preview so UI enters post-clean result state
                 store.isExecuting = false
                 onComplete()
             } catch is CancellationError {

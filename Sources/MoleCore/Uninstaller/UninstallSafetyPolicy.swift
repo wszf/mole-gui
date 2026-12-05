@@ -8,8 +8,14 @@ public struct UninstallPathAllowlist: Sendable, Equatable {
     public let homeDirectory: String
     /// Optional filesystem root prefix for synthetic unit-test fixtures (empty string on live macOS).
     public let rootPrefix: String
+    /// Optional extra allowed directories (used only by synthetic tests or DEBUG-only `~/Scratch/` fixture runs).
+    public let extraAllowedDirectories: [String]
 
-    public init(homeDirectory: String = NSHomeDirectory(), rootPrefix: String = "") {
+    public init(
+        homeDirectory: String = NSHomeDirectory(),
+        rootPrefix: String = "",
+        extraAllowedDirectories: [String] = []
+    ) {
         self.homeDirectory = Self.normalize(homeDirectory)
         let trimmedPrefix = rootPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedPrefix.isEmpty || trimmedPrefix == "/" {
@@ -17,6 +23,7 @@ public struct UninstallPathAllowlist: Sendable, Equatable {
         } else {
             self.rootPrefix = Self.normalize(trimmedPrefix)
         }
+        self.extraAllowedDirectories = extraAllowedDirectories.map { Self.normalize($0) }
     }
 
     /// Relative Library / Application directories allowed in the current user domain.
@@ -81,6 +88,9 @@ public struct UninstallPathAllowlist: Sendable, Equatable {
         }
         for abs in Self.localDomainRelativeAllowedRoots {
             roots.append(applyRootPrefix(abs))
+        }
+        for extra in extraAllowedDirectories {
+            roots.append(extra)
         }
         return roots
     }

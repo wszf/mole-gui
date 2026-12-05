@@ -183,6 +183,9 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             case .overview:
                 return appState.statusStore.snapshot != nil && (appState.cleanStore.report?.sections.count ?? 0) >= 2 && (appState.cleanStore.report?.totalCategoryCount ?? 0) >= 3
             case .clean:
+                if appState.launchOptions.showCleanResultFixture {
+                    return appState.cleanStore.executionResult != nil
+                }
                 if appState.launchOptions.showConfirmSheet {
                     return !appState.cleanStore.isScanning && appState.pendingConfirmation != nil
                 }
@@ -194,6 +197,18 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             case .uninstall:
                 if appState.launchOptions.showAdminConfirmFixture {
                     return appState.pendingConfirmation != nil
+                }
+                if appState.launchOptions.showRemovedAppFixture {
+                    return appState.uninstallStore.missingAppNotice != nil && !appState.uninstallStore.isScanningRelated
+                }
+                if appState.launchOptions.autoTrashDummyUninstall {
+                    if appState.launchOptions.autoUndoAfterDummyTrash {
+                        return !appState.uninstallStore.isTrashing
+                            && !appState.uninstallStore.isUndoingTrash
+                            && appState.uninstallStore.postTrashState == nil
+                            && appState.uninstallStore.scanReport != nil
+                    }
+                    return !appState.uninstallStore.isTrashing && appState.uninstallStore.postTrashState != nil
                 }
                 if appState.launchOptions.showConfirmSheet {
                     return !appState.uninstallStore.isScanningRelated

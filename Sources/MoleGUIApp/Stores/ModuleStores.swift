@@ -13,8 +13,13 @@ final class PurgeStore {
     var liveLog: String = ""
     var isScanning = false
     var isExecuting = false
-    var executionCompleteMessage: String?
+    var executionResult: PurgeExecutionResult?
     var errorMessage: String?
+
+    var canStartPurge: Bool {
+        guard let report else { return false }
+        return executionResult == nil && !isScanning && !isExecuting && !report.items.isEmpty
+    }
 
     init(runner: MoleRunning) {
         self.runner = runner
@@ -31,7 +36,7 @@ final class PurgeStore {
         cancel()
         isScanning = true
         errorMessage = nil
-        executionCompleteMessage = nil
+        executionResult = nil
         liveLog = "$ mo purge --dry-run\n"
         let runner = self.runner
 
@@ -77,11 +82,12 @@ final class PurgeStore {
     }
 
     /// MUST only be invoked from ConfirmationSheetView's confirmed action.
-    func executeConfirmedPurge(onComplete: @escaping @MainActor () -> Void) {
+    func executeConfirmedPurge(freeSpaceBefore: Int64? = nil, onComplete: @escaping @MainActor () -> Void) {
         guard report != nil else { return }
         cancel()
         isExecuting = true
         errorMessage = nil
+        executionResult = nil
         liveLog = "$ mo purge --yes\n"
         let runner = self.runner
 
@@ -94,9 +100,12 @@ final class PurgeStore {
                     }
                 }
                 guard !Task.isCancelled else { return }
-                let parsed = PurgeDryRunTextParser.parse(res.combinedOutput)
-                let freed = ByteSizeParser.formatDecimal(parsed.totalMeasuredBytes)
-                store.executionCompleteMessage = "项目构建产物清理完成（预计释放 \(freed)）"
+                let parsed = PurgeDryRunTextParser.parseExecutionResult(
+                    res.combinedOutput,
+                    freeSpaceBefore: freeSpaceBefore
+                )
+                store.executionResult = parsed
+                store.report = nil // Clear stale pre-purge preview so UI enters post-purge result state
                 store.isExecuting = false
                 onComplete()
             } catch is CancellationError {

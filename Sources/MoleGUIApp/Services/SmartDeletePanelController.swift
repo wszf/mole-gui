@@ -21,8 +21,10 @@ final class SmartDeletePanelController {
         appearance: AppAppearance,
         allowlist: UninstallPathAllowlist,
         coordinator: CompositeTrashCoordinator,
+        restorer: TrashRestoring = LiveTrashRestorer(),
         autoConfirmDummy: Bool = false,
         onIgnoreApp: @escaping @MainActor (String) -> Void,
+        onBeforeUndoRestore: @escaping @MainActor (String, String?) -> Void = { _, _ in },
         onTrashCompleted: @escaping @MainActor (TrashRemovalResult) -> Void
     ) {
         activeCandidate = candidate
@@ -31,6 +33,7 @@ final class SmartDeletePanelController {
             source: source,
             allowlist: allowlist,
             coordinator: coordinator,
+            restorer: restorer,
             autoConfirmDummy: autoConfirmDummy,
             onLater: { [weak self] in
                 self?.close()
@@ -39,6 +42,7 @@ final class SmartDeletePanelController {
                 onIgnoreApp(bundleID)
                 self?.close()
             },
+            onBeforeUndoRestore: onBeforeUndoRestore,
             onTrashCompleted: { result in
                 onTrashCompleted(result)
             }
@@ -139,15 +143,19 @@ struct SmartDeletePanelView: View {
     let source: SmartDeleteDetectionSource
     let allowlist: UninstallPathAllowlist
     let coordinator: CompositeTrashCoordinator
+    let restorer: TrashRestoring
     let autoConfirmDummy: Bool
     let onLater: () -> Void
     let onIgnoreApp: (String) -> Void
+    let onBeforeUndoRestore: (String, String?) -> Void
     let onTrashCompleted: (TrashRemovalResult) -> Void
 
     @State private var selectedFileIDs: Set<String>
     @State private var pendingConfirmation: DestructiveConfirmationRequest?
     @State private var isTrashing = false
+    @State private var isUndoing = false
     @State private var trashResult: TrashRemovalResult?
+    @State private var restoreResult: TrashRestoreResult?
     @State private var didAutoConfirm = false
 
     init(
@@ -155,18 +163,22 @@ struct SmartDeletePanelView: View {
         source: SmartDeleteDetectionSource,
         allowlist: UninstallPathAllowlist,
         coordinator: CompositeTrashCoordinator,
+        restorer: TrashRestoring = LiveTrashRestorer(),
         autoConfirmDummy: Bool = false,
         onLater: @escaping () -> Void,
         onIgnoreApp: @escaping (String) -> Void,
+        onBeforeUndoRestore: @escaping (String, String?) -> Void = { _, _ in },
         onTrashCompleted: @escaping (TrashRemovalResult) -> Void
     ) {
         self.candidate = candidate
         self.source = source
         self.allowlist = allowlist
         self.coordinator = coordinator
+        self.restorer = restorer
         self.autoConfirmDummy = autoConfirmDummy
         self.onLater = onLater
         self.onIgnoreApp = onIgnoreApp
+        self.onBeforeUndoRestore = onBeforeUndoRestore
         self.onTrashCompleted = onTrashCompleted
         self._selectedFileIDs = State(initialValue: candidate.report.defaultSelectedIDs)
     }
@@ -223,136 +235,200 @@ struct SmartDeletePanelView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // Result banner (after confirmed Trash)
+            // Post-trash Result Card replaces the leftover checklist (no stale list of deleted files!)
             if let result = trashResult {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Image(systemName: result.wasAdminCancelled ? "info.circle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(result.wasAdminCancelled ? palette.review : palette.safe)
-                        Text("已移至废纸篓 \(result.trashedPaths.count) 项（释放 \(ByteSizeParser.formatDecimal(result.freedBytes))）")
-                            .font(.system(size: 12.5, weight: .bold))
-                            .foregroundStyle(palette.textPrimary)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: result.hasPartialFailure ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(result.hasPartialFailure ? palette.review : palette.safe)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("已将 \(result.trashedPaths.count) 项残留移至废纸篓 · 释放 \(ByteSizeParser.formatDecimal(result.freedBytes))")
+                                .font(.system(size: 13.5, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textPrimary)
+                            Text("已移入废纸篓的项目可随时点击下方「撤销」还原，或「在废纸篓中显示」。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        Spacer()
                     }
-                    if !result.itemResults.isEmpty {
-                        ForEach(result.itemResults.prefix(6)) { item in
-                            HStack(spacing: 6) {
-                                Text(item.outcome.statusBadge)
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(badgeColor(for: item.outcome, palette: palette))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().fill(badgeColor(for: item.outcome, palette: palette).opacity(0.14)))
-                                Text(item.name)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                if let detail = item.outcome.detailText {
-                                    Text("· \(detail)")
+
+                    if let restore = restoreResult {
+                        HStack(spacing: 6) {
+                            Image(systemName: restore.isFullSuccess ? "arrow.uturn.backward.circle.fill" : "exclamationmark.circle.fill")
+                                .foregroundStyle(restore.isFullSuccess ? palette.safe : palette.review)
+                            Text(
+                                restore.isFullSuccess
+                                    ? "已撤销并还原 \(restore.restoredPaths.count) 项残留至原路径"
+                                    : "已还原 \(restore.restoredPaths.count) 项，\(restore.failures.count) 项未能还原"
+                            )
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(palette.bgCard))
+                    }
+
+                    MoleScrollContainer {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(result.itemResults) { item in
+                                HStack(spacing: 6) {
+                                    Text(item.outcome.statusBadge)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(badgeColor(for: item.outcome, palette: palette))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(badgeColor(for: item.outcome, palette: palette).opacity(0.14)))
+                                    Text(abbreviateHomePath(item.path))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(palette.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Text(ByteSizeParser.formatDecimal(item.sizeBytes))
+                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(palette.textSecondary)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(palette.bgCard.opacity(0.65)))
+                            }
+                        }
+                        .padding(10)
+                    }
+                    .frame(maxHeight: 200)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(palette.bgSubtleSurface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(palette.cardBorder, lineWidth: 1)
+                            )
+                    )
+                }
+            } else {
+                // Grouped Related Files Checklist
+                MoleScrollContainer {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(candidate.report.groupedFiles) { group in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: group.category.symbol)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(palette.accentCyan)
+                                    Text(group.category.displayName)
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    Text("(\(group.files.count))")
                                         .font(.system(size: 11))
                                         .foregroundStyle(palette.textMuted)
-                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(ByteSizeParser.formatDecimal(group.totalBytes))
+                                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(palette.textSecondary)
                                 }
-                                Spacer()
+
+                                ForEach(group.files) { file in
+                                    leftoverRow(file: file, palette: palette)
+                                }
                             }
                         }
                     }
+                    .padding(12)
                 }
-                .padding(12)
+                .frame(maxHeight: 270)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(palette.bgSubtleSurface)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(palette.safe.opacity(0.32), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(palette.cardBorder, lineWidth: 1)
                         )
                 )
             }
 
-            // Grouped Related Files Checklist
-            MoleScrollContainer {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(candidate.report.groupedFiles) { group in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 6) {
-                                Image(systemName: group.category.symbol)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(palette.accentCyan)
-                                Text(group.category.displayName)
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(palette.textPrimary)
-                                Text("(\(group.files.count))")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(palette.textMuted)
-                                Spacer()
-                                Text(ByteSizeParser.formatDecimal(group.totalBytes))
-                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-
-                            ForEach(group.files) { file in
-                                leftoverRow(file: file, palette: palette)
-                            }
-                        }
-                    }
-                }
-                .padding(12)
-            }
-            .frame(maxHeight: 270)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(palette.bgSubtleSurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(palette.cardBorder, lineWidth: 1)
-                    )
-            )
-
             Divider().overlay(palette.cardBorder)
 
-            // Footer: Selection summary + Actions
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("已勾选移至废纸篓（可恢复）")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.textSecondary)
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(ByteSizeParser.formatDecimal(selectedBytes))
-                            .font(.system(size: 17, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(selectedFiles.isEmpty ? palette.textMuted : palette.accentCyan)
-                        Text("共 \(selectedFiles.count) 项")
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
+            // Footer: Selection summary / Post-Trash Result Actions
+            if let result = trashResult {
+                HStack(alignment: .center, spacing: 10) {
+                    Button {
+                        let urls = result.trashURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+                        if !urls.isEmpty {
+                            NSWorkspace.shared.activateFileViewerSelecting(urls)
+                        }
+                    } label: {
+                        Label("在废纸篓中显示", systemImage: "trash")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+                    .disabled(!result.canRevealInTrash)
+
+                    Button {
+                        performUndo(result: result)
+                    } label: {
+                        Label(isUndoing ? "正在还原…" : "撤销", systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+                    .disabled(!result.canUndo || isUndoing || restoreResult?.isFullSuccess == true)
+
+                    Spacer(minLength: 6)
+
+                    Button("完成") {
+                        onLater()
+                    }
+                    .buttonStyle(PrimaryGradientButtonStyle())
+                    .fixedSize()
+                }
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("已勾选移至废纸篓（可恢复）")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(palette.textSecondary)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(ByteSizeParser.formatDecimal(selectedBytes))
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(selectedFiles.isEmpty ? palette.textMuted : palette.accentCyan)
+                            Text("共 \(selectedFiles.count) 项")
+                                .font(.system(size: 11.5))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textSecondary)
+                        }
                     }
-                }
 
-                Spacer(minLength: 6)
+                    Spacer(minLength: 6)
 
-                Button("忽略此应用") {
-                    onIgnoreApp(app.bundleIdentifier)
-                }
-                .buttonStyle(SecondaryGlassButtonStyle())
-                .fixedSize()
-                .disabled(app.bundleIdentifier == "unknown" || app.bundleIdentifier.isEmpty)
-
-                Button("稍后") {
-                    onLater()
-                }
-                .buttonStyle(SecondaryGlassButtonStyle())
-                .fixedSize()
-
-                Button {
-                    if let req = buildConfirmationRequest() {
-                        pendingConfirmation = req
+                    Button("忽略此应用") {
+                        onIgnoreApp(app.bundleIdentifier)
                     }
-                } label: {
-                    Label(isTrashing ? "处理中…" : "移至废纸篓…", systemImage: "trash.fill")
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+                    .disabled(app.bundleIdentifier == "unknown" || app.bundleIdentifier.isEmpty)
+
+                    Button("稍后") {
+                        onLater()
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+
+                    Button {
+                        if let req = buildConfirmationRequest() {
+                            pendingConfirmation = req
+                        }
+                    } label: {
+                        Label(isTrashing ? "处理中…" : "移至废纸篓…", systemImage: "trash.fill")
+                    }
+                    .buttonStyle(DestructiveGradientButtonStyle())
+                    .fixedSize()
+                    .disabled(selectedFiles.isEmpty || isTrashing)
                 }
-                .buttonStyle(DestructiveGradientButtonStyle())
-                .fixedSize()
-                .disabled(selectedFiles.isEmpty || isTrashing || trashResult != nil)
             }
         }
         .padding(20)
@@ -480,6 +556,17 @@ struct SmartDeletePanelView: View {
             trashResult = result
             isTrashing = false
             onTrashCompleted(result)
+        }
+    }
+
+    private func performUndo(result: TrashRemovalResult) {
+        guard result.canUndo, !isUndoing else { return }
+        isUndoing = true
+        onBeforeUndoRestore(app.path, app.bundleIdentifier)
+        Task {
+            let restored = await restorer.restore(records: result.trashedRecords, allowlist: allowlist)
+            restoreResult = restored
+            isUndoing = false
         }
     }
 

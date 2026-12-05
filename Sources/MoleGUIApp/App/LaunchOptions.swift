@@ -80,6 +80,10 @@ struct LaunchOptions: Sendable {
     let debugAutoConfirmDummy: Bool
     let smartDeletePanelSnapshotPath: String?
     let showAdminConfirmFixture: Bool
+    let showCleanResultFixture: Bool
+    let showRemovedAppFixture: Bool
+    let autoTrashDummyUninstall: Bool
+    let autoUndoAfterDummyTrash: Bool
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
         #if DEBUG
@@ -96,6 +100,10 @@ struct LaunchOptions: Sendable {
         var debugAutoConfirmDummy = false
         var smartDeletePanelSnapshotPath: String?
         var showAdminConfirmFixture = false
+        var showCleanResultFixture = false
+        var showRemovedAppFixture = false
+        var autoTrashDummyUninstall = false
+        var autoUndoAfterDummyTrash = false
 
         var idx = 0
         while idx < arguments.count {
@@ -171,6 +179,26 @@ struct LaunchOptions: Sendable {
                 idx += 1
                 continue
             }
+            if arg == "-MoleGUIShowCleanResultFixture" {
+                showCleanResultFixture = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUIShowRemovedAppFixture" {
+                showRemovedAppFixture = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUIAutoTrashDummyUninstall" {
+                autoTrashDummyUninstall = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUIAutoUndoAfterDummyTrash" {
+                autoUndoAfterDummyTrash = true
+                idx += 1
+                continue
+            }
             idx += 1
         }
         return LaunchOptions(
@@ -186,7 +214,11 @@ struct LaunchOptions: Sendable {
             smartDeleteExtraWatchDir: smartDeleteExtraWatchDir,
             debugAutoConfirmDummy: debugAutoConfirmDummy,
             smartDeletePanelSnapshotPath: smartDeletePanelSnapshotPath,
-            showAdminConfirmFixture: showAdminConfirmFixture
+            showAdminConfirmFixture: showAdminConfirmFixture,
+            showCleanResultFixture: showCleanResultFixture,
+            showRemovedAppFixture: showRemovedAppFixture,
+            autoTrashDummyUninstall: autoTrashDummyUninstall,
+            autoUndoAfterDummyTrash: autoUndoAfterDummyTrash
         )
         #else
         return LaunchOptions(
@@ -202,7 +234,11 @@ struct LaunchOptions: Sendable {
             smartDeleteExtraWatchDir: nil,
             debugAutoConfirmDummy: false,
             smartDeletePanelSnapshotPath: nil,
-            showAdminConfirmFixture: false
+            showAdminConfirmFixture: false,
+            showCleanResultFixture: false,
+            showRemovedAppFixture: false,
+            autoTrashDummyUninstall: false,
+            autoUndoAfterDummyTrash: false
         )
         #endif
     }
@@ -213,6 +249,9 @@ struct LaunchOptions: Sendable {
             || smartDeletePanelSnapshotPath != nil
             || showConfirmSheet
             || showAdminConfirmFixture
+            || showCleanResultFixture
+            || showRemovedAppFixture
+            || autoTrashDummyUninstall
             || smartDeleteForceOn
             || debugAutoConfirmDummy
         #else
