@@ -28,6 +28,47 @@ private struct WindowChromeStabilizer: NSViewRepresentable {
         if let toolbar = window.toolbar, toolbar.isVisible {
             toolbar.isVisible = false
         }
+        clampSidebarColumn(in: window)
+    }
+
+    /// Secondary guard: even if SwiftUI ignores `navigationSplitViewColumnWidth` or restores a
+    /// too-narrow `NSSplitView` frame, keep the leading column inside the designed range.
+    @MainActor
+    private static func clampSidebarColumn(in window: NSWindow) {
+        let minW = CGFloat(SidebarColumnMetrics.minWidth)
+        let idealW = CGFloat(SidebarColumnMetrics.idealWidth)
+        let maxW = CGFloat(SidebarColumnMetrics.maxWidth)
+
+        func visit(_ view: NSView) {
+            if let split = view as? NSSplitView, split.subviews.count >= 2 {
+                let sidebar = split.arrangedSubviews.first ?? split.subviews[0]
+                installWidthGuards(on: sidebar, min: minW, max: maxW)
+                let width = sidebar.frame.width
+                if width > 0, width < minW - 0.5 {
+                    split.setPosition(idealW, ofDividerAt: 0)
+                } else if width > maxW + 0.5 {
+                    split.setPosition(maxW, ofDividerAt: 0)
+                }
+            }
+            for child in view.subviews { visit(child) }
+        }
+        if let content = window.contentView {
+            visit(content)
+        }
+    }
+
+    @MainActor
+    private static func installWidthGuards(on sidebar: NSView, min: CGFloat, max: CGFloat) {
+        if !sidebar.constraints.contains(where: { $0.identifier == "mole.sidebar.minWidth" }) {
+            let lower = sidebar.widthAnchor.constraint(greaterThanOrEqualToConstant: min)
+            lower.identifier = "mole.sidebar.minWidth"
+            lower.priority = .required
+            lower.isActive = true
+            let upper = sidebar.widthAnchor.constraint(lessThanOrEqualToConstant: max)
+            upper.identifier = "mole.sidebar.maxWidth"
+            upper.priority = .required
+            upper.isActive = true
+        }
     }
 }
 
@@ -45,7 +86,7 @@ struct MainWindowView: View {
         ZStack(alignment: .bottom) {
             NavigationSplitView(columnVisibility: $columnVisibility) {
                 sidebarContent(palette: palette)
-                    .navigationSplitViewColumnWidth(min: 212, ideal: 226, max: 256)
+                    .navigationSplitViewColumnWidth(min: CGFloat(SidebarColumnMetrics.minWidth), ideal: CGFloat(SidebarColumnMetrics.idealWidth), max: CGFloat(SidebarColumnMetrics.maxWidth))
                     .toolbar(removing: .sidebarToggle)
                     .toolbar(.hidden, for: .windowToolbar)
             } detail: {
@@ -148,11 +189,16 @@ struct MainWindowView: View {
                     Text("Mole 清理")
                         .font(.system(size: 15.5, weight: .bold, design: .rounded))
                         .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Text("可视化 Mac 清理")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                Spacer()
+                .layoutPriority(1)
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -187,6 +233,7 @@ struct MainWindowView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 12)
         }
+        .frame(minWidth: CGFloat(SidebarColumnMetrics.minWidth), maxWidth: .infinity, alignment: .topLeading)
         .background(.ultraThinMaterial)
     }
 
@@ -205,7 +252,10 @@ struct MainWindowView: View {
                 Text(page.title)
                     .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                Spacer()
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                Spacer(minLength: 6)
                 if page == .clean, !appState.cleanStore.isExecutingFullMoleClean {
                     let badgeBytes: Int64 = {
                         if let snap = appState.cleanStore.snapshot {
@@ -218,6 +268,9 @@ struct MainWindowView: View {
                             .font(.system(size: 10.5, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(palette.accentCyan)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(
@@ -227,6 +280,7 @@ struct MainWindowView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(

@@ -545,6 +545,7 @@ struct SidebarDiskFooter: View {
                         .foregroundStyle(moleVersion != nil ? palette.textMuted : palette.accentOrange)
                         .lineLimit(1)
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 0)
             }
             .padding(10)

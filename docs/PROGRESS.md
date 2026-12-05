@@ -337,6 +337,11 @@ open build/Release/MoleGUI.app
   - **录屏说明（`screencapture` TCC 限制）**：实测 `screencapture` 在当前终端无 macOS 屏幕录制权限（返回 `could not create image from display`），按规范不强行绕过或弹窗索权，未生成 `p8_progress.mov`，以全部 5 张 2x Retina 视图快照作为视觉验收证据。
   - **废纸篓与环境安全复核**：仅按 `FileManager.trashItem` 精确返回的 48 条路径逐一断言 `parent == ~/.Trash` 且文件名包含 `molegui-p8-fixture` 后移除，随后删除 `~/Scratch/molegui-p8-fixture-*` 目录；`~/Scratch` 无残留 p8 夹具，用户真实 `~/.Trash` 未被清空，用户正在运行的 Release `MoleGUI`（PID `78361`）保持存活且零孤儿 `mo` / `clean.sh` / Debug 进程。
 
+## 10. Stage p9 — 修复侧栏标签与体积徽标竖排换行（2026-12-05）
 
+**根因**：侧栏本身往往仍有约 220–250pt 宽度，但标题 `VStack`、导航 `Text` 与「1.04 GB」徽标都是可压缩的多行文本，和 `Spacer` 一起参与 `HStack` 宽度分配时会被分到极窄的提议宽度，于是「Mole 清理」「卸载应用」按字换行、徽标一行一个字符，右侧大片空白。`99f517b` 让清理徽标更常出现，问题更明显。另外本机曾持久化过 `148pt` 的 `NSSplitView` 侧栏宽度，低于设计最小值。
 
+**修复**：
+- 标题与导航标签：`lineLimit(1)` + `layoutPriority(1)`；徽标再加 `fixedSize(horizontal: true)`，避免被压成竖排。
+- 次要防护：启动时校验并改写过窄的 `NSSplitView Subview Frames`；`WindowChromeStabilizer` 给侧栏加上 212–256pt 宽度约束，并在恢复过窄宽度时把分割条推回设计宽度。`SidebarColumnMetrics` 带单元测试。
 

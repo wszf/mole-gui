@@ -86,6 +86,8 @@ struct MoleGUIApp: App {
     }
 
     init() {
+        // Clamp any restored sidebar width before the window is materialized.
+        SidebarColumnMetrics.sanitizePersistedFrames()
         #if DEBUG
         let state = _appState.wrappedValue
         if state.launchOptions.cleanProgressBatchDir != nil
