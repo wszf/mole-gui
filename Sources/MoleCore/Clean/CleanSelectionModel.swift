@@ -236,6 +236,13 @@ public struct CleanSelectionModel: Sendable, Equatable {
         public let totalSelectable: Int
         public let selectedBytes: Int64
         public let totalBytes: Int64
+
+        public init(selectedCount: Int, totalSelectable: Int, selectedBytes: Int64, totalBytes: Int64) {
+            self.selectedCount = selectedCount
+            self.totalSelectable = totalSelectable
+            self.selectedBytes = selectedBytes
+            self.totalBytes = totalBytes
+        }
     }
 
     public func summary(forSection sectionID: String) -> SelectionCounts {

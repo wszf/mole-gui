@@ -31,6 +31,12 @@ public struct DestructiveConfirmationRequest: Identifiable, Sendable, Equatable 
     public let confirmButtonLabel: String
     public let warningNote: String?
     public let adminAuthorizedCount: Int
+    public let largestItemsPreview: [String]
+    public let cautionItemCount: Int
+    public let allowPermanentModeToggle: Bool
+    public let permanentModeConfirmLabel: String?
+    public let permanentModeCommandDisplay: String?
+    public let permanentModeWarningNote: String?
 
     public init(
         id: UUID = UUID(),
@@ -44,7 +50,13 @@ public struct DestructiveConfirmationRequest: Identifiable, Sendable, Equatable 
         deletionBehavior: DeletionBehavior,
         confirmButtonLabel: String,
         warningNote: String? = nil,
-        adminAuthorizedCount: Int = 0
+        adminAuthorizedCount: Int = 0,
+        largestItemsPreview: [String] = [],
+        cautionItemCount: Int = 0,
+        allowPermanentModeToggle: Bool = false,
+        permanentModeConfirmLabel: String? = nil,
+        permanentModeCommandDisplay: String? = nil,
+        permanentModeWarningNote: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -58,6 +70,12 @@ public struct DestructiveConfirmationRequest: Identifiable, Sendable, Equatable 
         self.confirmButtonLabel = confirmButtonLabel
         self.warningNote = warningNote
         self.adminAuthorizedCount = max(0, adminAuthorizedCount)
+        self.largestItemsPreview = largestItemsPreview
+        self.cautionItemCount = max(0, cautionItemCount)
+        self.allowPermanentModeToggle = allowPermanentModeToggle
+        self.permanentModeConfirmLabel = permanentModeConfirmLabel
+        self.permanentModeCommandDisplay = permanentModeCommandDisplay
+        self.permanentModeWarningNote = permanentModeWarningNote
     }
 
     public var adminAuthorizationNotice: String? {

@@ -8,16 +8,39 @@ final class CleanSelectionTests: XCTestCase {
 
     override func tearDown() {
         let fm = FileManager.default
+        let expectedTrashDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".Trash")
+            .standardizedFileURL
+            .path
         for trashPath in createdTrashPathsToCleanup {
-            if fm.fileExists(atPath: trashPath) {
-                try? fm.removeItem(atPath: trashPath)
+            let url = URL(fileURLWithPath: trashPath).standardizedFileURL
+            let parent = url.deletingLastPathComponent().path
+            let name = url.lastPathComponent
+            let hasMarker = name.contains("molegui-clean-fixture") || name.contains("molegui-clean-test")
+            guard parent == expectedTrashDir, hasMarker else {
+                continue
+            }
+            if fm.fileExists(atPath: url.path) {
+                try? fm.removeItem(at: url)
             }
         }
         createdTrashPathsToCleanup.removeAll()
 
+        let expectedScratchDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Scratch")
+            .standardizedFileURL
+            .path
         for dir in createdTempDirectories {
-            if fm.fileExists(atPath: dir.path) {
-                try? fm.removeItem(at: dir)
+            let std = dir.standardizedFileURL
+            let parent = std.deletingLastPathComponent().path
+            let name = std.lastPathComponent
+            guard parent == expectedScratchDir,
+                  (name.contains("molegui-clean-fixture") || name.contains("molegui-clean-test") || name.contains("molegui-validator") || name.contains("molegui-loader"))
+            else {
+                continue
+            }
+            if fm.fileExists(atPath: std.path) {
+                try? fm.removeItem(at: std)
             }
         }
         createdTempDirectories.removeAll()
@@ -328,12 +351,13 @@ final class CleanSelectionTests: XCTestCase {
         try fm.createDirectory(at: pycacheDir, withIntermediateDirectories: true)
         try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
 
-        let checkedFileA = fakeAppCache.appendingPathComponent("checked-a.cache")
-        let uncheckedFileB = fakeAppCache.appendingPathComponent("unchecked-b.cache")
-        let runningFile = runningAppCache.appendingPathComponent("active.db")
+        let runTag = UUID().uuidString.prefix(8)
+        let checkedFileA = fakeAppCache.appendingPathComponent("molegui-clean-test-\(runTag)-checked-a.cache")
+        let uncheckedFileB = fakeAppCache.appendingPathComponent("molegui-clean-test-\(runTag)-unchecked-b.cache")
+        let runningFile = runningAppCache.appendingPathComponent("molegui-clean-test-\(runTag)-active.db")
         let pycFile = pycacheDir.appendingPathComponent("mod.pyc")
         let outsideSecret = outsideDir.appendingPathComponent("untouched.txt")
-        let unlistedFile = fakeAppCache.appendingPathComponent("not-in-snapshot.cache")
+        let unlistedFile = fakeAppCache.appendingPathComponent("molegui-clean-test-\(runTag)-not-in-snapshot.cache")
 
         try Data(repeating: 0x41, count: 4096).write(to: checkedFileA)
         try Data(repeating: 0x42, count: 2048).write(to: uncheckedFileB)
@@ -343,7 +367,7 @@ final class CleanSelectionTests: XCTestCase {
         try Data(repeating: 0x45, count: 512).write(to: unlistedFile)
 
         // Leaf symlink pointing to outsideSecret
-        let leafLink = fakeAppCache.appendingPathComponent("leaf-symlink")
+        let leafLink = fakeAppCache.appendingPathComponent("molegui-clean-test-\(runTag)-leaf-symlink")
         try fm.createSymbolicLink(at: leafLink, withDestinationURL: outsideSecret)
 
         // Parent symlink escape pointing to outsideDir
@@ -392,9 +416,18 @@ final class CleanSelectionTests: XCTestCase {
             onProgress: nil
         )
 
-        // Track trashed fixture paths for guaranteed cleanup in tearDown
+        // Track trashed fixture paths (strictly asserted under ~/.Trash with marker name) for guaranteed cleanup in tearDown
+        let expectedTrashDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".Trash").standardizedFileURL.path
         for rec in trashResult.trashRecords {
-            if let tp = rec.trashPath { createdTrashPathsToCleanup.append(tp) }
+            if let tp = rec.trashPath {
+                let url = URL(fileURLWithPath: tp).standardizedFileURL
+                XCTAssertEqual(url.deletingLastPathComponent().path, expectedTrashDir)
+                XCTAssertTrue(
+                    url.lastPathComponent.contains("molegui-clean-test") || url.lastPathComponent.contains("molegui-clean-fixture"),
+                    "Trashed fixture name must carry safety marker: \(url.lastPathComponent)"
+                )
+                createdTrashPathsToCleanup.append(url.path)
+            }
         }
 
         // checkedFileA + leafLink + vanishedPath = 3 moved
