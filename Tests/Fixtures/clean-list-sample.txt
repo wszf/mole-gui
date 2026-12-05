@@ -1,0 +1,99 @@
+# Mole Cleanup Preview - 2026-12-05 17:54:55
+#
+# How to protect files:
+# 1. Run mo clean --whitelist and press Enter to save your selections
+# 2. Append paths below to ~/.config/mole/whitelist, one per line
+# A saved file replaces optional defaults; built-in safety protections still apply.
+#
+# Example:
+#   /Users/*/Library/Caches/com.example.app
+#
+# ============================================
+# Summary
+
+=== User essentials ===
+/Users/tester/Library/Caches/GeoServices  # 52.0MB
+/Users/tester/Library/Caches/ProfilePicture_00000000-0000-0000-0000-000000000000.png  # 733KB
+/Users/tester/Library/Caches/ExampleApp  # 57.6MB
+/Users/tester/Library/Logs/ExampleApp  # 43.4MB
+/Users/tester/Library/Logs/AppAnalytics  # 53KB
+/Users/tester/Library/Logs/Assistant  # 0B
+/Users/tester/Library/Logs/Baseband  # 0B
+/Users/tester/Library/Caches/AMSDataMigratorTool  # 0B
+/Users/tester/Library/Caches/ARFileCache  # 0B
+/Users/tester/Library/Caches/Animoji  # 1.3MB
+/Users/tester/Library/Caches/CocoaPods  # 0B
+/Users/tester/Library/Caches/ExamplePortalCache  # 0B
+
+=== App caches ===
+/Users/tester/Library/Application Support/CrashReporter/Mole_691FC381-A4CE-56B4-9977-E90511D1F032.plist  # 4KB
+/Users/tester/Library/Application Support/CrashReporter/Music_691FC381-A4CE-56B4-9977-E90511D1F032.plist  # 4KB
+/Users/tester/Library/Application Support/CrashReporter/Calendar_691FC381-A4CE-56B4-9977-E90511D1F032.plist  # 4KB
+/Users/tester/Library/Caches/GeoServices/ActiveTileGroup.pbd  # 279KB, counted under /Users/tester/Library/Caches/GeoServices
+/Users/tester/Library/Caches/GeoServices/DirectReadConfigStore.plist  # 4KB, counted under /Users/tester/Library/Caches/GeoServices
+/Users/tester/Library/Caches/GeoServices/ResourceManifest.pbd  # 319KB, counted under /Users/tester/Library/Caches/GeoServices
+/Users/tester/Library/Containers/com.apple.geod/Data/tmp/0021437E-771A-44AD-9AC8-892C9F7DB8D4  # 0B
+/Users/tester/Library/Containers/com.apple.geod/Data/tmp/00239445-C152-43D1-9C7D-44DA65C05CE3  # 274KB
+/Users/tester/Library/Containers/com.apple.geod/Data/tmp/0029A14C-9DE9-4191-8653-8EDCEE2583AD  # 291KB
+/Users/tester/Library/Group Containers/ABCDE12345.com.example.vault/tmp/app.vault.log  # 4KB
+/Users/tester/Library/Group Containers/UBF8T346G9.com.microsoft.to-do-mac/Library/Logs/Microsoft To-Do  # 3.1MB
+/Users/tester/Library/Containers/com.apple.mediaanalysisd/Data/tmp/AXImageCaptionCSU  # 83.3MB
+/Users/tester/Library/Containers/com.apple.mediaanalysisd/Data/tmp/MiCaImageCaptionDecoder  # 17.2MB
+/Users/tester/Library/Containers/com.apple.mediaanalysisd/Data/tmp/MiCaVideoCaptionDecoder  # 18.1MB
+
+=== Cloud & Office ===
+/Users/tester/Library/Containers/com.microsoft.Word/Data/tmp/Content.MSO  # 0B
+/Users/tester/Library/Containers/com.microsoft.Word/Data/tmp/TemporaryItems  # 0B
+/Users/tester/Library/Containers/com.microsoft.Word/Data/tmp/WebArchiveCopyPasteTempFiles  # 0B
+/Users/tester/Library/Containers/com.microsoft.Word/Data/tmp/WebKit  # 0B
+/Users/tester/Library/Containers/com.microsoft.Word/Data/tmp/com.microsoft.Word.savedState  # 0B
+
+=== Developer tools ===
+/Users/tester/.npm/_cacache/content-v2  # 215.4MB
+/Users/tester/.npm/_cacache/index-v5  # 1.3MB
+/Users/tester/.npm/_cacache/tmp  # 0B
+/Users/tester/.npm/_logs/2026-12-01T14_58_14_046Z-debug-0.log  # 4KB
+/Users/tester/.npm/_logs/2026-12-01T14_58_15_844Z-debug-0.log  # 4KB
+/Users/tester/.npm/_logs/2026-12-03T08_11_53_297Z-debug-0.log  # 4KB
+/Users/tester/.cargo/registry/cache/index.crates.io-1949cf8c6b5b557f  # 79.4MB
+/Users/tester/.oh-my-zsh/cache/appearance-probes  # 4KB
+/Users/tester/.oh-my-zsh/cache/grep-alias  # 4KB
+/Users/tester/.oh-my-zsh/cache/localhostname  # 4KB
+/Users/tester/Documents/projects/sample/.dart_tool  # 224.3MB
+/Users/tester/Documents/projects/sample/build  # 2.92GB
+/Users/tester/Documents/Codex/2026-06-16/files-mentioned-by-the-user-from/work/__pycache__  # 115KB
+/Users/tester/Documents/Codex/2026-10-10/bang/work/__pycache__  # 20KB
+/Users/tester/Documents/Codex/2026-10-10/bang/work/projecthub-implementation/__pycache__  # 41KB
+/var/folders/kq/gj9lwhc56h3gt1b899jcmll00000gn/C/clang/ModuleCache  # 1.11GB
+/Users/tester/Library/Developer/CoreSimulator/Caches/Personalization  # 0B
+/Users/tester/Library/Developer/CoreSimulator/Devices/00AF4EEA-7296-483A-B6A0-0E29D2C4A2E2/data/Library/Application Support/PRBPosterExtensionDataStore  # 193.0MB
+/Users/tester/Library/Developer/CoreSimulator/Devices/00AF4EEA-7296-483A-B6A0-0E29D2C4A2E2/data/Library/Caches  # 115.8MB
+/Users/tester/Library/Developer/Xcode/UserData/IB Support/Simulator Devices  # 4KB
+/Users/tester/Library/Caches/com.apple.dt.Xcode/TestReport  # 0B
+/Users/tester/Library/Caches/com.apple.dt.Xcode/fsCachedData  # 0B
+
+=== Apps & utilities ===
+/Users/tester/Library/Containers/com.example.WorkApp/Data/Library/Application Support/WorkApp/Log/2026-10-08_18-31-19_0(5.0.7.99844)_encrypt.log  # 33KB
+/Users/tester/Library/Containers/com.example.WorkApp/Data/Library/Application Support/WorkApp/Log/Block  # 0B
+/Users/tester/Library/Containers/com.example.WorkApp/Data/Library/Application Support/WorkApp/Log/Cef  # 0B
+/Users/tester/.zcompdump  # 53KB
+/Users/tester/.zcompdump-demo-mac-5.0.5  # 37KB
+/Users/tester/.zcompdump-demo-mac-5.0.7  # 37KB
+/Users/tester/.lesshst  # 4KB
+/Users/tester/Library/Caches/dev.warp.Warp-Stable/async.log  # 0B
+/Users/tester/Library/Caches/dev.warp.Warp-Stable/io.sentry  # 0B
+/Users/tester/Library/Containers/com.example.WorkApp/Data/Library/Application Support/WorkApp/Log/Critical  # 0B
+/Users/tester/Library/Containers/com.example.WorkApp/Data/Library/Application Support/WorkApp/Log/H5Mail  # 4KB
+/Users/tester/Library/Containers/com.example.WorkApp/Data/Library/Application Support/WorkApp/Log/HttpDns  # 4KB
+
+=== Application Support ===
+/Users/tester/Library/Application Support/ExampleApp/Code Cache/js  # 8KB
+/Users/tester/Library/Application Support/ExampleApp/Code Cache/wasm  # 8KB
+/Users/tester/Library/Application Support/ExampleApp/GPUCache/data_1  # 270KB
+/Users/tester/Library/Application Support/ExampleAppGlobal/Code Cache/js  # 8KB
+/Users/tester/Library/Application Support/ExampleAppGlobal/Code Cache/wasm  # 8KB
+/Users/tester/Library/Application Support/ExampleAppGlobal/Code Cache/electron-preload  # 590KB
+/Users/tester/Library/Application Support/SampleEditor/Code Cache/js  # 8KB
+/Users/tester/Library/Application Support/SampleEditor/Code Cache/wasm  # 8KB
+/Users/tester/Library/Application Support/SampleEditor/GPUCache/data_1  # 270KB
+/Users/tester/Library/Application Support/ExampleApp/GPUCache/data_0  # 8KB
