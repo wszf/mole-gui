@@ -17,10 +17,8 @@ struct ConfirmationSheetView: View {
             // Header
             HStack(alignment: .top, spacing: 14) {
                 SquircleIcon(
-                    symbol: request.deletionBehavior.isPermanent ? "exclamationmark.triangle.fill" : "bolt.shield.fill",
-                    colors: request.deletionBehavior.isPermanent
-                        ? [Color(hex: 0xE24C35), Color(hex: 0xFF7849)]
-                        : [palette.accentStart, palette.accentEnd],
+                    symbol: headerSymbol,
+                    colors: headerColors(palette: palette),
                     size: 46,
                     iconScale: 0.48
                 )
@@ -40,7 +38,7 @@ struct ConfirmationSheetView: View {
 
             // Permanent deletion vs Trash notice (full-width multiline wrap, never truncated)
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: request.deletionBehavior.isPermanent ? "trash.slash.fill" : "info.circle.fill")
+                Image(systemName: bannerSymbol)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(request.deletionBehavior.isPermanent ? palette.accentOrange : palette.accentCyan)
                     .padding(.top, 2)
@@ -75,7 +73,7 @@ struct ConfirmationSheetView: View {
             // Command + Estimated Size Summary
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("将执行的 Mole 命令")
+                    Text(request.deletionBehavior == .trash ? "将执行的安全操作" : "将执行的 Mole 命令")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.textSecondary)
                     Spacer()
@@ -171,5 +169,32 @@ struct ConfirmationSheetView: View {
         .padding(24)
         .frame(width: 560)
         .background(palette.bgCardElevated)
+    }
+
+    private var headerSymbol: String {
+        switch request.deletionBehavior {
+        case .permanent: return "exclamationmark.triangle.fill"
+        case .trash: return "trash.fill"
+        case .systemMaintenance: return "bolt.shield.fill"
+        }
+    }
+
+    private var bannerSymbol: String {
+        switch request.deletionBehavior {
+        case .permanent: return "trash.slash.fill"
+        case .trash: return "arrow.uturn.backward.circle.fill"
+        case .systemMaintenance: return "info.circle.fill"
+        }
+    }
+
+    private func headerColors(palette: MolePalette) -> [Color] {
+        switch request.deletionBehavior {
+        case .permanent:
+            return [Color(hex: 0xE24C35), Color(hex: 0xFF7849)]
+        case .trash:
+            return [Color(hex: 0xE24C35), Color(hex: 0xFF8A4C)]
+        case .systemMaintenance:
+            return [palette.accentStart, palette.accentEnd]
+        }
     }
 }

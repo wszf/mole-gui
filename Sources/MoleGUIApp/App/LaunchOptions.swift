@@ -72,6 +72,8 @@ struct LaunchOptions: Sendable {
     let showConfirmSheet: Bool
     let screenshotPath: String?
     let screenshotDelay: Double
+    let inspectAppTarget: String?
+    let uninstallTab: UninstallTab?
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
         #if DEBUG
@@ -80,6 +82,8 @@ struct LaunchOptions: Sendable {
         var showConfirm = false
         var screenshotPath: String?
         var screenshotDelay: Double = 4.0
+        var inspectAppTarget: String?
+        var uninstallTab: UninstallTab?
 
         var idx = 0
         while idx < arguments.count {
@@ -109,6 +113,23 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIInspectApp", idx + 1 < arguments.count {
+                inspectAppTarget = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIUninstallTab", idx + 1 < arguments.count {
+                let raw = arguments[idx + 1].lowercased()
+                switch raw {
+                case "applications", "apps": uninstallTab = .applications
+                case "plugins": uninstallTab = .plugins
+                case "widgets": uninstallTab = .widgets
+                case "preferencepanes", "prefpanes": uninstallTab = .preferencePanes
+                default: break
+                }
+                idx += 2
+                continue
+            }
             idx += 1
         }
         return LaunchOptions(
@@ -116,10 +137,20 @@ struct LaunchOptions: Sendable {
             forcedAppearance: appearance,
             showConfirmSheet: showConfirm,
             screenshotPath: screenshotPath,
-            screenshotDelay: screenshotDelay
+            screenshotDelay: screenshotDelay,
+            inspectAppTarget: inspectAppTarget,
+            uninstallTab: uninstallTab
         )
         #else
-        return LaunchOptions(initialPage: nil, forcedAppearance: nil, showConfirmSheet: false, screenshotPath: nil, screenshotDelay: 4.0)
+        return LaunchOptions(
+            initialPage: nil,
+            forcedAppearance: nil,
+            showConfirmSheet: false,
+            screenshotPath: nil,
+            screenshotDelay: 4.0,
+            inspectAppTarget: nil,
+            uninstallTab: nil
+        )
         #endif
     }
 }

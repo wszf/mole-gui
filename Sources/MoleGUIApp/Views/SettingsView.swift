@@ -108,6 +108,39 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                // SmartDelete Opt-In Card (default OFF)
+                GlassCard(padding: 20, cornerRadius: 18) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 8) {
+                                    Text("SmartDelete 废纸篓残留联动")
+                                        .font(.system(size: 15.5, weight: .bold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    Text("默认关闭")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(palette.bgSubtleSurface))
+                                }
+                                Text("当你手动将 .app 拖入废纸篓时，提示扫描该应用在 ~/Library 中的关联残留文件（仅弹窗供确认，绝不自动删除）。")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 16)
+                            MoleSwitch(isOn: $appState.smartDeleteEnabled)
+                        }
+
+                        Text("说明：当前版本已内置 SmartDelete 核心残留分析引擎（SmartDeleteAnalyzer）并通过隔离单元测试；常驻后台废纸篓 FSEvents 监听与登录项服务将在后续阶段按需补充。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
                 // Safety Guarantees Card
                 GlassCard(padding: 20, cornerRadius: 18, accentTint: palette.safe) {
                     VStack(alignment: .leading, spacing: 10) {

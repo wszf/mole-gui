@@ -24,6 +24,13 @@ final class AppState {
         }
     }
 
+    /// Opt-in SmartDelete preference (default OFF; never touches Trash unless explicitly enabled by user).
+    var smartDeleteEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(smartDeleteEnabled, forKey: "MoleGUI.smartDeleteEnabled")
+        }
+    }
+
     var moleBinaryPath: String?
     var moleVersion: String?
     var isCheckingBinary = false
@@ -52,6 +59,7 @@ final class AppState {
         self.launchOptions = launchOptions
         let savedPath = UserDefaults.standard.string(forKey: "MoleGUI.customMolePath") ?? ""
         self.customMolePath = savedPath
+        self.smartDeleteEnabled = UserDefaults.standard.object(forKey: "MoleGUI.smartDeleteEnabled") as? Bool ?? false
         let runner = LiveMoleRunner(customBinaryPath: savedPath.isEmpty ? nil : savedPath)
         self.runner = runner
 
@@ -70,6 +78,9 @@ final class AppState {
         self.cleanStore = CleanStore(runner: runner)
         self.analyzeStore = AnalyzeStore(runner: runner)
         self.uninstallStore = UninstallStore(runner: runner)
+        if let tab = launchOptions.uninstallTab {
+            self.uninstallStore.activeTab = tab
+        }
         self.purgeStore = PurgeStore(runner: runner)
         self.installerStore = InstallerStore(runner: runner)
         self.optimizeStore = OptimizeStore(runner: runner)
@@ -142,9 +153,17 @@ final class AppState {
                 analyzeStore.scan(path: nil)
             }
         case .uninstall:
-            if uninstallStore.apps.isEmpty && !uninstallStore.isLoading {
-                uninstallStore.loadApps()
+            if let tab = launchOptions.uninstallTab {
+                uninstallStore.activeTab = tab
             }
+            uninstallStore.loadItemsIfNeeded(for: uninstallStore.activeTab)
+            #if DEBUG
+            if launchOptions.inspectAppTarget != nil || launchOptions.showConfirmSheet {
+                Task { [weak self] in
+                    await self?.runDebugUninstallInspection()
+                }
+            }
+            #endif
         case .purge:
             if purgeStore.report == nil && !purgeStore.isScanning {
                 purgeStore.startDryRunScan()
@@ -187,6 +206,17 @@ final class AppState {
             }
         } catch {
             moleVersion = nil
+        }
+    }
+
+    func handleExternalDroppedURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        selectedPage = .uninstall
+        Task { [weak self] in
+            guard let self else { return }
+            if let feedback = await self.uninstallStore.handleDroppedURLs(urls) {
+                self.showToast(feedback)
+            }
         }
     }
 
@@ -302,6 +332,46 @@ final class AppState {
             )
             requestConfirmation(fallback) { [weak self] in
                 self?.showToast("调试预览模式：已拦截真实清理命令")
+            }
+        }
+    }
+
+    /// DEBUG-only read-only discovery hook for verifying Uninstall related-file scanning & Trash confirmation sheet.
+    /// Strictly intercepts confirm so Trash removal NEVER executes.
+    private func runDebugUninstallInspection() async {
+        // Wait for app list to finish loading (up to 15s)
+        let listDeadline = Date().addingTimeInterval(15.0)
+        while uninstallStore.isLoading && Date() < listDeadline {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+
+        if let target = launchOptions.inspectAppTarget {
+            if target.hasPrefix("/") {
+                _ = await uninstallStore.handleDroppedURLs([URL(fileURLWithPath: target)])
+            } else {
+                let lower = target.lowercased()
+                if let match = uninstallStore.currentTabItems.first(where: {
+                    $0.name.lowercased() == lower
+                        || $0.bundleIdentifier.lowercased() == lower
+                        || $0.name.lowercased().contains(lower)
+                }) {
+                    uninstallStore.inspectApp(match)
+                }
+            }
+        }
+
+        // Wait for related-file scan to complete (up to 25s)
+        let scanDeadline = Date().addingTimeInterval(25.0)
+        while (uninstallStore.isScanningRelated || (launchOptions.inspectAppTarget != nil && uninstallStore.scanReport == nil))
+                && Date() < scanDeadline {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+
+        if launchOptions.showConfirmSheet,
+           !uninstallStore.isScanningRelated,
+           let req = uninstallStore.buildTrashConfirmationRequest() {
+            requestConfirmation(req) { [weak self] in
+                self?.showToast("调试预览模式：已拦截移至废纸篓操作")
             }
         }
     }

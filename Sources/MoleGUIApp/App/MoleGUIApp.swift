@@ -4,9 +4,16 @@ import SwiftUI
 
 final class MoleAppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (@MainActor () -> Void)?
+    var onOpenURLs: (@MainActor ([URL]) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MoleProcessRegistry.shared.installTerminationHandlers()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            onOpenURLs?(urls)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -35,6 +42,9 @@ struct MoleGUIApp: App {
                     let state = appState
                     appDelegate.onTerminate = { [weak state] in
                         state?.cancelAllTasks()
+                    }
+                    appDelegate.onOpenURLs = { [weak state] urls in
+                        state?.handleExternalDroppedURLs(urls)
                     }
                     await appState.bootstrap()
                     #if DEBUG
@@ -144,7 +154,21 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             case .status:
                 return appState.statusStore.snapshot != nil
             case .uninstall:
-                return !appState.uninstallStore.apps.isEmpty
+                if appState.launchOptions.showConfirmSheet {
+                    return !appState.uninstallStore.isScanningRelated
+                        && appState.uninstallStore.scanReport != nil
+                        && appState.pendingConfirmation != nil
+                }
+                if appState.launchOptions.inspectAppTarget != nil {
+                    return !appState.uninstallStore.isLoading
+                        && !appState.uninstallStore.isScanningRelated
+                        && appState.uninstallStore.scanReport != nil
+                }
+                let tab = appState.uninstallStore.activeTab
+                if tab == .applications {
+                    return !appState.uninstallStore.isLoading && !appState.uninstallStore.apps.isEmpty
+                }
+                return !appState.uninstallStore.isLoading && appState.uninstallStore.extrasByTab[tab] != nil
             case .installer:
                 return appState.installerStore.report != nil && !appState.installerStore.isScanning
             case .optimize:
@@ -163,9 +187,15 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
     }
 
     // Ensure DEBUG confirmation preview matches the completed dry-run report byte-for-byte.
-    if appState.launchOptions.showConfirmSheet,
+    if appState.selectedPage == .clean,
+       appState.launchOptions.showConfirmSheet,
        !appState.cleanStore.isScanning,
        let freshReq = appState.cleanStore.buildConfirmationRequest() {
+        appState.pendingConfirmation = freshReq
+    } else if appState.selectedPage == .uninstall,
+              appState.launchOptions.showConfirmSheet,
+              !appState.uninstallStore.isScanningRelated,
+              let freshReq = appState.uninstallStore.buildTrashConfirmationRequest() {
         appState.pendingConfirmation = freshReq
     }
 

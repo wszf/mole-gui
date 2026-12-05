@@ -1,6 +1,7 @@
 import AppKit
 import MoleCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Snapshot-Safe Scroll Container & Pure-SwiftUI Controls
 
@@ -145,6 +146,70 @@ struct MoleTextField: View {
                 .font(font)
                 .foregroundStyle(palette.textPrimary)
         }
+    }
+}
+
+/// Pure SwiftUI glass switch control matching DESIGN.md (avoids AppKit NSSwitch artifacts in snapshots).
+struct MoleSwitch: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var isOn: Bool
+
+    var body: some View {
+        let palette = MolePalette(colorScheme: colorScheme)
+        Button {
+            if reduceMotion {
+                isOn.toggle()
+            } else {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                    isOn.toggle()
+                }
+            }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule(style: .continuous)
+                    .fill(
+                        isOn
+                            ? AnyShapeStyle(LinearGradient(colors: [palette.accentStart, palette.accentCyan], startPoint: .leading, endPoint: .trailing))
+                            : AnyShapeStyle(palette.bgSubtleSurface)
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(isOn ? palette.accentCyan.opacity(0.55) : palette.cardBorder, lineWidth: 1)
+                    )
+                    .frame(width: 44, height: 24)
+
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 1)
+                    .frame(width: 18, height: 18)
+                    .padding(3)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("开关")
+        .accessibilityValue(isOn ? "已开启" : "已关闭")
+    }
+}
+
+/// Applies `.onDrop(of: [.fileURL], ...)` in live windows while remaining clean in DEBUG `ImageRenderer` snapshots.
+private struct MoleFileDropModifier: ViewModifier {
+    @Environment(\.moleStaticSnapshotMode) private var staticSnapshotMode
+    @Binding var isTargeted: Bool
+    let perform: ([NSItemProvider]) -> Bool
+
+    func body(content: Content) -> some View {
+        if staticSnapshotMode {
+            content
+        } else {
+            content.onDrop(of: [.fileURL], isTargeted: $isTargeted, perform: perform)
+        }
+    }
+}
+
+extension View {
+    func moleFileDrop(isTargeted: Binding<Bool>, perform: @escaping ([NSItemProvider]) -> Bool) -> some View {
+        modifier(MoleFileDropModifier(isTargeted: isTargeted, perform: perform))
     }
 }
 
