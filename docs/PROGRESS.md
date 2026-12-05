@@ -197,4 +197,72 @@ open build/Release/MoleGUI.app
   - 管理员真实密码弹窗未在自动化中触发（遵守禁止输入密码/禁止创建 root 夹具规则），需用户在实机手动勾选系统项并输入本机管理员密码体验。
   - Ad-hoc 签名构建下 `SMAppService.mainApp.register()` 可能由 macOS 要求在系统设置批准或返回签名限制提示，界面已做平滑错误展示。
 
+---
+
+## 9. Stage p7 清理页：单项勾选清理 + 按分类全选（`feat/clean-select`）
+
+### 9.1 数据来源与快照机制（`CleanSnapshotLoader` / `CleanListParser`）
+- **数据源**：每次 `mo clean --dry-run` 结束时会向 `~/.config/mole/clean-list.txt` 写入带分节（`=== <Section> ===`）、路径与大小/条目数注释的逐项清单（本机实测约 6,100+ 行）。
+- **防覆盖即时快照**：`CleanStore.startDryRunScan()` 在启动 `mo clean --dry-run` 前记录 `scanStartedAt`，子进程退出后立即在后台线程读取 `~/.config/mole/clean-list.txt` 的内容并校验其修改时间（`mtime >= scanStartedAt - 2s`），随后全程依赖内存快照与扫描时间，不再二次依赖磁盘全局文件。
+- **优雅降级**：若 `clean-list.txt` 不存在、不可读或时间戳陈旧，自动回退至原有全量 `mo clean` 展示与提示横幅，确保功能可用且不展示过期路径。
+- **格式容错与去重**：`CleanListParser` 兼容空格与中文路径（如 `~/.zcompdump-demo-mac-5.0.5`、`~/Documents/projects/sample/build`）、`# size unknown`、`, N items`、CRLF、缺失头部、空分节、ANSI 转义、重复路径（优先保留非覆盖记录）及 `counted under <ancestor>` 子路径。带有 `counted under` 的子条目不会作为独立可选项重复计入大小或条目数，仅作为分组附注提示。
+
+### 9.2 分组规则与懒加载性能
+- **按路径推导子分类（分组）**：
+  - `~/Library/Caches/*`：在 `User essentials` 下归为「用户应用缓存」，在 `App caches` / `Developer tools` 下按顶层目录归组（如 Homebrew、SwiftPM、Xcode 等）并尽量解析应用名称。
+  - `~/Library/Containers/<bundle>/…`：按 Bundle ID 归组（将 `com.apple.geod` 等 4,900+ 临时项收敛为单一分组），通过 `LiveAppBundleNameResolver` 读取 `/Applications`、`/System/Applications`、`~/Applications` 中 `Info.plist` 解析友好应用名，并辅以内置常用系统容器名称映射。
+  - `~/Library/Logs`、`~/Library/Developer/Xcode|CoreSimulator|XCTestDevices`、`~/Library/Application Support/CrashReporter|<AppName>`、`~/.npm`、`~/.gradle`、`~/.cargo`、`~/.android`、`~/.oh-my-zsh`、`~/.cache`、Shell 点文件（`~/.zcompdump*` / `~/.lesshst`）、`/var/folders/*/*/C/**`（Clang 模块缓存）以及个人目录内的项目构建产物（`__pycache__` / `.dart_tool` / `build` / `node_modules` / `.gradle` / `DerivedData` →「项目产物」）。
+- **与文本报告对账**：保留 `CleanPreviewReport` 文本解析用于摘要/白名单/扫描说明展示，并尝试对分组补充对账标题；勾选范围与大小汇总严格以路径快照为唯一数据源。
+- **大列表流畅渲染**：分节、分组与逐项路径均采用 `LazyVStack` 懒加载，分组内默认每页展示 200 项并提供「显示更多（还有 N 项）」分页按钮；三态勾选状态始终覆盖分组内全部可选项而非仅当前可见页。
+
+### 9.3 风险分级与默认勾选策略（`CleanSelectionModel`）
+- **安全（`.safe`，默认勾选）**：`~/Library/Caches/**`、`~/Library/Logs/**`、`~/Library/Containers/*/Data/tmp|Library/Caches|Library/Logs/**`、`~/Library/Group Containers` 缓存/日志、`~/Library/Developer/**`、标准开发工具点目录缓存（`~/.npm`、`~/.gradle`、`~/.cargo`、`~/.android`、`~/.oh-my-zsh`、`~/.cache`）及当前用户的 `/var/folders/*/*/C/**` 缓存（且已测量大小）。
+- **谨慎（`.caution`，默认不勾选）**：个人目录下的项目产物（`build`、`.dart_tool`、`__pycache__` 等）、`~/Library/Application Support/**`、`~/Library/Preferences/**`、Shell 点文件（`~/.zcompdump*`、`~/.lesshst`）及 `# size unknown` 未测量项；界面展示橙色「谨慎」徽标与悬停说明，在确认弹窗中若包含谨慎项会醒目高亮计数提示。
+- **已保护（`.blocked`，不可勾选）**：未通过 `CleanPathValidator` 校验的路径，或命中 `~/.config/mole/whitelist`（只读加载、支持 glob 与目录前缀匹配）的路径；界面灰显并带锁图标与原因 tooltip，不计入可选数、已选数与大小。
+- **三态勾选状态机**：支持全局、分节（按分类全选）、分组、单项四级 `.none / .partial / .all` 查询与联动切换；底部固定操作栏实时展示「已选 N 项 · X GB」「未选 M 项将保留」，并支持搜索、按大小/名称排序、「只看已勾选」、全部展开/收起及空格键切换焦点行。
+
+### 9.4 路径安全校验规则（`CleanPathValidator`）
+- **结构与硬拒绝**：拒绝空路径、非绝对路径、`.` / `..` 目录跳转、`/`、用户主目录本身、主目录一级文件夹（`~/Documents`、`~/Desktop`、`~/Downloads`、`~/Library`、`~/build` 等）、`~/.config/mole`、外接磁盘 `/Volumes/*`、系统目录（`/System`、`/usr`、`/bin`、`/sbin`、`/private/etc`、`/Library`、`/Applications` 等）、其他用户主目录，以及整个沙盒容器根目录（`~/Library/Containers/<bundle>`）。
+- **符号链接规则**：校验父目录时解析父目录的符号链接（`resolvingSymlinksInPath`），若任一父目录符号链接逃逸至允许根目录之外则直接拒绝；若末尾目标组件本身为符号链接，则仅移除/移入废纸篓该符号链接本身，绝不跟随指向外部目标。
+- **快照归属与执行期复核**：执行器在执行每一项前再次调用 `validateForExecution`，确认路径既通过白名单安全校验又确在本次 dry-run 快照中（精确匹配或受快照祖先覆盖）。
+
+### 9.5 执行模式、移至废纸篓与永久删除（`CleanSelectionExecutor` / `CleanTrashRestorer`）
+- **默认模式：移至废纸篓（`moveToTrash`，可恢复）**：使用 `FileManager.trashItem(at:resultingItemURL:)` 逐项移入废纸篓并记录 `TrashedItemRecord`；结果卡明确提示「已移到废纸篓，清空废纸篓后才会释放空间」，提供「在废纸篓中显示」与「撤销（从废纸篓放回）」（由 `CleanTrashRestorer` 经 `CleanPathValidator` 复核后按精确记录放回，绝不扫描 `~/.Trash` 或覆盖同名文件）。
+- **显式可选：永久删除（`permanentDelete`，不可恢复）**：确认弹窗内提供默认关闭的「永久删除（不可恢复）」开关；开启后按钮文案变为红色「永久删除 X」。
+  - **局部勾选 + 永久删除**：仅对已复核的单路径调用 `FileManager.removeItem`（绝不调用 Shell `rm -rf`，绝不手动跨目录递归）。
+  - **全量勾选 + 永久删除捷径**：当且仅当本次快照无受保护遗漏项且用户全选全部扫描项并开启永久删除时，回用原生 `mo clean` 执行（复用 Mole 内置安全保护），并在确认弹窗中明确说明。若全选但保持废纸篓模式，则使用本应用执行器（Mole CLI 不支持移至废纸篓）。
+- **运行中应用跳过与后台刷新**：执行前读取 `NSWorkspace.shared.runningApplications`（可注入 `RunningAppsProviding` 供单测模拟），自动跳过 `~/Library/Caches/<bundle>` 与 `~/Library/Containers/<bundle>` 对应正在运行应用的路径；大批量任务在后台线程分步汇报进度并支持随时取消；完成后立即从快照与选中态移除已处理路径，并在后台静默触发新一轮 `mo clean --dry-run` 刷新。
+
+### 9.6 已知限制
+1. **运行中应用检测为尽力而为（Best-Effort）**：依据正在运行应用的 Bundle ID 与 `Caches/<bundle>` / `Containers/<bundle>` 匹配，无法覆盖非标准目录命名的后台守护进程或 SQLite 文件锁。
+2. **移至废纸篓不会立即释放可用空间**：文件移入 `~/.Trash` 后仍占用磁盘空间，需用户手动清空废纸篓后磁盘可用空间才会上升（界面结果卡与确认弹窗均已明确说明）。
+3. **快照时效性**：预览快照反映 `mo clean --dry-run` 结束瞬间的磁盘状态；若扫描后文件被外部程序提前删除，执行期遇到 `ENOENT` 会按已清理成功计数，若新增文件则需重新扫描。
+
+### 9.7 合并说明（Merge Notes）
+为便于 `feat/clean-select` 顺利合入 `main`（避免与主干并发改动的共享结果卡冲突），所有新增核心逻辑与视图均放在独立新文件中：
+- **新增文件**：
+  - `Sources/MoleCore/Clean/CleanSelectionModels.swift`
+  - `Sources/MoleCore/Clean/CleanPathValidator.swift`
+  - `Sources/MoleCore/Clean/CleanListParser.swift`
+  - `Sources/MoleCore/Clean/CleanSelectionModel.swift`
+  - `Sources/MoleCore/Clean/CleanSnapshotLoader.swift`
+  - `Sources/MoleCore/Clean/CleanSelectionExecutor.swift`
+  - `Sources/MoleGUIApp/Stores/CleanStore+Selection.swift`
+  - `Sources/MoleGUIApp/Views/CleanSelectionComponents.swift`
+  - `Sources/MoleGUIApp/Views/CleanSelectionResultCard.swift`
+  - `Tests/Fixtures/clean-list-sample.txt`
+  - `Tests/MoleCoreTests/CleanSelectionTests.swift`
+- **少量改动的既有文件**：
+  - `Sources/MoleCore/Models/SafetyAction.swift`（仅在 `DestructiveConfirmationRequest` 尾部新增带默认值的可选字段，零破坏性变更）
+  - `Sources/MoleGUIApp/Stores/CoreStores.swift`（仅修改 `CleanStore` 属性与 dry-run 结束后快照加载钩子，未改动 `StatusStore` / `AnalyzeStore`）
+  - `Sources/MoleGUIApp/Views/CleanView.swift`（接入逐项选择工具栏、懒加载分节/分组卡片、进度卡、自包含结果卡与降级兜底）
+  - `Sources/MoleGUIApp/Views/ConfirmationSheetView.swift`（新增可选谨慎项高亮、最大 8 项预览及默认关闭的永久删除切换开关，默认按钮仍固定为取消）
+  - `Sources/MoleGUIApp/App/LaunchOptions.swift`、`AppState.swift`、`MainWindowView.swift`、`MoleGUIApp.swift`（支持确认弹窗带模式回调及 `#if DEBUG` 截图/夹具验证钩子）
+
+### 9.8 验证结果
+- **构建与单测**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **40/40** 测试通过（`CleanSelectionTests` 新增 6 组全面测试，覆盖真实采样 `clean-list-sample.txt` 解析、边界畸形格式、三态勾选状态机、路径白名单/符号链接逃逸/Mole 白名单校验矩阵、隔离临时夹具目录的移至废纸篓+运行中应用跳过+叶子符号链接保护+快照外拦截+撤销还原+永久删除，以及快照时间戳新鲜度校验；所有涉及 `~/.Trash` 的测试清理均严格断言父目录为 `~/.Trash` 且文件名包含 `molegui-clean-test` / `molegui-clean-fixture` 标记）。
+- **实机只读扫描与界面视觉验收**：启动本 worktree 的 Debug 构建执行真实只读 `mo clean --dry-run`（未执行任何真实清理），加载本机 6,100+ 行真实清单，生成并人工核查深/浅色与确认弹窗截图：`docs/screenshots/clean_select_dark_collapsed.png`、`docs/screenshots/clean_select_dark_expanded_partial.png`、`docs/screenshots/clean_select_light_partial.png`、`docs/screenshots/clean_select_confirm_dark.png`，并针对确认弹窗列表高度与结果卡按钮换行做了视觉微调。
+- **隔离假夹具局部执行闭环验证**：在 `~/Scratch/molegui-clean-fixture-<random>/` 构造包含已勾选文件、未勾选文件、叶子符号链接、父目录逃逸符号链接、`__pycache__` 谨慎项与快照外文件的假夹具，通过 `#if DEBUG` 夹具钩子验证仅已勾选 2 项移入废纸篓、未勾选与外部目标文件原封未动、逃逸路径标注锁图标「已保护」，截取 `docs/screenshots/clean_select_result_dark.png`，并按精确返回路径+标记断言安全清理测试夹具；核查 `/Users/alice/Projects/mole-gui` 工作区零改动、零残留进程。
+
+
 
