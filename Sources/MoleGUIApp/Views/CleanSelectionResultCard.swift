@@ -48,10 +48,18 @@ struct CleanSelectionResultCard: View {
                         HStack(spacing: 8) {
                             Text(headerTitle)
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(result.failed.isEmpty ? palette.safe : palette.review)
+                                .foregroundStyle((result.failed.isEmpty && !result.wasCancelled) ? palette.safe : palette.review)
+                            if result.mode == .permanentDelete {
+                                Text("永久删除 · 不进废纸篓 · 不可撤销")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(palette.accentOrange)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(palette.accentOrange.opacity(0.15)))
+                            }
                             if result.wasCancelled {
-                                Text("已中途取消")
-                                    .font(.system(size: 11, weight: .semibold))
+                                Text("已取消 · 其余项目已保留")
+                                    .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(palette.review)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
@@ -238,6 +246,9 @@ struct CleanSelectionResultCard: View {
     }
 
     private var headerTitle: String {
+        if result.wasCancelled {
+            return "已取消 · 已处理 \(result.movedCount) 项"
+        }
         switch result.mode {
         case .moveToTrash:
             return "所选项目已移至废纸篓"
