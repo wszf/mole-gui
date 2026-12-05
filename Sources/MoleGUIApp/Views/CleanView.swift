@@ -1,3 +1,4 @@
+import AppKit
 import MoleCore
 import SwiftUI
 
@@ -7,6 +8,7 @@ struct CleanView: View {
     @Bindable var appState: AppState
 
     @State private var showRawLog = false
+    @State private var showAllNotes = false
     @State private var celebrateScale: CGFloat = 0.92
 
     var body: some View {
@@ -15,10 +17,10 @@ struct CleanView: View {
 
         VStack(spacing: 0) {
             MoleScrollContainer {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     PageHeaderView(
                         title: "系统清理",
-                        subtitle: "通过 mo clean --dry-run 扫描用户级缓存、日志与开发工具残留，确认后再执行清理"
+                        subtitle: "扫描用户级缓存、日志与开发工具残留，可按分类全选或逐项勾选后再安全清理"
                     ) {
                         MoleToggleChip(title: "详细风险分析", isOn: $store.useDebugFlag)
                             .disabled(store.isScanning || store.isExecuting)
@@ -41,28 +43,60 @@ struct CleanView: View {
                         .disabled(store.isScanning || store.isExecuting)
                     }
 
-                    // Prominent Preview Mode Banner (DESIGN.md 4.3)
+                    // Execution Progress / Result / Preview Banner
                     if store.isExecuting {
-                        GlassCard(padding: 16, cornerRadius: 16, accentTint: palette.accentOrange) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    MoleSpinner(size: 16)
-                                    Text("正在执行用户级清理（mo clean）…")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundStyle(palette.textPrimary)
-                                    Spacer()
-                                    Text("不会触碰 /Volumes，不使用 sudo")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(palette.textSecondary)
+                        if let progress = store.executionProgress {
+                            CleanSelectionProgressCard(progress: progress) {
+                                store.cancel()
+                            }
+                        } else {
+                            GlassCard(padding: 16, cornerRadius: 16, accentTint: palette.accentOrange) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack {
+                                        MoleSpinner(size: 16)
+                                        Text("正在执行用户级清理（mo clean）…")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Spacer()
+                                        Text("不会触碰 /Volumes，不使用 sudo")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(palette.textSecondary)
+                                    }
+                                    FlowingProgressBar()
                                 }
-                                FlowingProgressBar()
                             }
                         }
+                    } else if let selResult = store.selectionResult {
+                        CleanSelectionResultCard(
+                            result: selResult,
+                            restoreResult: store.restoreResult,
+                            isRestoring: store.isRestoring,
+                            isBackgroundRescanning: store.isBackgroundRescanning,
+                            onRevealInTrash: {
+                                revealTrashedItems(selResult)
+                            },
+                            onUndoRestore: {
+                                store.restoreLastTrashedSelection {
+                                    Task { await appState.statusStore.refreshOnce() }
+                                }
+                            },
+                            onRescan: {
+                                store.startDryRunScan()
+                            }
+                        )
                     } else if let result = store.executionResult {
                         celebrationCard(result: result, palette: palette)
+                    } else if store.hasPerItemSelection {
+                        PreviewModeBanner(
+                            message: "当前为预览模式，不会删除任何文件。只会处理你勾选的项目；未勾选的会保留。安全缓存默认已勾选，「谨慎」项目默认不勾选，确认弹窗默认移至废纸篓（可恢复）。"
+                        )
+                    } else if store.isScanning {
+                        PreviewModeBanner(
+                            message: "当前为预览模式（mo clean --dry-run），不会删除任何文件。扫描完成后将自动加载逐项清单，支持按分类全选与单项勾选。"
+                        )
                     } else {
                         PreviewModeBanner(
-                            message: "当前为预览模式（mo clean --dry-run），不会删除任何文件。Mole 1.75 不支持单独勾选子分类，点击底部「开始清理…」并在确认弹窗中二次确认后将清理以下全部用户级项目。"
+                            message: "当前为预览模式（mo clean --dry-run），不会删除任何文件。未获取到逐项清单快照，已回退为 Mole 全量用户级清理模式，点击底部按钮并二次确认后执行。"
                         )
                     }
 
@@ -84,12 +118,12 @@ struct CleanView: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     MoleSpinner(size: 16)
-                                    Text("正在流式扫描可清理分类…")
+                                    Text("正在流式扫描可清理分类与逐项清单…")
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
                                     Spacer()
                                     if let report = store.report {
-                                        Text("已发现 \(report.totalCategoryCount) 项 · \(ByteSizeParser.formatDecimal(report.measuredTotalBytes))")
+                                        Text("已发现 \(report.totalCategoryCount) 类 · \(ByteSizeParser.formatDecimal(report.measuredTotalBytes))")
                                             .font(.system(size: 12, weight: .medium))
                                             .monospacedDigit()
                                             .foregroundStyle(palette.accentCyan)
@@ -100,45 +134,87 @@ struct CleanView: View {
                         }
                     }
 
-                    // Mole Notes / Whitelist Info
+                    // Mole Notes / Whitelist Info (compact collapsible when >2 notes)
                     if let report = store.report, (!report.notes.isEmpty || report.whitelistSummary != nil) {
-                        GlassCard(padding: 14, cornerRadius: 14) {
+                        GlassCard(padding: 12, cornerRadius: 14) {
                             VStack(alignment: .leading, spacing: 6) {
-                                if let wl = report.whitelistSummary {
-                                    Label(MoleMessageLocalizer.localizeWhitelist(wl), systemImage: "checkmark.shield.fill")
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundStyle(palette.safe)
+                                HStack(spacing: 10) {
+                                    if let wl = report.whitelistSummary {
+                                        Label(MoleMessageLocalizer.localizeWhitelist(wl), systemImage: "checkmark.shield.fill")
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(palette.safe)
+                                    } else if let firstNote = report.notes.first {
+                                        Label(MoleMessageLocalizer.localizeCleanNote(firstNote), systemImage: "info.circle")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(palette.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    if !report.notes.isEmpty {
+                                        Button {
+                                            showAllNotes.toggle()
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Text(showAllNotes ? "收起说明" : "扫描说明（\(report.notes.count) 条）")
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                Image(systemName: showAllNotes ? "chevron.up" : "chevron.down")
+                                                    .font(.system(size: 10, weight: .bold))
+                                            }
+                                            .foregroundStyle(palette.textSecondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
-                                ForEach(report.notes, id: \.self) { note in
-                                    Label(MoleMessageLocalizer.localizeCleanNote(note), systemImage: "info.circle")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(palette.textSecondary)
+
+                                if showAllNotes {
+                                    ForEach(report.notes, id: \.self) { note in
+                                        Label(MoleMessageLocalizer.localizeCleanNote(note), systemImage: "info.circle")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(palette.textSecondary)
+                                    }
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
 
-                    // Sections List
-                    if let report = store.report {
-                        if report.sections.isEmpty && !store.isScanning {
-                            GlassCard(padding: 28, cornerRadius: 18) {
-                                VStack(spacing: 10) {
-                                    Image(systemName: "checkmark.seal.fill")
-                                        .font(.system(size: 36))
-                                        .foregroundStyle(palette.safe)
-                                    Text("未发现可清理项目")
-                                        .font(.system(size: 17, weight: .bold))
-                                        .foregroundStyle(palette.textPrimary)
-                                    Text("你的 Mac 用户级缓存与日志非常整洁。")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(palette.textSecondary)
+                    // Per-Item Selection Mode vs Legacy Fallback
+                    if store.hasPerItemSelection {
+                        if let snap = store.snapshot, snap.isEmpty && !store.isScanning {
+                            emptyCleanCard(palette: palette)
+                        } else {
+                            CleanSelectionToolbar(store: store)
+
+                            let sections = store.filteredSections()
+                            if sections.isEmpty {
+                                GlassCard(padding: 24, cornerRadius: 16) {
+                                    VStack(spacing: 8) {
+                                        Image(systemName: "line.3.horizontal.decrease.circle")
+                                            .font(.system(size: 28))
+                                            .foregroundStyle(palette.textMuted)
+                                        Text("没有匹配的清理项目")
+                                            .font(.system(size: 15, weight: .bold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text("请尝试调整搜索关键词或关闭「只看已勾选」筛选。")
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(palette.textSecondary)
+                                    }
+                                    .frame(maxWidth: .infinity)
                                 }
-                                .frame(maxWidth: .infinity)
+                            } else {
+                                LazyVStack(spacing: 14) {
+                                    ForEach(sections) { filteredSection in
+                                        CleanSelectionSectionCard(filteredSection: filteredSection, store: store)
+                                    }
+                                }
                             }
+                        }
+                    } else if let report = store.report {
+                        if report.sections.isEmpty && !store.isScanning {
+                            emptyCleanCard(palette: palette)
                         } else {
                             ForEach(report.sections) { section in
-                                cleanSectionCard(section: section, palette: palette)
+                                legacyCleanSectionCard(section: section, palette: palette)
                             }
                         }
                     }
@@ -151,11 +227,38 @@ struct CleanView: View {
                         isExpanded: $showRawLog
                     )
                 }
-                .padding(26)
+                .padding(24)
             }
 
-            // Fixed Bottom Action Bar (DESIGN.md 4.3)
+            // Sticky Bottom Action Bar (DESIGN.md 4.3)
             bottomActionBar(palette: palette)
+        }
+    }
+
+    private func revealTrashedItems(_ result: CleanSelectionResult) {
+        let urls = result.trashURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+        if !urls.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(Array(urls.prefix(20)))
+        } else {
+            let trashURL = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".Trash")
+            NSWorkspace.shared.open(trashURL)
+        }
+    }
+
+    private func emptyCleanCard(palette: MolePalette) -> some View {
+        GlassCard(padding: 28, cornerRadius: 18) {
+            VStack(spacing: 10) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.system(size: 36))
+                    .foregroundStyle(palette.safe)
+                Text("没有可清理项目")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(palette.textPrimary)
+                Text("你的 Mac 用户级缓存与日志非常整洁。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -215,7 +318,7 @@ struct CleanView: View {
         }
     }
 
-    private func cleanSectionCard(section: CleanSection, palette: MolePalette) -> some View {
+    private func legacyCleanSectionCard(section: CleanSection, palette: MolePalette) -> some View {
         GlassCard(padding: 18, cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center) {
@@ -316,44 +419,111 @@ struct CleanView: View {
 
     private func bottomActionBar(palette: MolePalette) -> some View {
         let store = appState.cleanStore
-        let report = store.report
-        let totalText = report.map { ByteSizeParser.formatDecimal($0.measuredTotalBytes, includePlus: $0.hasUnmeasuredItems) } ?? "--"
-        let canClean = (report != nil) && !store.isScanning && !store.isExecuting && ((report?.totalCategoryCount ?? 0) > 0)
 
         return HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("预计可释放总计")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(totalText)
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
+            if store.hasPerItemSelection {
+                let selectedCount = store.effectiveSelectedCount
+                let unselectedCount = store.effectiveUnselectedCount
+                let cautionCount = store.effectiveSelectedCautionCount
+                let sizeText = ByteSizeParser.formatDecimal(
+                    store.effectiveSelectedBytes,
+                    includePlus: store.effectiveSelectedHasUnmeasured
+                )
+                let canClean = selectedCount > 0 && !store.isScanning && !store.isExecuting
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("已选 \(selectedCount) 项 · \(sizeText)")
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(reduceMotion ? .identity : .numericText())
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selectedCount)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: store.effectiveSelectedBytes)
+                            .foregroundStyle(palette.textPrimary)
+
+                        if cautionCount > 0 {
+                            Label("含 \(cautionCount) 项谨慎", systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(palette.review)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(palette.review.opacity(0.16)))
+                        }
+                    }
+
+                    Text("未选 \(unselectedCount) 项将保留 · 默认移至废纸篓（可在确认弹窗切换永久删除）")
+                        .font(.system(size: 11.5))
                         .monospacedDigit()
-                        .foregroundStyle(palette.textPrimary)
-                    if let report {
-                        Text("共 \(report.totalCategoryCount) 个分类 · 永久删除")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textMuted)
+                        .foregroundStyle(palette.textSecondary)
+                }
+
+                Spacer()
+
+                Button {
+                    store.startDryRunScan()
+                } label: {
+                    Label("重新扫描", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(SecondaryGlassButtonStyle())
+                .disabled(store.isScanning || store.isExecuting)
+
+                Button {
+                    guard let req = store.buildSelectionConfirmationRequest() else { return }
+                    let freeBefore = appState.statusStore.snapshot?.primaryDisk?.free
+                    appState.requestConfirmationWithMode(req) { usePermanent in
+                        let mode: CleanExecutionMode = usePermanent ? .permanentDelete : .moveToTrash
+                        appState.cleanStore.executeConfirmedSelection(mode: mode, freeSpaceBefore: freeBefore) {
+                            Task {
+                                await appState.statusStore.refreshOnce()
+                                appState.historyStore.load()
+                            }
+                        }
+                    }
+                } label: {
+                    Label("清理所选…", systemImage: "sparkles")
+                }
+                .buttonStyle(DestructiveGradientButtonStyle())
+                .disabled(!canClean)
+            } else {
+                // Fallback when per-item snapshot is unavailable
+                let report = store.report
+                let totalText = report.map { ByteSizeParser.formatDecimal($0.measuredTotalBytes, includePlus: $0.hasUnmeasuredItems) } ?? "--"
+                let canClean = (report != nil) && !store.isScanning && !store.isExecuting && ((report?.totalCategoryCount ?? 0) > 0)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("预计可释放总计")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(totalText)
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textPrimary)
+                        if let report {
+                            Text("共 \(report.totalCategoryCount) 个分类 · 永久删除")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.textMuted)
+                        }
                     }
                 }
-            }
 
-            Spacer()
+                Spacer()
 
-            Button {
-                guard let req = store.buildConfirmationRequest() else { return }
-                let freeBefore = appState.statusStore.snapshot?.primaryDisk?.free
-                appState.requestConfirmation(req) {
-                    showRawLog = true
-                    appState.cleanStore.executeConfirmedClean(freeSpaceBefore: freeBefore) {
-                        Task { await appState.statusStore.refreshOnce() }
+                Button {
+                    guard let req = store.buildConfirmationRequest() else { return }
+                    let freeBefore = appState.statusStore.snapshot?.primaryDisk?.free
+                    appState.requestConfirmation(req) {
+                        showRawLog = true
+                        appState.cleanStore.executeConfirmedClean(freeSpaceBefore: freeBefore) {
+                            Task { await appState.statusStore.refreshOnce() }
+                        }
                     }
+                } label: {
+                    Label("开始清理…", systemImage: "sparkles")
                 }
-            } label: {
-                Label("开始清理…", systemImage: "sparkles")
+                .buttonStyle(DestructiveGradientButtonStyle())
+                .disabled(!canClean)
             }
-            .buttonStyle(DestructiveGradientButtonStyle())
-            .disabled(!canClean)
         }
         .padding(.horizontal, 26)
         .padding(.vertical, 14)

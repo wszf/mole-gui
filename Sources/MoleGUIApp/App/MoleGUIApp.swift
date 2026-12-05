@@ -58,7 +58,9 @@ struct MoleGUIApp: App {
                     }
                     await appState.bootstrap()
                     #if DEBUG
-                    if let outputPath = appState.launchOptions.screenshotPath {
+                    if let batchDir = appState.launchOptions.cleanBatchScreenshotDir {
+                        await captureCleanSelectBatchSnapshots(toDirectory: batchDir, appState: appState)
+                    } else if let outputPath = appState.launchOptions.screenshotPath {
                         await captureDebugWindowSnapshot(
                             to: outputPath,
                             delay: appState.launchOptions.screenshotDelay,
@@ -172,8 +174,87 @@ private struct DebugSnapshotCanvas: View {
 }
 
 @MainActor
+private func renderDebugSnapshot(appState: AppState, colorScheme: ColorScheme, to path: String) {
+    let snapshotView = DebugSnapshotCanvas(appState: appState, colorScheme: colorScheme)
+    let renderer = ImageRenderer(content: snapshotView)
+    renderer.scale = 2.0
+    renderer.proposedSize = ProposedViewSize(width: 1180, height: 760)
+
+    if let cgImage = renderer.cgImage {
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            let url = URL(fileURLWithPath: path)
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? png.write(to: url)
+        }
+    }
+}
+
+/// Captures all 4 Clean selection screenshots (collapsed dark, expanded partial dark, expanded partial light,
+/// intercepted confirmation sheet dark) from a SINGLE completed real `mo clean --dry-run` scan.
+@MainActor
+private func captureCleanSelectBatchSnapshots(toDirectory dirPath: String, appState: AppState) async {
+    let deadline = Date().addingTimeInterval(appState.launchOptions.confirmTimeoutSeconds)
+    while Date() < deadline {
+        if !appState.cleanStore.isScanning && appState.cleanStore.hasPerItemSelection {
+            break
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+    }
+
+    guard !appState.cleanStore.isScanning, appState.cleanStore.hasPerItemSelection else {
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    try? await Task.sleep(for: .milliseconds(400))
+    let dirURL = URL(fileURLWithPath: dirPath)
+
+    // (a) Dark mode, collapsed with default selection
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        to: dirURL.appendingPathComponent("clean_select_dark_collapsed.png").path
+    )
+
+    // (b) Dark mode, expanded section + group + partial selection (tri-state visible)
+    appState.cleanStore.applyDebugExpandAndPartialSelection(expand: true, partialSelection: true)
+    try? await Task.sleep(for: .milliseconds(250))
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        to: dirURL.appendingPathComponent("clean_select_dark_expanded_partial.png").path
+    )
+
+    // (c) Light mode, partial selection expanded
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        to: dirURL.appendingPathComponent("clean_select_light_partial.png").path
+    )
+
+    // (d) Dark mode, intercepted confirmation sheet for partial selection (never confirmable)
+    if let req = appState.cleanStore.buildSelectionConfirmationRequest() {
+        appState.pendingConfirmation = req
+        try? await Task.sleep(for: .milliseconds(250))
+        renderDebugSnapshot(
+            appState: appState,
+            colorScheme: .dark,
+            to: dirURL.appendingPathComponent("clean_select_confirm_dark.png").path
+        )
+    }
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    appState.pendingConfirmation = nil
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(0)
+}
+
+@MainActor
 private func captureDebugWindowSnapshot(to path: String, delay: Double, appState: AppState) async {
-    let effectiveDelay = (appState.selectedPage == .clean && appState.launchOptions.showConfirmSheet)
+    let effectiveDelay = (appState.selectedPage == .clean && (appState.launchOptions.showConfirmSheet || appState.launchOptions.expandClean || appState.launchOptions.partialCleanSelection))
         ? max(delay, appState.launchOptions.confirmTimeoutSeconds)
         : max(1.5, delay)
     let deadline = Date().addingTimeInterval(effectiveDelay)
@@ -183,10 +264,21 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             case .overview:
                 return appState.statusStore.snapshot != nil && (appState.cleanStore.report?.sections.count ?? 0) >= 2 && (appState.cleanStore.report?.totalCategoryCount ?? 0) >= 3
             case .clean:
+                if appState.launchOptions.cleanAutoConfirmFixture {
+                    return !appState.cleanStore.isExecuting && appState.cleanStore.selectionResult != nil
+                }
                 if appState.launchOptions.showConfirmSheet {
                     return !appState.cleanStore.isScanning && appState.pendingConfirmation != nil
                 }
-                return (appState.cleanStore.report?.sections.count ?? 0) >= 2 && ((appState.cleanStore.report?.totalCategoryCount ?? 0) >= 4 || !appState.cleanStore.isScanning)
+                if appState.launchOptions.cleanFixtureDir != nil {
+                    return appState.cleanStore.hasPerItemSelection
+                }
+                if appState.launchOptions.expandClean {
+                    return !appState.cleanStore.isScanning
+                        && appState.cleanStore.hasPerItemSelection
+                        && !appState.cleanStore.expandedSectionIDs.isEmpty
+                }
+                return !appState.cleanStore.isScanning && appState.cleanStore.report != nil && appState.cleanStore.hasPerItemSelection
             case .analyze:
                 return appState.analyzeStore.snapshot != nil && !appState.analyzeStore.isScanning
             case .status:
@@ -231,7 +323,9 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
     if appState.selectedPage == .clean,
        appState.launchOptions.showConfirmSheet,
        !appState.cleanStore.isScanning,
-       let freshReq = appState.cleanStore.buildConfirmationRequest() {
+       let freshReq = (appState.cleanStore.hasPerItemSelection
+           ? appState.cleanStore.buildSelectionConfirmationRequest()
+           : appState.cleanStore.buildConfirmationRequest()) {
         appState.pendingConfirmation = freshReq
     } else if appState.selectedPage == .uninstall,
               appState.launchOptions.showConfirmSheet,

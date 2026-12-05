@@ -80,6 +80,11 @@ struct LaunchOptions: Sendable {
     let debugAutoConfirmDummy: Bool
     let smartDeletePanelSnapshotPath: String?
     let showAdminConfirmFixture: Bool
+    let expandClean: Bool
+    let partialCleanSelection: Bool
+    let cleanFixtureDir: String?
+    let cleanAutoConfirmFixture: Bool
+    let cleanBatchScreenshotDir: String?
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
         #if DEBUG
@@ -96,6 +101,11 @@ struct LaunchOptions: Sendable {
         var debugAutoConfirmDummy = false
         var smartDeletePanelSnapshotPath: String?
         var showAdminConfirmFixture = false
+        var expandClean = false
+        var partialCleanSelection = false
+        var cleanFixtureDir: String?
+        var cleanAutoConfirmFixture = false
+        var cleanBatchScreenshotDir: String?
 
         var idx = 0
         while idx < arguments.count {
@@ -171,6 +181,31 @@ struct LaunchOptions: Sendable {
                 idx += 1
                 continue
             }
+            if arg == "-MoleGUIExpandClean" {
+                expandClean = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUIPartialSelection" {
+                partialCleanSelection = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUICleanFixtureDir", idx + 1 < arguments.count {
+                cleanFixtureDir = DebugHookConfig.validatedExtraWatchDirectory(arguments[idx + 1])
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUICleanAutoConfirmFixture" {
+                cleanAutoConfirmFixture = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUICleanBatchScreenshotDir", idx + 1 < arguments.count {
+                cleanBatchScreenshotDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
             idx += 1
         }
         return LaunchOptions(
@@ -186,7 +221,12 @@ struct LaunchOptions: Sendable {
             smartDeleteExtraWatchDir: smartDeleteExtraWatchDir,
             debugAutoConfirmDummy: debugAutoConfirmDummy,
             smartDeletePanelSnapshotPath: smartDeletePanelSnapshotPath,
-            showAdminConfirmFixture: showAdminConfirmFixture
+            showAdminConfirmFixture: showAdminConfirmFixture,
+            expandClean: expandClean,
+            partialCleanSelection: partialCleanSelection,
+            cleanFixtureDir: cleanFixtureDir,
+            cleanAutoConfirmFixture: cleanAutoConfirmFixture,
+            cleanBatchScreenshotDir: cleanBatchScreenshotDir
         )
         #else
         return LaunchOptions(
@@ -202,7 +242,12 @@ struct LaunchOptions: Sendable {
             smartDeleteExtraWatchDir: nil,
             debugAutoConfirmDummy: false,
             smartDeletePanelSnapshotPath: nil,
-            showAdminConfirmFixture: false
+            showAdminConfirmFixture: false,
+            expandClean: false,
+            partialCleanSelection: false,
+            cleanFixtureDir: nil,
+            cleanAutoConfirmFixture: false,
+            cleanBatchScreenshotDir: nil
         )
         #endif
     }
@@ -215,6 +260,9 @@ struct LaunchOptions: Sendable {
             || showAdminConfirmFixture
             || smartDeleteForceOn
             || debugAutoConfirmDummy
+            || cleanFixtureDir != nil
+            || cleanAutoConfirmFixture
+            || cleanBatchScreenshotDir != nil
         #else
         return false
         #endif

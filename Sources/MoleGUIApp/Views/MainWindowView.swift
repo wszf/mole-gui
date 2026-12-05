@@ -67,11 +67,22 @@ struct MainWindowView: View {
                 set: { appState.pendingConfirmation = $0 }
             )
         ) { request in
-            ConfirmationSheetView(request: request) {
-                let action = appState.pendingConfirmAction
-                appState.pendingConfirmAction = nil
-                action?()
-            }
+            ConfirmationSheetView(
+                request: request,
+                onConfirm: {
+                    let action = appState.pendingConfirmAction
+                    appState.pendingConfirmAction = nil
+                    appState.pendingConfirmWithModeAction = nil
+                    action?()
+                },
+                onConfirmWithPermanentMode: appState.pendingConfirmWithModeAction.map { handler in
+                    { usePermanent in
+                        appState.pendingConfirmAction = nil
+                        appState.pendingConfirmWithModeAction = nil
+                        handler(usePermanent)
+                    }
+                }
+            )
             .preferredColorScheme(appState.appearance.colorScheme)
         }
         .onChange(of: appState.selectedPage) { _, newPage in
