@@ -295,5 +295,48 @@ open build/Release/MoleGUI.app
 - **实机只读扫描与界面视觉验收**：启动本 worktree 的 Debug 构建执行真实只读 `mo clean --dry-run`（未执行任何真实清理），加载本机 6,100+ 行真实清单，生成并人工核查深/浅色与确认弹窗截图：`docs/screenshots/clean_select_dark_collapsed.png`、`docs/screenshots/clean_select_dark_expanded_partial.png`、`docs/screenshots/clean_select_light_partial.png`、`docs/screenshots/clean_select_confirm_dark.png`，并针对确认弹窗列表高度与结果卡按钮换行做了视觉微调。
 - **隔离假夹具局部执行闭环验证**：在 `~/Scratch/molegui-clean-fixture-<random>/` 构造包含已勾选文件、未勾选文件、叶子符号链接、父目录逃逸符号链接、`__pycache__` 谨慎项与快照外文件的假夹具，通过 `#if DEBUG` 夹具钩子验证仅已勾选 2 项移入废纸篓、未勾选与外部目标文件原封未动、逃逸路径标注锁图标「已保护」，截取 `docs/screenshots/clean_select_result_dark.png`，并按精确返回路径+标记断言安全清理测试夹具；核查 `/Users/alice/Projects/mole-gui` 工作区零改动、零残留进程。
 
+---
+
+## 10. Stage p8 清理进行中体验：进度舞台、流式心跳、协作取消与完成过渡
+
+### 10.1 解决的核心体验问题
+此前在「系统清理」点击确认「清理所选…」后，仅在滚动区顶部展示一张小横幅卡片，且 `CleanExecutionProgress` 缺少已处理字节数与已用时、在批量较大时按步长节流并嵌套 `Task { @MainActor }`，当单个大目录 `FileManager.trashItem` 耗时数十秒时界面显得静默甚至假死，完成后又瞬间跳变至结果卡。
+
+### 10.2 核心架构与不卡顿保证（`MoleCore`）
+1. **扩展 `CleanExecutionProgress`（`Sources/MoleCore/Clean/CleanSelectionExecutor.swift`）**：
+   - 新增 `processedBytes`、`totalBytes`、`currentItemBytes`、`currentSection`、`phaseLabel`、`elapsed`、`currentItemStartedAt`、`isHeartbeat`、`isIndeterminate`、`recentCompletedPaths`（最近 6 条已完成路径）、`byteFraction` / `countFraction` / `fraction`、`estimatedRemaining`、`formattedElapsed`（`mm:ss`）与 `formattedETA`；完整遵守 `Sendable` 与 `Equatable`。
+2. **专用后台队列 + `AsyncStream` + 5 Hz 心跳定时器（`LiveCleanSelectionExecutor.startExecution`）**：
+   - 全部文件校验、`lstat` 与 `FileManager.trashItem` / `removeItem` 均运行在独立串行 `DispatchQueue`（使用线程独立 `FileManager()` 实例，绝不阻塞 `@MainActor`，亦不占用 Swift 并发协作线程池）；`CleanStore` 在启动前于主线程一次性快照运行中应用列表，后台 I/O 线程不再访问 `NSWorkspace`。
+   - 每处理一项均在**开始前立即**（保证耗时数秒的大目录全程显示当前路径）和**完成后立即**向 `AsyncStream<CleanExecutionProgress>` 推送事件，并由独立 `DispatchSourceTimer`（默认 200ms = 5 Hz）在单项阻塞期间持续推送心跳以更新已用时。
+   - **协作取消（`CleanExecutionHandle.cancel()`）**：设置线程安全取消标志，等待正在执行的单个 `trashItem` / `removeItem` 完成后安全中止，保留已移入项目并返回 `wasCancelled == true` 的部分结果。
+   - **Store 单消费者流式接收**：`CleanStore`、`UninstallStore` 与 `PurgeStore` 均以单一 `@MainActor` `for await` 任务消费进度流（小文件高频批处理自动以 25 Hz 节流合并、关键里程碑立即刷新），杜绝按项嵌套 `Task { @MainActor }` 堆积。
+3. **卸载与 CLI 流式解析同构接入**：
+   - `LiveTrashRemover` 同步迁出至独立后台 `DispatchQueue`，`CompositeTrashCoordinator.startMoveToTrash` 提供同构 `AsyncStream<CleanExecutionProgress>`、5 Hz 心跳与协作取消（并在进入管理员授权阶段明确标注「等待系统管理员授权移至废纸篓…」）。
+   - `CleanDryRunTextParser.parseLiveExecutionProgress` 与 `PurgeDryRunTextParser.parseLiveExecutionProgress` 增量解析 `mo clean` / `mo purge --yes` 实时输出（分节名、已完成分类/目录数、实时释放字节、最新日志行），不伪造虚假百分比；`CleanExecutionResult` 与 `PurgeExecutionResult` 新增 `wasCancelled` 字段，取消时终止整个子进程组（无孤儿 `clean.sh`）并产出部分取消结果卡。
+4. **仅限 `#if DEBUG` 的可视化调试钩子（`DebugHookConfig` / `LaunchOptions`）**：
+   - 新增 `-MoleGUICleanProgressDelayMS <n>`（仅作用于 `~/Scratch/` 假夹具，在后台线程分段休眠，Release 构建自动忽略）、`-MoleGUICleanProgressBatchDir <dir>`、`-MoleGUIShowMockMoleCleanProgress`（纯合成日志流，绝不执行真实 `mo clean`）及 `-MoleGUIForceReduceMotion`。
+
+### 10.3 共享进度舞台与完成过渡动效（`Sources/MoleGUIApp`）
+1. **一等公民页面状态（`OperationProgressStage.swift`）**：
+   - 确认弹窗关闭瞬间，**系统清理（逐项清理 + 全量 `mo clean`）**、**项目清理（`mo purge --yes`）** 与 **卸载应用（右侧详情栏）** 立即切换为专属进行中舞台，完整替换原勾选列表（保留侧栏与精简底部状态栏）。
+   - 视觉遵循 `DESIGN.md`：大号渐变圆环（确定进度按 `processedBytes / totalBytes` 填充并带柔和光点轨迹；不确定 CLI 流采用流动轨道弧且不虚构百分比；废纸篓为蓝→青渐变，永久删除为紫→橙红警示渐变），实时展示当前路径（`~` 缩写中间省略）、`已处理 n / N 项`、`已处理 X / 预计 Y`、确定/流动进度条、`已用时 mm:ss`、平滑 ETA、最近已完成路径滚动条，以及醒目单一的「取消清理」按钮。
+   - **完成过渡动效（约 0.75 秒）**：批次结束后不瞬间跳变，先在进度舞台内将圆环补满至 100%、弹出完成/取消徽标并将字节数平滑计数递增（`CountingBytesText`）至最终结果，随后淡入过渡至 `CleanSelectionResultCard` / `celebrationCard` / 卸载与项目清理结果卡；完整保留 p6 语义（废纸篓可恢复 + 「在废纸篓中显示」+「撤销」；永久删除醒目标注「永久删除 · 不进废纸篓 · 不可撤销」）。
+   - **完整尊重「减弱动态效果」（`accessibilityReduceMotion`）**：关闭粒子轨迹、旋转高光、列表滑入与计数动画，切换为静态圆环、清晰确定进度条、静态指示器与直接数值更新，并跳过 0.75s 过渡停留。
+2. **侧栏与页面数字一致性微调**：
+   - 修复 `MainWindowView` 侧栏「清理」徽标在逐项清理完成后仍显示旧 `report` 体积的细节，改为优先读取最新 `cleanStore.snapshot?.totalMeasuredBytes` 并在全量清理进行中自动隐藏，确保全页数字同源一致。
+
+### 10.4 构建、单元测试、安全夹具与截图验证结果
+- **构建与测试**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **51/51** 单元测试通过（含 `CleanProgressStreamTests` 新增 5 项测试：有序开始/完成事件与字节单调递增、处理 `k` 项后协作取消保留剩余磁盘文件、`itemDelay` 注入下 5 Hz 心跳与耗时递增、脱离 `MainActor` 后台线程执行断言，以及 `mo clean` / `mo purge` 增量进度解析与延迟钩子校验）。
+- **假夹具实机渲染截图与安全验证（仅操作 `~/Scratch/molegui-p8-fixture-*` 下 48 个假文件）**：
+  - 使用 Debug 构建配合 `-MoleGUICleanFixtureDir`、`-MoleGUICleanAutoConfirmFixture`、`-MoleGUICleanProgressDelayMS 80` 与 `-MoleGUICleanProgressBatchDir` 生成并人工逐张核验 5 张 2x Retina 截图：
+    - `docs/screenshots/p8_progress_dark.png`（深色进行中：渐变环 + 光点 + 进度条 + 实时路径 + 最近已处理 + ETA + 单一取消按钮）
+    - `docs/screenshots/p8_progress_light.png`（浅色进行中）
+    - `docs/screenshots/p8_progress_reduce_motion.png`（减弱动态模式：无光点、无旋转指示器、清晰确定条与数字）
+    - `docs/screenshots/p8_progress_complete_dark.png`（完成后结果卡与侧栏数字同步更新）
+    - `docs/screenshots/p8_progress_moclean_dark.png`（全量 `mo clean` 合成日志流进行中：橙红永久删除标识、轨道环、流动条、实时分类统计与日志行，未执行真实 `mo clean`）
+  - **录屏说明（`screencapture` TCC 限制）**：实测 `screencapture` 在当前终端无 macOS 屏幕录制权限（返回 `could not create image from display`），按规范不强行绕过或弹窗索权，未生成 `p8_progress.mov`，以全部 5 张 2x Retina 视图快照作为视觉验收证据。
+  - **废纸篓与环境安全复核**：仅按 `FileManager.trashItem` 精确返回的 48 条路径逐一断言 `parent == ~/.Trash` 且文件名包含 `molegui-p8-fixture` 后移除，随后删除 `~/Scratch/molegui-p8-fixture-*` 目录；`~/Scratch` 无残留 p8 夹具，用户真实 `~/.Trash` 未被清空，用户正在运行的 Release `MoleGUI`（PID `78361`）保持存活且零孤儿 `mo` / `clean.sh` / Debug 进程。
+
+
 
 
