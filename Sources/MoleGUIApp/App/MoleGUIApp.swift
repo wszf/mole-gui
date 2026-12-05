@@ -136,7 +136,7 @@ private struct DebugSnapshotCanvas: View {
 @MainActor
 private func captureDebugWindowSnapshot(to path: String, delay: Double, appState: AppState) async {
     let effectiveDelay = (appState.selectedPage == .clean && appState.launchOptions.showConfirmSheet)
-        ? max(delay, 180.0)
+        ? max(delay, appState.launchOptions.confirmTimeoutSeconds)
         : max(1.5, delay)
     let deadline = Date().addingTimeInterval(effectiveDelay)
     while Date() < deadline {

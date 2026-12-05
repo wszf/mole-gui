@@ -1,0 +1,69 @@
+import Foundation
+
+/// Named constants and pure validation helpers for DEBUG preview/verification hooks.
+/// Actual flag parsing in `LaunchOptions` is compiled out of Release builds via `#if DEBUG`.
+public enum DebugHookConfig: Sendable {
+    /// Default wait budget for `-MoleGUIShowConfirm` to wait for a real `mo clean --dry-run`
+    /// scan to complete (`cleanStore.isScanning == false`) without ever opening a partial sheet.
+    public static let defaultConfirmTimeoutSeconds: TimeInterval = 900.0
+
+    /// Parses `-MoleGUIConfirmTimeout <seconds>` from a launch argument array,
+    /// falling back to `defaultConfirmTimeoutSeconds` (900s) when absent or invalid.
+    public static func parseConfirmTimeout(arguments: [String]) -> TimeInterval {
+        var idx = 0
+        while idx < arguments.count {
+            if arguments[idx] == "-MoleGUIConfirmTimeout", idx + 1 < arguments.count {
+                if let parsed = Double(arguments[idx + 1]), parsed.isFinite, parsed >= 1.0 {
+                    return parsed
+                }
+            }
+            idx += 1
+        }
+        return defaultConfirmTimeoutSeconds
+    }
+
+    /// Validates `-MoleGUISmartDeleteExtraWatchDir <dir>`:
+    /// Accepted ONLY when the standardized path is strictly inside `<home>/Scratch/`.
+    public static func validatedExtraWatchDirectory(
+        _ rawPath: String?,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> String? {
+        guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        if rawPath.split(separator: "/").contains("..") {
+            return nil
+        }
+        let normHome = UninstallPathAllowlist.normalize(homeDirectory)
+        let scratchRoot = UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch"))
+        let normalized = UninstallPathAllowlist.normalize(rawPath)
+        guard normalized.hasPrefix(scratchRoot + "/") else {
+            return nil
+        }
+        return normalized
+    }
+
+    /// Guard for `-MoleGUIDebugAutoConfirmDummy`:
+    /// Returns `true` ONLY when `paths` is non-empty and EVERY single path is either under
+    /// `<home>/Scratch/MoleGUI-p5-fixtures/` OR its basename/bundle identifier explicitly contains
+    /// `com.wszf.dummy.molegui-p5` or `Dummy P5`.
+    public static func isAutoConfirmSafeForDummyFixtures(
+        paths: [String],
+        homeDirectory: String = NSHomeDirectory()
+    ) -> Bool {
+        guard !paths.isEmpty else { return false }
+        let normHome = UninstallPathAllowlist.normalize(homeDirectory)
+        let fixturesRoot = UninstallPathAllowlist.normalize(
+            (normHome as NSString).appendingPathComponent("Scratch/MoleGUI-p5-fixtures")
+        )
+        return paths.allSatisfy { raw in
+            let norm = UninstallPathAllowlist.normalize(raw)
+            if norm.hasPrefix(fixturesRoot + "/") {
+                return true
+            }
+            let base = URL(fileURLWithPath: norm).lastPathComponent
+            let lowerBase = base.lowercased()
+            return lowerBase.contains("com.wszf.dummy.molegui-p5") || base.contains("Dummy P5")
+        }
+    }
+}

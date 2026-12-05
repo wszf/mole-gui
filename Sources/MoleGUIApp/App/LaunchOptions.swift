@@ -72,8 +72,14 @@ struct LaunchOptions: Sendable {
     let showConfirmSheet: Bool
     let screenshotPath: String?
     let screenshotDelay: Double
+    let confirmTimeoutSeconds: TimeInterval
     let inspectAppTarget: String?
     let uninstallTab: UninstallTab?
+    let smartDeleteForceOn: Bool
+    let smartDeleteExtraWatchDir: String?
+    let debugAutoConfirmDummy: Bool
+    let smartDeletePanelSnapshotPath: String?
+    let showAdminConfirmFixture: Bool
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
         #if DEBUG
@@ -82,8 +88,14 @@ struct LaunchOptions: Sendable {
         var showConfirm = false
         var screenshotPath: String?
         var screenshotDelay: Double = 4.0
+        let confirmTimeout = DebugHookConfig.parseConfirmTimeout(arguments: arguments)
         var inspectAppTarget: String?
         var uninstallTab: UninstallTab?
+        var smartDeleteForceOn = false
+        var smartDeleteExtraWatchDir: String?
+        var debugAutoConfirmDummy = false
+        var smartDeletePanelSnapshotPath: String?
+        var showAdminConfirmFixture = false
 
         var idx = 0
         while idx < arguments.count {
@@ -113,6 +125,10 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIConfirmTimeout", idx + 1 < arguments.count {
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUIInspectApp", idx + 1 < arguments.count {
                 inspectAppTarget = arguments[idx + 1]
                 idx += 2
@@ -130,6 +146,31 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUISmartDeleteForceOn" {
+                smartDeleteForceOn = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUISmartDeleteExtraWatchDir", idx + 1 < arguments.count {
+                smartDeleteExtraWatchDir = DebugHookConfig.validatedExtraWatchDirectory(arguments[idx + 1])
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIDebugAutoConfirmDummy" {
+                debugAutoConfirmDummy = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUISmartDeletePanelSnapshotPath", idx + 1 < arguments.count {
+                smartDeletePanelSnapshotPath = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIShowAdminConfirmFixture" {
+                showAdminConfirmFixture = true
+                idx += 1
+                continue
+            }
             idx += 1
         }
         return LaunchOptions(
@@ -138,8 +179,14 @@ struct LaunchOptions: Sendable {
             showConfirmSheet: showConfirm,
             screenshotPath: screenshotPath,
             screenshotDelay: screenshotDelay,
+            confirmTimeoutSeconds: confirmTimeout,
             inspectAppTarget: inspectAppTarget,
-            uninstallTab: uninstallTab
+            uninstallTab: uninstallTab,
+            smartDeleteForceOn: smartDeleteForceOn,
+            smartDeleteExtraWatchDir: smartDeleteExtraWatchDir,
+            debugAutoConfirmDummy: debugAutoConfirmDummy,
+            smartDeletePanelSnapshotPath: smartDeletePanelSnapshotPath,
+            showAdminConfirmFixture: showAdminConfirmFixture
         )
         #else
         return LaunchOptions(
@@ -148,9 +195,28 @@ struct LaunchOptions: Sendable {
             showConfirmSheet: false,
             screenshotPath: nil,
             screenshotDelay: 4.0,
+            confirmTimeoutSeconds: DebugHookConfig.defaultConfirmTimeoutSeconds,
             inspectAppTarget: nil,
-            uninstallTab: nil
+            uninstallTab: nil,
+            smartDeleteForceOn: false,
+            smartDeleteExtraWatchDir: nil,
+            debugAutoConfirmDummy: false,
+            smartDeletePanelSnapshotPath: nil,
+            showAdminConfirmFixture: false
         )
+        #endif
+    }
+
+    var isAutomatedDebugRun: Bool {
+        #if DEBUG
+        return screenshotPath != nil
+            || smartDeletePanelSnapshotPath != nil
+            || showConfirmSheet
+            || showAdminConfirmFixture
+            || smartDeleteForceOn
+            || debugAutoConfirmDummy
+        #else
+        return false
         #endif
     }
 }

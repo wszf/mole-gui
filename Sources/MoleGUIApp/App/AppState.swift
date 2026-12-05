@@ -298,14 +298,16 @@ final class AppState {
     /// then builds the confirmation sheet strictly from the completed `cleanStore.report`
     /// so every number matches the page behind it (never opening mid-scan with partial numbers).
     private func presentLivePreviewConfirmationForDebug() async {
-        // Generous 3-minute timeout for full dry-run completion; never pop a partial/mismatched sheet.
-        let deadline = Date().addingTimeInterval(180.0)
+        // Default 900s (15m) budget, overridable by `-MoleGUIConfirmTimeout <seconds>`; never pop a partial/mismatched sheet.
+        let timeoutSeconds = launchOptions.confirmTimeoutSeconds
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
         while cleanStore.isScanning && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(250))
         }
 
         guard !cleanStore.isScanning else {
-            showToast("调试预览超时：dry-run 扫描超过 3 分钟未完成，未展示未完成确认弹窗")
+            let mins = Int(ceil(timeoutSeconds / 60.0))
+            showToast("调试预览超时：dry-run 扫描超过 \(mins) 分钟（\(Int(timeoutSeconds)) 秒）未完成，未展示未完成确认弹窗")
             return
         }
 
