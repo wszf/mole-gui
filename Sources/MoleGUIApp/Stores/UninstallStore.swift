@@ -49,6 +49,7 @@ final class UninstallStore {
     var pendingNextApp: InstalledApp?
     var molePreview: UninstallDryRunPreview?
     var errorMessage: String?
+    var inventoryScrollResetNonce: Int = 0
 
     init(
         runner: MoleRunning,
@@ -619,6 +620,7 @@ final class UninstallStore {
             lastTrashResult = nil
             missingAppNotice = nil
             pendingNextApp = nil
+            inventoryScrollResetNonce &+= 1
             if appRestored {
                 inspectApp(post.app)
             }

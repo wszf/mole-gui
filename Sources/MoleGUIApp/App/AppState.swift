@@ -276,7 +276,9 @@ final class AppState {
             }
             uninstallStore.loadItemsIfNeeded(for: uninstallStore.activeTab)
             #if DEBUG
-            if launchOptions.showAdminConfirmFixture {
+            if launchOptions.p10LayoutAuditDir != nil {
+                // Driven sequentially by runP10LiveLayoutAudit
+            } else if launchOptions.showAdminConfirmFixture {
                 presentSyntheticAdminConfirmFixtureForDebug()
             } else if launchOptions.showRemovedAppFixture {
                 Task { [weak self] in
@@ -731,9 +733,12 @@ final class AppState {
     }
 
     /// DEBUG-only synthetic Clean post-run result fixture (never runs real `mo clean`).
-    private func presentSyntheticCleanResultFixtureForDebug() {
+    func presentSyntheticCleanResultFixtureForDebug() {
         let freeNow = statusStore.snapshot?.primaryDisk?.free ?? 41_200_000_000
         cleanStore.report = nil
+        cleanStore.snapshot = nil
+        cleanStore.selectionModel = nil
+        cleanStore.selectionResult = nil
         cleanStore.executionResult = CleanExecutionResult(
             removedBytes: 2_680_000_000,
             removedText: "2.68 GB",
@@ -745,6 +750,23 @@ final class AppState {
             rawLog: "$ mo clean (DEBUG synthetic fixture)\nRemoved: 2.68GB (248 items)\nFree space: \(ByteSizeParser.formatDecimal(freeNow))\n"
         )
         cleanStore.liveLog = cleanStore.executionResult?.rawLog ?? ""
+    }
+
+    /// DEBUG-only synthetic Purge post-run result fixture (never runs real `mo purge`).
+    func presentSyntheticPurgeResultFixtureForDebug() {
+        let freeNow = statusStore.snapshot?.primaryDisk?.free ?? 41_200_000_000
+        purgeStore.report = nil
+        purgeStore.executionResult = PurgeExecutionResult(
+            removedCount: 5,
+            removedBytes: 4_850_000_000,
+            removedText: "4.85 GB",
+            freeSpaceBefore: freeNow - 4_850_000_000,
+            freeSpaceAfter: freeNow,
+            freeSpaceAfterText: ByteSizeParser.formatDecimal(freeNow),
+            failures: [],
+            rawLog: "$ mo purge --yes (DEBUG synthetic fixture)\n✓ ~/Projects/demo/build, 2.40GB\n✓ ~/Projects/demo/node_modules, 2.45GB\nSpace freed: 4.85GB\n"
+        )
+        purgeStore.liveLog = purgeStore.executionResult?.rawLog ?? ""
     }
 
     /// DEBUG-only synthetic fixture to verify the ConfirmationSheet admin authorization notice visually

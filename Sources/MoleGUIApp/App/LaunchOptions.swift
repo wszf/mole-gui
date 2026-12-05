@@ -93,6 +93,9 @@ struct LaunchOptions: Sendable {
     let cleanProgressBatchDir: String?
     let showMockMoleCleanProgress: Bool
     let forceReduceMotion: Bool
+    let p10LayoutAuditDir: String?
+    let snapshotWidth: Double
+    let snapshotHeight: Double
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
         #if DEBUG
@@ -122,6 +125,9 @@ struct LaunchOptions: Sendable {
         var cleanProgressBatchDir: String?
         var showMockMoleCleanProgress = false
         var forceReduceMotion = false
+        var p10LayoutAuditDir: String?
+        var snapshotWidth: Double = 1180
+        var snapshotHeight: Double = 760
 
         var idx = 0
         while idx < arguments.count {
@@ -261,6 +267,19 @@ struct LaunchOptions: Sendable {
                 idx += 1
                 continue
             }
+            if arg == "-MoleGUIP10LayoutAuditDir", idx + 1 < arguments.count {
+                p10LayoutAuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
+                if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
+                    snapshotWidth = w
+                    snapshotHeight = h
+                }
+                idx += 3
+                continue
+            }
             idx += 1
         }
         return LaunchOptions(
@@ -289,7 +308,10 @@ struct LaunchOptions: Sendable {
             cleanProgressDelayMS: cleanProgressDelayMS,
             cleanProgressBatchDir: cleanProgressBatchDir,
             showMockMoleCleanProgress: showMockMoleCleanProgress,
-            forceReduceMotion: forceReduceMotion
+            forceReduceMotion: forceReduceMotion,
+            p10LayoutAuditDir: p10LayoutAuditDir,
+            snapshotWidth: snapshotWidth,
+            snapshotHeight: snapshotHeight
         )
         #else
         return LaunchOptions(
@@ -318,7 +340,10 @@ struct LaunchOptions: Sendable {
             cleanProgressDelayMS: 0,
             cleanProgressBatchDir: nil,
             showMockMoleCleanProgress: false,
-            forceReduceMotion: false
+            forceReduceMotion: false,
+            p10LayoutAuditDir: nil,
+            snapshotWidth: 1180,
+            snapshotHeight: 760
         )
         #endif
     }
@@ -339,6 +364,7 @@ struct LaunchOptions: Sendable {
             || cleanBatchScreenshotDir != nil
             || cleanProgressBatchDir != nil
             || showMockMoleCleanProgress
+            || p10LayoutAuditDir != nil
         #else
         return false
         #endif

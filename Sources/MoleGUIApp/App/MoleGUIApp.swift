@@ -92,6 +92,7 @@ struct MoleGUIApp: App {
         let state = _appState.wrappedValue
         if state.launchOptions.cleanProgressBatchDir != nil
             || state.launchOptions.cleanBatchScreenshotDir != nil
+            || state.launchOptions.p10LayoutAuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -130,7 +131,9 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p8Dir = appState.launchOptions.cleanProgressBatchDir {
+    if let p10Dir = appState.launchOptions.p10LayoutAuditDir {
+        await runP10LiveLayoutAudit(toDirectory: p10Dir, appState: appState)
+    } else if let p8Dir = appState.launchOptions.cleanProgressBatchDir {
         await captureCleanProgressBatchSnapshots(toDirectory: p8Dir, appState: appState)
     } else if let batchDir = appState.launchOptions.cleanBatchScreenshotDir {
         await captureCleanSelectBatchSnapshots(toDirectory: batchDir, appState: appState)
@@ -145,12 +148,303 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
 }
 
 #if DEBUG
+@MainActor
+private func dumpLiveWindowGeometry(label: String, window: NSWindow?) -> String {
+    var lines: [String] = ["=== \(label) ==="]
+    guard let window else {
+        lines.append("NO WINDOW")
+        return lines.joined(separator: "\n")
+    }
+    lines.append("window.frame=\(NSStringFromRect(window.frame)) contentLayoutRect=\(NSStringFromRect(window.contentLayoutRect)) styleMask=\(window.styleMask.rawValue) titleVis=\(window.titleVisibility.rawValue) toolbarVis=\(window.toolbar?.isVisible ?? false)")
+    if let content = window.contentView {
+        lines.append("contentView.frame=\(NSStringFromRect(content.frame)) bounds=\(NSStringFromRect(content.bounds)) safeArea=\(content.safeAreaInsets) additionalSafeArea=\(content.additionalSafeAreaInsets) isFlipped=\(content.isFlipped)")
+        func walk(_ v: NSView, depth: Int) {
+            let cls = String(describing: type(of: v))
+            let indent = String(repeating: "  ", count: min(depth, 10))
+            let interesting = v is NSSplitView || v is NSScrollView || v is NSClipView || cls.contains("Hosting") || cls.contains("Split") || cls.contains("Scroll") || depth <= 4
+            if interesting {
+                var extra = ""
+                if let sv = v as? NSScrollView {
+                    let docFrame = sv.documentView?.frame ?? .zero
+                    extra = " docVis=\(NSStringFromRect(sv.documentVisibleRect)) docFrame=\(NSStringFromRect(docFrame)) contentInsets=\(sv.contentInsets) scrollerInsets=\(sv.scrollerInsets)"
+                } else if let cv = v as? NSClipView {
+                    extra = " bounds=\(NSStringFromRect(cv.bounds)) docRect=\(NSStringFromRect(cv.documentRect)) docVis=\(NSStringFromRect(cv.documentVisibleRect))"
+                }
+                lines.append("\(indent)\(cls) frame=\(NSStringFromRect(v.frame)) safe=\(v.safeAreaInsets) flipped=\(v.isFlipped)\(extra)")
+            }
+            for child in v.subviews {
+                walk(child, depth: depth + 1)
+            }
+        }
+        walk(content, depth: 0)
+    }
+    return lines.joined(separator: "\n")
+}
+
+@MainActor
+private func checkLiveWindowInvariants(label: String, window: NSWindow?) -> [String] {
+    var violations: [String] = []
+    guard let window, let content = window.contentView else {
+        return ["[\(label)] Missing NSWindow or contentView"]
+    }
+    if window.titleVisibility != .hidden {
+        violations.append("[\(label)] titleVisibility != .hidden (\(window.titleVisibility.rawValue))")
+    }
+    if window.toolbar?.isVisible == true {
+        violations.append("[\(label)] toolbar.isVisible == true")
+    }
+
+    let expectedHeight = content.frame.height
+    func walk(_ view: NSView) {
+        let cls = String(describing: type(of: view))
+        if cls.contains("NavigationSplitRepresentable") {
+            if abs(view.frame.origin.y) > 0.5 {
+                violations.append("[\(label)] NavigationSplitRepresentable y shifted: \(view.frame.origin.y)")
+            }
+            if abs(view.frame.height - expectedHeight) > 0.5 {
+                violations.append("[\(label)] NavigationSplitRepresentable height mismatch: \(view.frame.height) vs \(expectedHeight)")
+            }
+        }
+        if let split = view as? NSSplitView, split.subviews.count >= 2 {
+            let sidebar = split.arrangedSubviews.first ?? split.subviews[0]
+            if sidebar.frame.width < CGFloat(SidebarColumnMetrics.minWidth) - 1.0
+                || sidebar.frame.width > CGFloat(SidebarColumnMetrics.maxWidth) + 1.0 {
+                violations.append("[\(label)] Sidebar width out of bounds: \(sidebar.frame.width)")
+            }
+        }
+        for child in view.subviews {
+            walk(child)
+        }
+    }
+    walk(content)
+    return violations
+}
+
+@MainActor
+private func scrollLiveInspectorDownForTest(in window: NSWindow?) {
+    guard let content = window?.contentView else { return }
+    var largestRightScroll: NSScrollView?
+    func walk(_ view: NSView) {
+        if let sv = view as? NSScrollView, sv.frame.width >= 420 {
+            largestRightScroll = sv
+        }
+        for child in view.subviews { walk(child) }
+    }
+    walk(content)
+    if let sv = largestRightScroll, let doc = sv.documentView {
+        let maxY = max(0, doc.frame.height - sv.contentView.bounds.height)
+        if maxY > 10 {
+            sv.contentView.scroll(to: NSPoint(x: 0, y: min(160, maxY)))
+            sv.reflectScrolledClipView(sv.contentView)
+        }
+    }
+}
+
+@MainActor
+private func rightPanelScrollOriginsY(in window: NSWindow?) -> [CGFloat] {
+    guard let content = window?.contentView else { return [] }
+    var origins: [CGFloat] = []
+    func walk(_ view: NSView) {
+        if let sv = view as? NSScrollView, sv.frame.width >= 420 {
+            origins.append(sv.documentVisibleRect.origin.y)
+        }
+        for child in view.subviews { walk(child) }
+    }
+    walk(content)
+    return origins
+}
+
+@MainActor
+private func runP10LiveLayoutAudit(toDirectory dirPath: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let shotsDir = dirURL.appendingPathComponent("screenshots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+    var reportSections: [String] = []
+    var allViolations: [String] = []
+
+    // Wait for the real NSWindow to appear
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+    }
+
+    func record(_ label: String) {
+        reportSections.append(dumpLiveWindowGeometry(label: label, window: window))
+        let v = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: v)
+    }
+
+    // Wait for uninstall list to load
+    let listDeadline = Date().addingTimeInterval(15.0)
+    while appState.uninstallStore.isLoading && Date() < listDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+
+    // 1. Idle state (1180x760)
+    record("1_IDLE_1180x760")
+    renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_uninstall_idle_dark.png").path)
+
+    // 2. Select Dummy P10 fixture
+    if let target = appState.launchOptions.inspectAppTarget, target.hasPrefix("/") {
+        _ = await appState.uninstallStore.handleDroppedURLs([URL(fileURLWithPath: target)])
+        let scanDeadline = Date().addingTimeInterval(15.0)
+        while (appState.uninstallStore.isScanningRelated || appState.uninstallStore.scanReport == nil) && Date() < scanDeadline {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        record("2_SELECTED_1180x760")
+        renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_uninstall_selected_dark.png").path)
+
+        // Scroll right inspector down before trashing to prove scroll resets on state transition
+        scrollLiveInspectorDownForTest(in: window)
+        try? await Task.sleep(for: .milliseconds(120))
+
+        // 3. Sheet open -> close -> dummy trash -> progress stage -> result card
+        if let req = appState.uninstallStore.buildTrashConfirmationRequest() {
+            let paths = appState.uninstallStore.selectedFiles.map(\.path)
+            if DebugHookConfig.isAutoConfirmSafeForDummyFixtures(paths: paths) {
+                appState.requestConfirmation(req) {}
+                try? await Task.sleep(for: .milliseconds(350))
+                record("3_SHEET_OPEN_1180x760")
+
+                appState.pendingConfirmation = nil
+                appState.uninstallStore.executeConfirmedTrashRemoval()
+                try? await Task.sleep(for: .milliseconds(250))
+                record("4_PROGRESS_STAGE_1180x760")
+
+                let trashDeadline = Date().addingTimeInterval(15.0)
+                while (appState.uninstallStore.isTrashing || appState.uninstallStore.postTrashState == nil) && Date() < trashDeadline {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                try? await Task.sleep(for: .milliseconds(450))
+                record("5_POST_TRASH_RESULT_1180x760")
+                let resultOrigins = rightPanelScrollOriginsY(in: window)
+                if resultOrigins.contains(where: { abs($0) > 1.0 }) {
+                    allViolations.append("[5_POST_TRASH_RESULT] Right panel scroll not at top: \(resultOrigins)")
+                }
+
+                renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_uninstall_result_dark.png").path)
+                renderDebugSnapshot(appState: appState, colorScheme: .light, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_uninstall_result_light.png").path)
+
+                // Check shorter window size (1100x640) on post-trash result card
+                if let window {
+                    window.setContentSize(NSSize(width: 1100, height: 640))
+                    try? await Task.sleep(for: .milliseconds(300))
+                    record("5B_POST_TRASH_RESULT_1100x640")
+                }
+                renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1100, height: 640, to: shotsDir.appendingPathComponent("p10_uninstall_result_short_dark.png").path)
+                if let window {
+                    window.setContentSize(NSSize(width: 1180, height: 760))
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+
+                // Record exact resulting Trash URLs for guaranteed safe cleanup
+                if let records = appState.uninstallStore.postTrashState?.result.trashedRecords {
+                    let pathsText = records.compactMap(\.trashPath).joined(separator: "\n")
+                    try? pathsText.write(to: dirURL.appendingPathComponent(".trashed-paths.txt"), atomically: true, encoding: .utf8)
+                }
+
+                // 6. Undo (restores only dummy fixture) -> verify restored selection & layout
+                _ = await appState.uninstallStore.undoLastTrash()
+                let undoScanDeadline = Date().addingTimeInterval(15.0)
+                while (appState.uninstallStore.isScanningRelated || appState.uninstallStore.scanReport == nil) && Date() < undoScanDeadline {
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                try? await Task.sleep(for: .milliseconds(350))
+                record("6_AFTER_UNDO_1180x760")
+                renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_uninstall_undo_dark.png").path)
+            }
+        }
+    }
+
+    // 7. Missing-bundle 「已移除」 state (nonexistent dummy path)
+    let missingPath = (NSHomeDirectory() as NSString).appendingPathComponent("Scratch/molegui-p10-fixture/Dummy P10 Missing.app")
+    let ghostApp = InstalledApp(
+        name: "Dummy P10",
+        bundleIdentifier: "com.wszf.dummy.molegui-p10",
+        path: missingPath,
+        sizeBytes: 36_000,
+        source: "拖拽导入"
+    )
+    appState.uninstallStore.inspectedApp = ghostApp
+    appState.uninstallStore.rescanInspectedApp()
+    let removedDeadline = Date().addingTimeInterval(8.0)
+    while appState.uninstallStore.missingAppNotice == nil && Date() < removedDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(300))
+    record("7_REMOVED_STATE_1180x760")
+    renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_uninstall_removed_dark.png").path)
+
+    // 8. Protected plugin (NPClientBinding, read-only) at both 1180x760 and 1100x640
+    appState.uninstallStore.activeTab = .plugins
+    appState.uninstallStore.loadItems(for: .plugins, force: true)
+    let pluginListDeadline = Date().addingTimeInterval(12.0)
+    while appState.uninstallStore.isLoading && Date() < pluginListDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    if let protectedItem = appState.uninstallStore.currentTabItems.first(where: { $0.name.localizedCaseInsensitiveContains("NPClientBinding") })
+        ?? appState.uninstallStore.currentTabItems.first(where: { $0.isSystemOrProtected }) {
+        appState.uninstallStore.inspectApp(protectedItem)
+        let pScanDeadline = Date().addingTimeInterval(12.0)
+        while (appState.uninstallStore.isScanningRelated || appState.uninstallStore.scanReport == nil) && Date() < pScanDeadline {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        record("8_PROTECTED_PLUGIN_1180x760")
+        renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_uninstall_protected_dark.png").path)
+
+        if let window {
+            window.setContentSize(NSSize(width: 1100, height: 640))
+            try? await Task.sleep(for: .milliseconds(250))
+            record("8B_PROTECTED_PLUGIN_1100x640")
+            window.setContentSize(NSSize(width: 1180, height: 760))
+        }
+    }
+
+    // 9. Clean synthetic result state (zero real mo clean!)
+    appState.selectedPage = .clean
+    try? await Task.sleep(for: .milliseconds(150))
+    appState.cleanStore.cancel()
+    appState.presentSyntheticCleanResultFixtureForDebug()
+    try? await Task.sleep(for: .milliseconds(350))
+    record("9_CLEAN_RESULT_1180x760")
+    renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_clean_result_dark.png").path)
+
+    // 10. Purge synthetic result state (zero real mo purge!)
+    appState.selectedPage = .purge
+    try? await Task.sleep(for: .milliseconds(150))
+    appState.purgeStore.cancel()
+    appState.presentSyntheticPurgeResultFixtureForDebug()
+    try? await Task.sleep(for: .milliseconds(350))
+    record("10_PURGE_RESULT_1180x760")
+    renderDebugSnapshot(appState: appState, colorScheme: .dark, width: 1180, height: 760, to: shotsDir.appendingPathComponent("p10_purge_result_dark.png").path)
+
+    let summary = allViolations.isEmpty
+        ? "LAYOUT_INVARIANTS_PASSED (0 violations across all states and window sizes)"
+        : "LAYOUT_INVARIANTS_FAILED (\(allViolations.count) violations):\n" + allViolations.joined(separator: "\n")
+    let fullLog = summary + "\n\n" + reportSections.joined(separator: "\n\n") + "\n"
+    try? fullLog.write(to: dirURL.appendingPathComponent("layout-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
 /// Renders the exact live SwiftUI MainWindowView hierarchy (sidebar + detail + optional confirmation sheet)
 /// at 2x Retina using ImageRenderer so screenshots work even when macOS Screen Recording blocks `screencapture`.
 private struct DebugSnapshotCanvas: View {
     let appState: AppState
     let colorScheme: ColorScheme
     var forceReduceMotion: Bool = false
+    var width: CGFloat = 1180
+    var height: CGFloat = 760
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
@@ -205,7 +499,7 @@ private struct DebugSnapshotCanvas: View {
                     .shadow(color: .black.opacity(0.5), radius: 30, x: 0, y: 14)
             }
         }
-        .frame(width: 1180, height: 760)
+        .frame(width: width, height: height)
         .environment(\.colorScheme, colorScheme)
         .environment(\.moleStaticSnapshotMode, true)
         .environment(\.moleForceReduceMotion, forceReduceMotion)
@@ -218,16 +512,20 @@ private func renderDebugSnapshot(
     appState: AppState,
     colorScheme: ColorScheme,
     forceReduceMotion: Bool = false,
+    width: CGFloat = 1180,
+    height: CGFloat = 760,
     to path: String
 ) {
     let snapshotView = DebugSnapshotCanvas(
         appState: appState,
         colorScheme: colorScheme,
-        forceReduceMotion: forceReduceMotion
+        forceReduceMotion: forceReduceMotion,
+        width: width,
+        height: height
     )
     let renderer = ImageRenderer(content: snapshotView)
     renderer.scale = 2.0
-    renderer.proposedSize = ProposedViewSize(width: 1180, height: 760)
+    renderer.proposedSize = ProposedViewSize(width: width, height: height)
 
     if let cgImage = renderer.cgImage {
         let rep = NSBitmapImageRep(cgImage: cgImage)

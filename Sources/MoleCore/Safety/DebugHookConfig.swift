@@ -44,6 +44,7 @@ public enum DebugHookConfig: Sendable {
             || name.contains("MoleGUI-p5-fixtures")
             || name.contains("MoleGUI-p6-fixtures")
             || name.contains("molegui-p8-fixture")
+            || name.contains("molegui-p10-fixture")
     }
 
     /// Validates `-MoleGUISmartDeleteExtraWatchDir <dir>`:
@@ -69,9 +70,9 @@ public enum DebugHookConfig: Sendable {
 
     /// Guard for `-MoleGUIDebugAutoConfirmDummy`:
     /// Returns `true` ONLY when `paths` is non-empty and EVERY single path is either under
-    /// `<home>/Scratch/MoleGUI-p5-fixtures/` / `<home>/Scratch/MoleGUI-p6-fixtures/` OR its
-    /// basename/bundle identifier explicitly contains `com.wszf.dummy.molegui-p5` / `Dummy P5`
-    /// or `com.wszf.dummy.molegui-p6` / `Dummy P6`.
+    /// `<home>/Scratch/MoleGUI-p5-fixtures/` / `<home>/Scratch/MoleGUI-p6-fixtures/` / `<home>/Scratch/molegui-p10-fixture/`
+    /// OR its basename/bundle identifier explicitly contains `com.wszf.dummy.molegui-p5` / `Dummy P5`,
+    /// `com.wszf.dummy.molegui-p6` / `Dummy P6`, or `com.wszf.dummy.molegui-p10` / `molegui-p10-fixture`.
     public static func isAutoConfirmSafeForDummyFixtures(
         paths: [String],
         homeDirectory: String = NSHomeDirectory()
@@ -81,6 +82,7 @@ public enum DebugHookConfig: Sendable {
         let allowedRoots = [
             UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/MoleGUI-p5-fixtures")),
             UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/MoleGUI-p6-fixtures")),
+            UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/molegui-p10-fixture")),
         ]
         return paths.allSatisfy { raw in
             let norm = UninstallPathAllowlist.normalize(raw)
@@ -93,6 +95,8 @@ public enum DebugHookConfig: Sendable {
                 || base.contains("Dummy P5")
                 || lowerBase.contains("com.wszf.dummy.molegui-p6")
                 || base.contains("Dummy P6")
+                || lowerBase.contains("com.wszf.dummy.molegui-p10")
+                || lowerBase.contains("molegui-p10-fixture")
         }
     }
 }

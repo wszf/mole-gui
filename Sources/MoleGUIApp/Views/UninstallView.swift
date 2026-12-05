@@ -28,6 +28,21 @@ struct UninstallView: View {
 
     private var store: UninstallStore { appState.uninstallStore }
 
+    private var inspectorMode: UninstallInspectorMode {
+        UninstallInspectorMode.resolve(
+            showsProgressStage: store.showsTrashProgressStage && store.trashProgress != nil,
+            showsFullPostTrashResultCard: store.showsFullPostTrashResultCard,
+            postTrashStateID: store.postTrashState?.id,
+            missingNoticeID: store.missingAppNotice?.id,
+            inspectedAppID: store.inspectedApp?.id,
+            scanDate: store.scanReport?.scannedAt
+        )
+    }
+
+    private var inventoryScrollResetToken: String {
+        "\(store.activeTab.rawValue)|\(sortMode.rawValue)|\(searchText)|\(store.inventoryScrollResetNonce)"
+    }
+
     private var filteredItems: [InstalledApp] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let base = store.currentTabItems.filter { item in
@@ -109,18 +124,21 @@ struct UninstallView: View {
                 dropZoneBanner(palette: palette)
 
                 // Two-column layout: Left Searchable List + Right Related Files / Result Inspector
-                HStack(alignment: .top, spacing: 16) {
+                HStack(alignment: .top, spacing: 14) {
                     leftInventoryColumn(palette: palette)
-                        .frame(width: 336)
-                        .frame(maxHeight: .infinity)
+                        .frame(width: 328)
+                        .frame(minHeight: 0, maxHeight: .infinity)
 
                     rightInspectorColumn(palette: palette)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                 }
-                .frame(maxHeight: .infinity)
+                .frame(minHeight: 0, maxHeight: .infinity)
             }
-            .padding(24)
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
+            .padding(.bottom, 18)
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .moleFileDrop(isTargeted: $isDropTargeted) { providers in
             handleFileProviders(providers)
         }
@@ -244,7 +262,7 @@ struct UninstallView: View {
                     .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    MoleScrollContainer {
+                    MoleScrollContainer(resetID: inventoryScrollResetToken) {
                         LazyVStack(spacing: 6) {
                             ForEach(filteredItems) { item in
                                 inventoryRow(item: item, palette: palette)
@@ -252,14 +270,15 @@ struct UninstallView: View {
                         }
                         .padding(3)
                     }
+                    .frame(minHeight: 0, maxHeight: .infinity)
                 }
             }
-            .frame(maxHeight: .infinity)
+            .frame(minHeight: 0, maxHeight: .infinity)
         }
     }
 
     private func inventoryRow(item: InstalledApp, palette: MolePalette) -> some View {
-        let isActive = store.inspectedApp?.id == item.id && store.missingAppNotice == nil && !store.showsFullPostTrashResultCard
+        let isActive = inspectorMode.highlightedInventoryAppID == item.id
 
         return HStack(spacing: 10) {
             safeAppIconView(for: item.path, size: 32, palette: palette)
@@ -313,13 +332,14 @@ struct UninstallView: View {
     // MARK: - Right Column: Result Card / Missing-Bundle Card / Related Files Inspector
 
     private func rightInspectorColumn(palette: MolePalette) -> some View {
+        let mode = inspectorMode
         // Pure in-content container: never attach `.toolbar`, `.navigationTitle`, or `.searchable`
         // to any inspector branch (empty, live, protected banner, running banner, post-trash result,
         // or missing-bundle card) so window chrome and `.hiddenTitleBar` safe area stay invariant.
-        GlassCard(padding: 0, cornerRadius: 18) {
+        return GlassCard(padding: 0, cornerRadius: 18) {
             Group {
                 if store.showsTrashProgressStage, let progress = store.trashProgress {
-                    MoleScrollContainer {
+                    MoleScrollContainer(resetID: mode.scrollResetToken) {
                         OperationProgressStage(
                             title: "正在将「\(store.inspectedApp?.name ?? "所选应用")」移至废纸篓",
                             subtitle: "所有已选项目均仅移至系统废纸篓（可恢复），完成后支持一键撤销",
@@ -333,72 +353,110 @@ struct UninstallView: View {
                                 store.requestCancelTrash()
                             } : nil
                         )
-                        .padding(18)
+                        .padding(16)
                     }
+                    .id(mode.branchIdentity)
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.985)))
                 } else if store.showsFullPostTrashResultCard, let post = store.postTrashState {
-                    fullPostTrashResultCard(post: post, palette: palette)
+                    fullPostTrashResultCard(post: post, scrollResetID: mode.scrollResetToken, palette: palette)
+                        .id(mode.branchIdentity)
                         .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)))
                 } else if let notice = store.missingAppNotice {
-                    missingAppStateCard(notice: notice, palette: palette)
+                    missingAppStateCard(notice: notice, scrollResetID: mode.scrollResetToken, palette: palette)
+                        .id(mode.branchIdentity)
                 } else if let app = store.inspectedApp {
-                    liveAppInspector(app: app, palette: palette)
+                    liveAppInspector(app: app, scrollResetID: mode.scrollResetToken, palette: palette)
+                        .id(mode.branchIdentity)
                 } else {
-                    emptyInspectorState(palette: palette)
+                    emptyInspectorState(scrollResetID: mode.scrollResetToken, palette: palette)
+                        .id(mode.branchIdentity)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
             .clipped()
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: store.showsTrashProgressStage)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: store.showsFullPostTrashResultCard)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: mode.branchIdentity)
         }
     }
 
     // MARK: - First-Class Post-Trash Result Card (Full Pane)
 
-    private func fullPostTrashResultCard(post: UninstallPostTrashState, palette: MolePalette) -> some View {
+    private func fullPostTrashResultCard(
+        post: UninstallPostTrashState,
+        scrollResetID: String,
+        palette: MolePalette
+    ) -> some View {
         let result = post.result
         let accent: Color = result.hasPartialFailure ? palette.review : palette.safe
 
         return VStack(spacing: 0) {
-            // Hero Result Header
-            HStack(alignment: .top, spacing: 14) {
-                SquircleIcon(
-                    symbol: result.hasPartialFailure ? "exclamationmark.triangle.fill" : "checkmark.seal.fill",
-                    colors: result.hasPartialFailure
-                        ? [Color(hex: 0xEB7C24), Color(hex: 0xFFB020)]
-                        : [Color(hex: 0x22B573), Color(hex: 0x3DD6F5)],
-                    size: 50,
-                    iconScale: 0.48
-                )
+            // Hero Result Header (always pinned at top of the right panel, never scrolled off-screen)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 14) {
+                    SquircleIcon(
+                        symbol: result.hasPartialFailure ? "exclamationmark.triangle.fill" : "checkmark.seal.fill",
+                        colors: result.hasPartialFailure
+                            ? [Color(hex: 0xEB7C24), Color(hex: 0xFFB020)]
+                            : [Color(hex: 0x22B573), Color(hex: 0x3DD6F5)],
+                        size: 46,
+                        iconScale: 0.48
+                    )
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(result.hasPartialFailure ? "部分移至废纸篓" : "已移至废纸篓")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(accent)
-                        badgePill("可恢复", color: palette.accentCyan)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(result.hasPartialFailure ? "部分移至废纸篓" : "已移至废纸篓")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(accent)
+                            badgePill("可恢复", color: palette.accentCyan)
+                        }
+
+                        Text("已将 \(result.trashedPaths.count) 项移至废纸篓 · 预计释放 \(ByteSizeParser.formatDecimal(result.freedBytes))")
+                            .font(.system(size: 18, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(2)
+                            .layoutPriority(1)
+
+                        Text("目标应用：\(post.app.name)（\(post.app.bundleIdentifier == "unknown" ? store.abbreviateHomePath(post.app.path) : post.app.bundleIdentifier)）· 已从左侧列表移除并同步刷新磁盘空间")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                            .layoutPriority(1)
                     }
-
-                    Text("已将 \(result.trashedPaths.count) 项移至废纸篓 · 释放 \(ByteSizeParser.formatDecimal(result.freedBytes))")
-                        .font(.system(size: 19, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Text("目标应用：\(post.app.name)（\(post.app.bundleIdentifier == "unknown" ? store.abbreviateHomePath(post.app.path) : post.app.bundleIdentifier)）· 已从左侧列表移除并同步刷新磁盘空间")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                // Compact metrics strip so hero gives immediate summary at a glance
+                HStack(spacing: 10) {
+                    resultMetricChip(
+                        icon: "trash.fill",
+                        label: "移入废纸篓",
+                        value: "\(result.trashedPaths.count) 项",
+                        tint: accent,
+                        palette: palette
+                    )
+                    resultMetricChip(
+                        icon: "internaldrive",
+                        label: "涉及体积",
+                        value: ByteSizeParser.formatDecimal(result.freedBytes),
+                        tint: palette.accentCyan,
+                        palette: palette
+                    )
+                    resultMetricChip(
+                        icon: "arrow.uturn.backward.circle",
+                        label: "恢复保障",
+                        value: result.canUndo ? "支持一键撤销" : "位于系统废纸篓",
+                        tint: palette.accentEnd,
+                        palette: palette
+                    )
+                }
             }
-            .padding(20)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
 
             Divider().overlay(palette.cardBorder)
 
-            // Body: Moved Items + Partial Failures + Optional Restore Feedback
-            MoleScrollContainer {
+            // Body: Moved Items + Partial Failures + Next-Step Suggestions (scrolls independently, resets to top)
+            MoleScrollContainer(resetID: scrollResetID) {
                 VStack(alignment: .leading, spacing: 14) {
                     if let restore = post.restoreResult {
                         VStack(alignment: .leading, spacing: 6) {
@@ -439,7 +497,7 @@ struct UninstallView: View {
                     // Moved items list
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {
-                            Text("已移入废纸篓的项目（\(result.trashedRecords.count) 项）")
+                            Text("已移入废纸篓的项目（\(max(result.trashedRecords.count, result.trashedPaths.count)) 项）")
                                 .font(.system(size: 12.5, weight: .bold))
                                 .foregroundStyle(palette.textPrimary)
                             Spacer()
@@ -500,14 +558,17 @@ struct UninstallView: View {
                             }
                         }
                     }
+
+                    // Next-step guidance card so short item lists feel purposeful and complete (no dead void)
+                    postTrashNextStepsCard(palette: palette)
                 }
-                .padding(18)
+                .padding(16)
             }
-            .frame(maxHeight: .infinity)
+            .frame(minHeight: 0, maxHeight: .infinity)
 
             Divider().overlay(palette.cardBorder)
 
-            // Footer Actions: Reveal in Trash / Undo / Done
+            // Footer Actions: Reveal in Trash / Undo / Done (always pinned & visible without scrolling)
             HStack(spacing: 10) {
                 Button {
                     if !store.revealLastTrashedInFinder() {
@@ -535,7 +596,11 @@ struct UninstallView: View {
                 Spacer(minLength: 8)
 
                 Button {
+                    let nextName = store.pendingNextApp?.name
                     store.dismissPostActionAndSelectNext(orderedVisibleItems: filteredItems)
+                    if let nextName {
+                        appState.showToast("已完成卸载并切换至「\(nextName)」")
+                    }
                 } label: {
                     Label(store.pendingNextApp != nil ? "完成并查看下一款" : "完成", systemImage: "checkmark")
                 }
@@ -543,19 +608,129 @@ struct UninstallView: View {
                 .fixedSize()
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(.vertical, 13)
         }
+    }
+
+    private func resultMetricChip(
+        icon: String,
+        label: String,
+        value: String,
+        tint: Color,
+        palette: MolePalette
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                    .font(.system(size: 10))
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+                Text(value)
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(palette.bgSubtleSurface.opacity(0.72))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 0.8)
+                )
+        )
+    }
+
+    private func postTrashNextStepsCard(palette: MolePalette) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.accentCyan)
+                Text("下一步建议")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Text("清空系统废纸篓后正式释放磁盘空间")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+            }
+
+            if let nextApp = store.pendingNextApp, UninstallPostActionHelper.isAppBundlePresent(nextApp) {
+                HStack(spacing: 10) {
+                    safeAppIconView(for: nextApp.path, size: 30, palette: palette)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("继续检查下一款：\(nextApp.name)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        Text("\(nextApp.sizeDisplay) · \(nextApp.bundleIdentifier == "unknown" ? store.abbreviateHomePath(nextApp.path) : nextApp.bundleIdentifier)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        let nextName = nextApp.name
+                        store.dismissPostActionAndSelectNext(orderedVisibleItems: filteredItems)
+                        appState.showToast("已切换至「\(nextName)」")
+                    } label: {
+                        Label("查看下一款", systemImage: "arrow.right")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(palette.bgCard.opacity(0.65))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(palette.cardBorder, lineWidth: 0.8)
+                        )
+                )
+            } else {
+                Text("可从左侧列表选择其他项目、将 .app / 插件拖入上方扫描区，或切换「插件 / 小组件 / 偏好设置面板」继续清理。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.bgSubtleSurface.opacity(0.55))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 0.9)
+                )
+        )
     }
 
     // MARK: - First-Class Missing-Bundle / 「已移除」 Card (Reported Example App Bug Fix)
 
-    private func missingAppStateCard(notice: MissingAppNotice, palette: MolePalette) -> some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 16) {
+    private func missingAppStateCard(
+        notice: MissingAppNotice,
+        scrollResetID: String,
+        palette: MolePalette
+    ) -> some View {
+        MoleScrollContainer(resetID: scrollResetID) {
+            VStack(spacing: 14) {
                 SquircleIcon(
                     symbol: "app.badge.checkmark.fill",
                     colors: [Color(hex: 0x5B5E8E), Color(hex: 0x3DD6F5)],
-                    size: 56,
+                    size: 52,
                     iconScale: 0.48
                 )
 
@@ -565,6 +740,7 @@ struct UninstallView: View {
                     Text("「\(notice.app.name)」已不在原路径")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .foregroundStyle(palette.textPrimary)
+                        .multilineTextAlignment(.center)
 
                     Text("此应用已不在原路径（可能已在访达、系统废纸篓或其他工具中删除），已自动从应用列表中移除，所有卸载操作已禁用。")
                         .font(.system(size: 12.5))
@@ -595,10 +771,11 @@ struct UninstallView: View {
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                     }
                 }
-                .padding(14)
+                .padding(12)
                 .frame(maxWidth: 420, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -617,6 +794,7 @@ struct UninstallView: View {
                         Label("刷新全部列表", systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
 
                     Button {
                         store.dismissPostActionAndSelectNext(orderedVisibleItems: filteredItems)
@@ -624,17 +802,23 @@ struct UninstallView: View {
                         Label(store.pendingNextApp != nil ? "查看下一款应用" : "返回列表", systemImage: "arrow.right")
                     }
                     .buttonStyle(PrimaryGradientButtonStyle())
+                    .fixedSize()
                 }
-                .padding(.top, 4)
+                .padding(.top, 2)
             }
-            .padding(32)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
+        .frame(minHeight: 0, maxHeight: .infinity)
     }
 
     // MARK: - Live App Inspector
 
-    private func liveAppInspector(app: InstalledApp, palette: MolePalette) -> some View {
+    private func liveAppInspector(
+        app: InstalledApp,
+        scrollResetID: String,
+        palette: MolePalette
+    ) -> some View {
         VStack(spacing: 0) {
             inspectorAppHeader(app: app, palette: palette)
                 .padding(18)
@@ -709,45 +893,52 @@ struct UninstallView: View {
                 .padding(32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let report = store.scanReport {
-                HStack(spacing: 8) {
-                    Text("共发现 \(report.relatedFiles.count) 项关联文件 · 总计 \(ByteSizeParser.formatDecimal(report.totalBytes))")
-                        .font(.system(size: 12, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text("共发现 \(report.relatedFiles.count) 项关联文件 · 总计 \(ByteSizeParser.formatDecimal(report.totalBytes))")
+                            .font(.system(size: 12, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
-                    if report.adminOnlyCount > 0 {
-                        Text("含 \(report.adminOnlyCount) 项需管理员授权（默认未选）")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.review)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(palette.review.opacity(0.14)))
-                            .fixedSize()
+                        Spacer(minLength: 4)
+
+                        if app.canUninstall && store.removableFilesCount > 0 {
+                            Button("全选") { store.selectAllRemovable() }
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(palette.accentCyan)
+                                .buttonStyle(.plain)
+                                .fixedSize()
+                            Text("·").foregroundStyle(palette.textMuted)
+                            Button("全不选") { store.deselectAll() }
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                                .buttonStyle(.plain)
+                                .fixedSize()
+                        }
                     }
 
-                    Spacer(minLength: 4)
-
-                    if app.canUninstall && store.removableFilesCount > 0 {
-                        Button("全选") { store.selectAllRemovable() }
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(palette.accentCyan)
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                        Text("·").foregroundStyle(palette.textMuted)
-                        Button("全不选") { store.deselectAll() }
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(palette.textSecondary)
-                            .buttonStyle(.plain)
-                            .fixedSize()
+                    if report.adminOnlyCount > 0 {
+                        HStack(spacing: 5) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text("含 \(report.adminOnlyCount) 项需管理员授权（默认未选，勾选后由系统弹窗授权）")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .foregroundStyle(palette.review)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(palette.review.opacity(0.14)))
                     }
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
 
-                MoleScrollContainer {
+                MoleScrollContainer(resetID: scrollResetID) {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(report.groupedFiles) { group in
                             relatedGroupSection(group: group, app: app, palette: palette)
@@ -760,43 +951,47 @@ struct UninstallView: View {
                     .padding(.horizontal, 18)
                     .padding(.bottom, 16)
                 }
-                .frame(maxHeight: .infinity)
+                .frame(minHeight: 0, maxHeight: .infinity)
             }
 
             Divider().overlay(palette.cardBorder)
 
             inspectorFooterBar(app: app, palette: palette)
                 .padding(.horizontal, 18)
-                .padding(.vertical, 14)
+                .padding(.vertical, 13)
         }
     }
 
-    private func emptyInspectorState(palette: MolePalette) -> some View {
-        VStack(spacing: 14) {
-            SquircleIcon(
-                symbol: "sparkles.rectangle.stack.fill",
-                colors: [Color(hex: 0x373AAA), Color(hex: 0x3DD6F5)],
-                size: 56,
-                iconScale: 0.48
-            )
-            Text("选择或拖入应用开始深度扫描")
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .foregroundStyle(palette.textPrimary)
-            Text("MoleGUI 将按 Bundle ID、应用名与可执行文件名保守匹配 ~/Library、/Library 及安装回执，展示每项路径与大小，由你逐项勾选并经确认后移至废纸篓。")
-                .font(.system(size: 12.5))
-                .foregroundStyle(palette.textSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 400)
+    private func emptyInspectorState(scrollResetID: String, palette: MolePalette) -> some View {
+        MoleScrollContainer(resetID: scrollResetID) {
+            VStack(spacing: 14) {
+                SquircleIcon(
+                    symbol: "sparkles.rectangle.stack.fill",
+                    colors: [Color(hex: 0x373AAA), Color(hex: 0x3DD6F5)],
+                    size: 54,
+                    iconScale: 0.48
+                )
+                Text("选择或拖入应用开始深度扫描")
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundStyle(palette.textPrimary)
+                Text("MoleGUI 将按 Bundle ID、应用名与可执行文件名保守匹配 ~/Library、/Library 及安装回执，展示每项路径与大小，由你逐项勾选并经确认后移至废纸篓。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 400)
 
-            HStack(spacing: 16) {
-                featurePill(icon: "checkmark.shield.fill", text: "路径白名单防护", palette: palette)
-                featurePill(icon: "trash.fill", text: "废纸篓可恢复", palette: palette)
-                featurePill(icon: "lock.fill", text: "系统应用受保护", palette: palette)
+                HStack(spacing: 12) {
+                    featurePill(icon: "checkmark.shield.fill", text: "路径白名单防护", palette: palette)
+                    featurePill(icon: "trash.fill", text: "废纸篓可恢复", palette: palette)
+                    featurePill(icon: "lock.fill", text: "系统应用受保护", palette: palette)
+                }
+                .padding(.top, 4)
             }
-            .padding(.top, 4)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 36)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minHeight: 0, maxHeight: .infinity)
     }
 
     private func inspectorAppHeader(app: InstalledApp, palette: MolePalette) -> some View {
@@ -1266,7 +1461,8 @@ struct UninstallView: View {
                 Text(detail)
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(3)
+                    .layoutPriority(1)
             }
             Spacer(minLength: 0)
         }

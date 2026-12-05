@@ -12,39 +12,54 @@ struct PurgeView: View {
         systemReduceMotion || forceReduceMotion
     }
 
+    private var purgeScrollResetToken: String {
+        let store = appState.purgeStore
+        let execID = store.executionResult.map { "\($0.removedBytes)-\($0.removedCount)-\($0.wasCancelled)" }
+        return OperationPageScrollToken.purge(
+            showsProgress: store.showsOperationProgressStage,
+            executionResultID: execID,
+            isScanning: store.isScanning,
+            reportItemCount: store.report?.items.count ?? 0
+        )
+    }
+
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
         let store = appState.purgeStore
 
         VStack(spacing: 0) {
-            MoleScrollContainer {
-                VStack(alignment: .leading, spacing: 18) {
-                    PageHeaderView(
-                        title: "项目构建产物清理",
-                        subtitle: store.showsOperationProgressStage
-                            ? "正在执行 mo purge --yes 永久删除旧构建目录，可随时安全终止进程"
-                            : "通过 mo purge --dry-run 扫描开发目录中的旧 build / node_modules / target 等构建缓存"
-                    ) {
-                        if store.isScanning {
-                            Button {
-                                store.cancel()
-                            } label: {
-                                Label("取消扫描", systemImage: "xmark")
-                            }
-                            .buttonStyle(SecondaryGlassButtonStyle())
-                        }
-
-                        if !store.showsOperationProgressStage {
-                            Button {
-                                store.startDryRunScan()
-                            } label: {
-                                Label(store.isScanning ? "扫描中…" : "重新扫描", systemImage: "arrow.clockwise")
-                            }
-                            .buttonStyle(PrimaryGradientButtonStyle())
-                            .disabled(store.isScanning || store.isExecuting)
-                        }
+            // Pinned Page Header (stays visible at top across preview, progress, and result states)
+            PageHeaderView(
+                title: "项目构建产物清理",
+                subtitle: store.showsOperationProgressStage
+                    ? "正在执行 mo purge --yes 永久删除旧构建目录，可随时安全终止进程"
+                    : "通过 mo purge --dry-run 扫描开发目录中的旧 build / node_modules / target 等构建缓存"
+            ) {
+                if store.isScanning {
+                    Button {
+                        store.cancel()
+                    } label: {
+                        Label("取消扫描", systemImage: "xmark")
                     }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                }
 
+                if !store.showsOperationProgressStage {
+                    Button {
+                        store.startDryRunScan()
+                    } label: {
+                        Label(store.isScanning ? "扫描中…" : "重新扫描", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(PrimaryGradientButtonStyle())
+                    .disabled(store.isScanning || store.isExecuting)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 12)
+
+            MoleScrollContainer(resetID: purgeScrollResetToken) {
+                VStack(alignment: .leading, spacing: 18) {
                     if store.showsOperationProgressStage, let progress = store.executionProgress {
                         OperationProgressStage(
                             title: "正在永久清理项目构建产物",
@@ -266,6 +281,39 @@ struct PurgeView: View {
                             }
                         }
 
+                        if store.executionResult != nil && store.report == nil && !store.isScanning {
+                            GlassCard(padding: 16, cornerRadius: 16) {
+                                HStack(spacing: 14) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("清理后建议操作")
+                                            .font(.system(size: 13.5, weight: .bold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text("已同步刷新磁盘空间与历史记录，可返回概览查看释放效果或重新扫描开发目录。")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(palette.textSecondary)
+                                    }
+                                    Spacer(minLength: 8)
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            appState.selectedPage = .overview
+                                        } label: {
+                                            Label("磁盘概览", systemImage: "gauge.with.dots.needle.33percent")
+                                        }
+                                        .buttonStyle(SecondaryGlassButtonStyle())
+                                        .fixedSize()
+
+                                        Button {
+                                            appState.selectedPage = .analyze
+                                        } label: {
+                                            Label("磁盘分析", systemImage: "square.grid.2x2.fill")
+                                        }
+                                        .buttonStyle(SecondaryGlassButtonStyle())
+                                        .fixedSize()
+                                    }
+                                }
+                            }
+                        }
+
                         TerminalLogCard(
                             title: "Mole Purge 原始输出日志",
                             logText: store.liveLog,
@@ -274,10 +322,13 @@ struct PurgeView: View {
                         )
                     }
                 }
-                .padding(26)
+                .padding(.horizontal, 24)
+                .padding(.top, 4)
+                .padding(.bottom, 22)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: store.showsOperationProgressStage)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: store.executionResult != nil)
             }
+            .frame(minHeight: 0, maxHeight: .infinity)
 
             // Bottom Action Bar
             HStack(spacing: 14) {
@@ -365,5 +416,6 @@ struct PurgeView: View {
             .background(.ultraThinMaterial)
             .overlay(alignment: .top) { Divider().overlay(palette.cardBorder) }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
     }
 }

@@ -16,46 +16,63 @@ struct CleanView: View {
         systemReduceMotion || forceReduceMotion
     }
 
+    private var cleanScrollResetToken: String {
+        let store = appState.cleanStore
+        let selID = store.selectionResult.map { "\($0.movedCount)-\($0.movedBytes)-\($0.wasCancelled)-\($0.mode.rawValue)" }
+        let execID = store.executionResult.map { "\($0.removedBytes)-\($0.itemsRemoved ?? 0)-\($0.wasCancelled)" }
+        return OperationPageScrollToken.clean(
+            showsProgress: store.showsOperationProgressStage,
+            selectionResultID: selID,
+            executionResultID: execID,
+            isScanning: store.isScanning,
+            snapshotDate: store.snapshot?.scannedAt
+        )
+    }
+
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
         @Bindable var store = appState.cleanStore
 
         VStack(spacing: 0) {
-            MoleScrollContainer {
-                VStack(alignment: .leading, spacing: 16) {
-                    PageHeaderView(
-                        title: "系统清理",
-                        subtitle: store.showsOperationProgressStage
-                            ? (store.isExecutingFullMoleClean
-                                ? "正在通过 Mole 执行用户级清理，实时解析清理进度与释放空间"
-                                : "正在处理你勾选的清理项目，可随时点击取消并在当前文件完成后安全停止")
-                            : "扫描用户级缓存、日志与开发工具残留，可按分类全选或逐项勾选后再安全清理"
-                    ) {
-                        if !store.showsOperationProgressStage {
-                            MoleToggleChip(title: "详细风险分析", isOn: $store.useDebugFlag)
-                                .disabled(store.isScanning || store.isExecuting)
-                        }
+            // Pinned Page Header (never scrolls off-screen across preview, progress, and result states)
+            PageHeaderView(
+                title: "系统清理",
+                subtitle: store.showsOperationProgressStage
+                    ? (store.isExecutingFullMoleClean
+                        ? "正在通过 Mole 执行用户级清理，实时解析清理进度与释放空间"
+                        : "正在处理你勾选的清理项目，可随时点击取消并在当前文件完成后安全停止")
+                    : "扫描用户级缓存、日志与开发工具残留，可按分类全选或逐项勾选后再安全清理"
+            ) {
+                if !store.showsOperationProgressStage {
+                    MoleToggleChip(title: "详细风险分析", isOn: $store.useDebugFlag)
+                        .disabled(store.isScanning || store.isExecuting)
+                }
 
-                        if store.isScanning {
-                            Button {
-                                store.cancel()
-                            } label: {
-                                Label("取消扫描", systemImage: "xmark")
-                            }
-                            .buttonStyle(SecondaryGlassButtonStyle())
-                        }
-
-                        if !store.showsOperationProgressStage {
-                            Button {
-                                store.startDryRunScan()
-                            } label: {
-                                Label(store.isScanning ? "扫描中…" : "重新扫描", systemImage: "arrow.clockwise")
-                            }
-                            .buttonStyle(PrimaryGradientButtonStyle())
-                            .disabled(store.isScanning || store.isExecuting)
-                        }
+                if store.isScanning {
+                    Button {
+                        store.cancel()
+                    } label: {
+                        Label("取消扫描", systemImage: "xmark")
                     }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                }
 
+                if !store.showsOperationProgressStage {
+                    Button {
+                        store.startDryRunScan()
+                    } label: {
+                        Label(store.isScanning ? "扫描中…" : "重新扫描", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(PrimaryGradientButtonStyle())
+                    .disabled(store.isScanning || store.isExecuting)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 12)
+
+            MoleScrollContainer(resetID: cleanScrollResetToken) {
+                VStack(alignment: .leading, spacing: 16) {
                     // First-class Cleaning-In-Progress Page State (replaces the item checklist completely)
                     if store.showsOperationProgressStage, let progress = store.executionProgress {
                         let style: OperationDeletionStyle = (store.isExecutingFullMoleClean || store.executionMode == .permanentDelete)
@@ -257,6 +274,11 @@ struct CleanView: View {
                             }
                         }
 
+                        // Next-step quick links when result card is displayed without a checklist below (avoids empty void)
+                        if (store.executionResult != nil || (store.selectionResult != nil && !store.hasPerItemSelection)) && !store.isScanning {
+                            cleanPostResultNextStepsCard(palette: palette)
+                        }
+
                         // Collapsible Raw Terminal Log
                         TerminalLogCard(
                             title: "Mole 原始输出日志",
@@ -266,14 +288,59 @@ struct CleanView: View {
                         )
                     }
                 }
-                .padding(24)
+                .padding(.horizontal, 24)
+                .padding(.top, 4)
+                .padding(.bottom, 22)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: store.showsOperationProgressStage)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: store.selectionResult != nil)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: store.executionResult != nil)
             }
+            .frame(minHeight: 0, maxHeight: .infinity)
 
             // Sticky Bottom Action Bar (DESIGN.md 4.3; slim cancel/status bar during active execution)
             bottomActionBar(palette: palette)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func cleanPostResultNextStepsCard(palette: MolePalette) -> some View {
+        GlassCard(padding: 16, cornerRadius: 16) {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("清理后建议操作")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("磁盘可用空间与历史记录已同步刷新，你可继续查看磁盘分布或按需清理项目产物。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 8) {
+                    Button {
+                        appState.selectedPage = .overview
+                    } label: {
+                        Label("磁盘概览", systemImage: "gauge.with.dots.needle.33percent")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+
+                    Button {
+                        appState.selectedPage = .analyze
+                    } label: {
+                        Label("磁盘分析", systemImage: "square.grid.2x2.fill")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+
+                    Button {
+                        appState.selectedPage = .history
+                    } label: {
+                        Label("历史记录", systemImage: "clock.arrow.circlepath")
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+                }
+            }
         }
     }
 
