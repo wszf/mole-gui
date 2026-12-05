@@ -157,4 +157,44 @@ open build/Release/MoleGUI.app
   - 对本机第三方应用 `/Applications/The Unarchiver.app` 执行纯只读扫描发现与拦截式确认弹窗预览，保存深/浅色截图至 `docs/screenshots/uninstall_dark.png`、`docs/screenshots/uninstall_light.png`、`docs/screenshots/uninstall_confirm_dark.png`、`docs/screenshots/uninstall_plugins_dark.png` 与 `docs/screenshots/settings_dark.png`。
   - 验证确认：主程序本体（root 所有）被正确标注「需要管理员权限」且保持未勾选；3 项用户资料库关联文件（`4.4 MB`）默认勾选且底部汇总栏与确认弹窗（**移至废纸篓（可恢复）**、默认焦点「取消」）数据完全一致；插件标签页正确发现本机 14 项插件并对 Apple 内置插件标注「受保护」；验证结束后确认 `/Applications/The Unarchiver.app` 原封未动、零残留进程。
 
+---
+
+## 8. Stage p5 SmartDelete 后台监听、管理员授权移至废纸篓与确认超时提升
+
+### 8.1 Part A：SmartDelete 真实后台监听（默认关闭）
+1. **双源监听与无 FDA 优雅降级（`SmartDeleteWatcherEngine`，`Sources/MoleCore/Uninstaller/SmartDeleteService.swift`）**：
+   - **默认关闭**：设置项 `MoleGUI.smartDeleteEnabled` 默认 `false`；关闭开关后立即停止所有 `DispatchSource` 文件描述符监听、关闭悬浮窗并取消已注册登录项，零后台常驻。
+   - **源（a）废纸篓目录监听**：使用 `DispatchSource.makeFileSystemObjectSource`（`O_EVTONLY`）监听 `~/.Trash` 并做防抖（默认 `1.0s`），对比新增 `.app`。当应用未获 macOS「完全磁盘访问权限（FDA）」导致 `~/.Trash` 不可读时，**不崩溃、不弹窗索权**，自动切换为 `snapshotFallbackNoFDA` 模式，并在设置页平静展示提示「需要「完全磁盘访问权限」才能监听废纸篓」及跳转 `x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles` 的按钮。
+   - **源（b）应用目录快照降级（无需 FDA）**：仅读取 `Info.plist` 元数据（不遍历大包体积，毫秒级完成）缓存 `/Applications` 与 `~/Applications` 中第三方应用的 `(path, bundleIdentifier, name, executableName, version)`，监听目录变更并在某个 `.app` 消失时使用缓存元数据扫描其 `~/Library` / `/Library` 残留（跳过系统/Apple/MoleGUI/Mole 受保护应用）。
+   - **自移除抑制与按 Bundle ID 忽略**：内置 `recordOwnRemoval(path:bundleID:)`，避免应用内卸载器自身移至废纸篓触发重复弹窗；支持在悬浮窗点击「忽略此应用」并持久化忽略列表（可在设置页清空）。
+2. **原生悬浮面板、菜单栏常驻与登录启动项（`Sources/MoleGUIApp/`）**：
+   - **非模态悬浮窗（`SmartDeletePanelController.swift`）**：基于 `NSPanel`（`.nonactivatingPanel` + `.utilityWindow` + `DESIGN.md` 深/浅色玻璃卡片），标题显示「检测到你删除了「X」，发现 N 项残留文件 · 共 Y MB」，按分类展示复选框与大小，提供「忽略此应用」「稍后」「移至废纸篓…」按钮（经 `ConfirmationSheetView` 二次确认，默认焦点「取消」，仅移至废纸篓）。交互开启时支持按需发送系统通知（自动化/DEBUG 截图模式下完全跳过通知授权请求）。
+   - **关闭主窗口保活与菜单栏图标（`MoleGUIApp.swift`）**：仅在 SmartDelete 开启时显示 `MenuBarExtra`（状态提示、「打开 MoleGUI」、「暂停监听」、「退出」）并使 `applicationShouldTerminateAfterLastWindowClosed` 返回 `false`；关闭 SmartDelete 后恢复标准关闭退出行为。
+   - **登录时自动启动（`LoginItemService.swift`）**：基于 `SMAppService.mainApp`（默认关闭，绝不手动写入 `LaunchAgents`），支持展示 `.requiresApproval` 引导并打开 `SMAppService.openSystemSettingsLoginItems()`；若 ad-hoc 签名构建下系统拒绝注册，则平静显示中文提示并保持应用正常使用。
+
+### 8.2 Part B：管理员授权移至废纸篓（macOS 标准路径，无 sudo）
+- 新增 `AdminTrashRemoving` 协议与 `LiveAdminTrashRemover`（`Sources/MoleCore/Uninstaller/AdminTrashRemover.swift`）以及 `CompositeTrashCoordinator`：
+  - **首选路径**：`NSWorkspace.shared.recycle([URL])`，交由系统访达执行移至废纸篓并在需要时由 macOS 弹出原生管理员密码授权框（MoleGUI 绝不读取、请求或存储任何密码，绝不调用 `sudo` / `rm` / `removeItem`）。
+  - **备选路径（仅权限失败且非用户取消时）**：通过 `NSAppleScript` 调用 Finder `delete (POSIX file "<escaped>")`（安全转义路径并在 `Info.plist` 添加 `NSAppleEventsUsageDescription` 中文说明）。
+  - **严格前置安全守卫**：与用户级路径共享 `UninstallPathAllowlist`、`SystemAppProtection` 与 `/Volumes` 拒绝规则，即使强制构造也绝不允许操作 `/System`、`com.apple.*`、`/Volumes/*` 或白名单外路径；且 `/Applications` 下仅允许 `.app` 本体。
+  - **UX 与结果明细**：需管理员授权项目默认**不勾选**并显示锁图标「需要管理员授权」；当用户显式勾选后，确认弹窗额外展示明确提示「其中 N 项需要管理员授权，确认后系统会弹出密码输入框（MoleGUI 不会读取或保存你的密码）。」；执行顺序固定为先用户可写项、后管理员授权项，展示逐项结果（成功 / 已取消 / 失败原因），用户取消授权后绝不自动重试。
+
+### 8.3 Part C：DEBUG 确认弹窗扫描超时提升
+- 新增 `DebugHookConfig`（`Sources/MoleCore/Safety/DebugHookConfig.swift`）：将 `-MoleGUIShowConfirm` 等待完整 `mo clean --dry-run` 结束的默认超时常量提升至 **`900s`（15 分钟）**（`DebugHookConfig.defaultConfirmTimeoutSeconds`），支持通过 `-MoleGUIConfirmTimeout <seconds>` 覆盖，仍严格遵守「未扫描完成绝不弹出半成品弹窗」原则。
+- 新增仅限 `#if DEBUG` 编译（Release 自动剔除）的安全夹具验证开关：`-MoleGUISmartDeleteExtraWatchDir <dir>`（仅接受 `~/Scratch/` 下的路径）与 `-MoleGUIDebugAutoConfirmDummy`（仅在全部选中路径均归属 `~/Scratch/MoleGUI-p5-fixtures/` 或 `com.wszf.dummy.molegui-p5` / `Dummy P5` 夹具时生效）。
+
+### 8.4 构建、单元测试与安全验证结果
+- **构建与单测**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **34/34** 单元测试通过（含 `SmartDeleteAndAdminTests` 新增 7 项隔离测试，覆盖无 FDA 降级与快照差量检测、自移除抑制、按 Bundle ID 忽略、防抖合并、管理员前置拦截与用户取消映射、确认文案管理员提示条件以及 900s 超时与夹具守卫）。
+- **SmartDelete 实机假夹具闭环验证（仅操作 `Dummy P5.app` 假夹具）**：
+  - 在 `~/Scratch/MoleGUI-p5-fixtures/Dummy P5.app` 及 3 个假残留路径创建临时夹具，启动 Debug 构建（`-MoleGUISmartDeleteForceOn` 未改写用户默认关闭偏好），通过 `FileManager.trashItem` 将 `Dummy P5.app` 移入废纸篓。
+  - 验证在无 FDA 环境下自动降级为「目录快照检测」，成功弹出悬浮窗列出 3 项假残留（共 `25 KB`）并保存深/浅色截图至 `docs/screenshots/p5_smartdelete_panel_dark.png` 与 `docs/screenshots/p5_smartdelete_panel_light.png`；经 `-MoleGUIDebugAutoConfirmDummy` 确认后 3 项假残留均真实移入 `~/.Trash`；随后已彻底清理全部假夹具与 `~/.Trash` 中的假夹具条目，未触碰任何真实用户应用或文件。
+- **管理员授权流验证（零真实提权执行）**：
+  - 单元测试完整覆盖 `CompositeTrashCoordinator` 顺序执行、前置安全拦截与取消不重试逻辑。
+  - 通过合成不存在路径夹具（`-MoleGUIShowAdminConfirmFixture`）截取 `docs/screenshots/p5_admin_confirm_dark.png`，确认管理员授权提示、废纸篓可恢复徽标与默认「取消」焦点显示正确。
+  - 通过只读检视真实 root 所有的 `/Applications/The Unarchiver.app` 截取 `docs/screenshots/p5_uninstall_admin_badge_dark.png`，确认其显示锁图标「需要管理员授权」且默认未勾选；同时保存 `docs/screenshots/p5_settings_smartdelete_dark.png` 与 `docs/screenshots/p5_settings_smartdelete_light.png`（展示 FDA 降级提示与 `SMAppService` 登录启动项开关）。
+- **已知限制与 TCC 观察**：
+  - 本机验证全程未弹出亦未点击任何 TCC 授权框；由于 Debug 构建未授 FDA，`~/.Trash` 探测静默返回不可读并平滑降级至应用目录快照监听。
+  - 管理员真实密码弹窗未在自动化中触发（遵守禁止输入密码/禁止创建 root 夹具规则），需用户在实机手动勾选系统项并输入本机管理员密码体验。
+  - Ad-hoc 签名构建下 `SMAppService.mainApp.register()` 可能由 macOS 要求在系统设置批准或返回签名限制提示，界面已做平滑错误展示。
+
 
