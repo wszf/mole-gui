@@ -17,16 +17,20 @@ public struct LiveTrashRemover: TrashRemoving {
         let fm = FileManager.default
         var trashed: [String] = []
         var skipped: [TrashSkippedItem] = []
+        var itemResults: [TrashItemResult] = []
         var freedBytes: Int64 = 0
 
         for item in items {
             if let refusal = Self.preflightRefusalReason(for: item, allowlist: allowlist) {
                 skipped.append(TrashSkippedItem(path: item.path, reason: refusal))
+                itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: item.needsAdmin, outcome: .skipped(refusal), sizeBytes: item.sizeBytes))
                 continue
             }
 
             guard fm.fileExists(atPath: item.path) else {
-                skipped.append(TrashSkippedItem(path: item.path, reason: "文件已不存在，无需移除"))
+                let reason = "文件已不存在，无需移除"
+                skipped.append(TrashSkippedItem(path: item.path, reason: reason))
+                itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: item.needsAdmin, outcome: .skipped(reason), sizeBytes: item.sizeBytes))
                 continue
             }
 
@@ -34,15 +38,20 @@ public struct LiveTrashRemover: TrashRemoving {
                 try fm.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: nil)
                 trashed.append(item.path)
                 freedBytes += item.sizeBytes
+                itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: item.needsAdmin, outcome: .trashed, sizeBytes: item.sizeBytes))
             } catch {
-                skipped.append(TrashSkippedItem(path: item.path, reason: "移至废纸篓失败：\(error.localizedDescription)"))
+                let reason = "移至废纸篓失败：\(error.localizedDescription)"
+                skipped.append(TrashSkippedItem(path: item.path, reason: reason))
+                itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: item.needsAdmin, outcome: .failed(reason), sizeBytes: item.sizeBytes))
             }
         }
 
         return TrashRemovalResult(
             trashedPaths: trashed,
             skipped: skipped,
+            itemResults: itemResults,
             freedBytes: freedBytes,
+            wasAdminCancelled: false,
             trashedAt: Date()
         )
     }

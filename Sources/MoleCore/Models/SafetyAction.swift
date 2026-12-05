@@ -30,6 +30,7 @@ public struct DestructiveConfirmationRequest: Identifiable, Sendable, Equatable 
     public let deletionBehavior: DeletionBehavior
     public let confirmButtonLabel: String
     public let warningNote: String?
+    public let adminAuthorizedCount: Int
 
     public init(
         id: UUID = UUID(),
@@ -42,7 +43,8 @@ public struct DestructiveConfirmationRequest: Identifiable, Sendable, Equatable 
         categories: [String],
         deletionBehavior: DeletionBehavior,
         confirmButtonLabel: String,
-        warningNote: String? = nil
+        warningNote: String? = nil,
+        adminAuthorizedCount: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -55,5 +57,11 @@ public struct DestructiveConfirmationRequest: Identifiable, Sendable, Equatable 
         self.deletionBehavior = deletionBehavior
         self.confirmButtonLabel = confirmButtonLabel
         self.warningNote = warningNote
+        self.adminAuthorizedCount = max(0, adminAuthorizedCount)
+    }
+
+    public var adminAuthorizationNotice: String? {
+        guard adminAuthorizedCount > 0 else { return nil }
+        return "其中 \(adminAuthorizedCount) 项需要管理员授权，确认后系统会弹出密码输入框（MoleGUI 不会读取或保存你的密码）。"
     }
 }

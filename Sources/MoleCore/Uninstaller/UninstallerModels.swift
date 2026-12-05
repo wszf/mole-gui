@@ -275,11 +275,11 @@ public struct RelatedFile: Identifiable, Sendable, Equatable, Hashable {
     }
 
     public var isSelectable: Bool {
-        !needsAdmin && !isProtected && !isExternalVolume
+        !isProtected && !isExternalVolume
     }
 
     public var isSelectedByDefault: Bool {
-        isSelectable
+        !needsAdmin && !isProtected && !isExternalVolume
     }
 
     public var sizeDisplay: String {
@@ -362,22 +362,87 @@ public struct TrashSkippedItem: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+public enum TrashItemOutcome: Sendable, Equatable, Hashable {
+    case trashed
+    case cancelled
+    case skipped(String)
+    case failed(String)
+
+    public var statusBadge: String {
+        switch self {
+        case .trashed: return "成功"
+        case .cancelled: return "已取消"
+        case .skipped: return "已跳过"
+        case .failed: return "失败"
+        }
+    }
+
+    public var detailText: String? {
+        switch self {
+        case .trashed: return nil
+        case .cancelled: return "用户取消了管理员授权"
+        case .skipped(let reason): return reason
+        case .failed(let reason): return reason
+        }
+    }
+}
+
+public struct TrashItemResult: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String { path }
+    public let path: String
+    public let name: String
+    public let needsAdmin: Bool
+    public let outcome: TrashItemOutcome
+    public let sizeBytes: Int64
+
+    public init(
+        path: String,
+        name: String? = nil,
+        needsAdmin: Bool = false,
+        outcome: TrashItemOutcome,
+        sizeBytes: Int64 = 0
+    ) {
+        self.path = path
+        self.name = name ?? URL(fileURLWithPath: path).lastPathComponent
+        self.needsAdmin = needsAdmin
+        self.outcome = outcome
+        self.sizeBytes = max(0, sizeBytes)
+    }
+}
+
 public struct TrashRemovalResult: Sendable, Equatable {
     public let trashedPaths: [String]
     public let skipped: [TrashSkippedItem]
+    public let itemResults: [TrashItemResult]
     public let freedBytes: Int64
+    public let wasAdminCancelled: Bool
     public let trashedAt: Date
 
     public init(
         trashedPaths: [String],
         skipped: [TrashSkippedItem] = [],
+        itemResults: [TrashItemResult] = [],
         freedBytes: Int64,
+        wasAdminCancelled: Bool = false,
         trashedAt: Date = Date()
     ) {
         self.trashedPaths = trashedPaths
         self.skipped = skipped
+        self.itemResults = itemResults
         self.freedBytes = max(0, freedBytes)
+        self.wasAdminCancelled = wasAdminCancelled
         self.trashedAt = trashedAt
+    }
+
+    public var cancelledCount: Int {
+        itemResults.filter { $0.outcome == .cancelled }.count
+    }
+
+    public var failedCount: Int {
+        itemResults.filter {
+            if case .failed = $0.outcome { return true }
+            return false
+        }.count
     }
 }
 
