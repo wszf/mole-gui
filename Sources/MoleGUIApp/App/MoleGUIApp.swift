@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import MoleCore
 import SwiftUI
 
@@ -93,6 +94,7 @@ struct MoleGUIApp: App {
         if state.launchOptions.cleanProgressBatchDir != nil
             || state.launchOptions.cleanBatchScreenshotDir != nil
             || state.launchOptions.p10LayoutAuditDir != nil
+            || state.launchOptions.p11TrafficAuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -131,7 +133,9 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p10Dir = appState.launchOptions.p10LayoutAuditDir {
+    if let p11Dir = appState.launchOptions.p11TrafficAuditDir {
+        await runP11TrafficLightsAudit(toDirectory: p11Dir, appState: appState)
+    } else if let p10Dir = appState.launchOptions.p10LayoutAuditDir {
         await runP10LiveLayoutAudit(toDirectory: p10Dir, appState: appState)
     } else if let p8Dir = appState.launchOptions.cleanProgressBatchDir {
         await captureCleanProgressBatchSnapshots(toDirectory: p8Dir, appState: appState)
@@ -187,11 +191,89 @@ private func checkLiveWindowInvariants(label: String, window: NSWindow?) -> [Str
     guard let window, let content = window.contentView else {
         return ["[\(label)] Missing NSWindow or contentView"]
     }
+    if !window.styleMask.contains(.titled) {
+        violations.append("[\(label)] styleMask missing .titled")
+    }
+    if !window.styleMask.contains(.closable) {
+        violations.append("[\(label)] styleMask missing .closable")
+    }
+    if !window.styleMask.contains(.miniaturizable) {
+        violations.append("[\(label)] styleMask missing .miniaturizable")
+    }
+    if !window.styleMask.contains(.resizable) {
+        violations.append("[\(label)] styleMask missing .resizable")
+    }
     if window.titleVisibility != .hidden {
         violations.append("[\(label)] titleVisibility != .hidden (\(window.titleVisibility.rawValue))")
     }
+    if !window.titlebarAppearsTransparent {
+        violations.append("[\(label)] titlebarAppearsTransparent == false")
+    }
     if window.toolbar?.isVisible == true {
         violations.append("[\(label)] toolbar.isVisible == true")
+    }
+
+    // Stage p11: live traffic-light visibility, geometry, and non-occlusion hit-test invariants
+    let themeFrame = content.superview
+    let titlebarMinY = window.contentLayoutRect.maxY
+    let titlebarHeight = window.frame.height - titlebarMinY
+    if titlebarHeight < 20 {
+        violations.append("[\(label)] Titlebar height too small: \(titlebarHeight) (frame.h=\(window.frame.height), contentLayoutRect.maxY=\(titlebarMinY))")
+    }
+    let standardButtons: [(String, NSWindow.ButtonType)] = [
+        ("close", .closeButton),
+        ("miniaturize", .miniaturizeButton),
+        ("zoom", .zoomButton),
+    ]
+    for (btnName, btnType) in standardButtons {
+        guard let btn = window.standardWindowButton(btnType) else {
+            violations.append("[\(label)] standardWindowButton(\(btnName)) is nil")
+            continue
+        }
+        if btn.isHidden {
+            violations.append("[\(label)] \(btnName) button isHidden == true")
+        }
+        if btn.isHiddenOrHasHiddenAncestor {
+            violations.append("[\(label)] \(btnName) button isHiddenOrHasHiddenAncestor == true")
+        }
+        if btn.alphaValue <= 0.9 {
+            violations.append("[\(label)] \(btnName) button alphaValue == \(btn.alphaValue)")
+        }
+        var ancestor = btn.superview
+        while let view = ancestor, view !== themeFrame {
+            if view.isHidden {
+                violations.append("[\(label)] \(btnName) ancestor \(type(of: view)) isHidden == true")
+            }
+            if view.alphaValue <= 0.9 {
+                violations.append("[\(label)] \(btnName) ancestor \(type(of: view)) alphaValue == \(view.alphaValue)")
+            }
+            ancestor = view.superview
+        }
+        if !btn.isEnabled {
+            violations.append("[\(label)] \(btnName) button isEnabled == false")
+        }
+        let winRect = btn.convert(btn.bounds, to: nil)
+        if winRect.width < 10 || winRect.height < 10 {
+            violations.append("[\(label)] \(btnName) button degenerate size: \(NSStringFromRect(winRect))")
+        }
+        if winRect.minX < 0 || winRect.maxX > 120 {
+            violations.append("[\(label)] \(btnName) button x outside top-left region: \(NSStringFromRect(winRect))")
+        }
+        if winRect.minY < titlebarMinY - 2.0 || winRect.maxY > window.frame.height + 1.0 {
+            violations.append("[\(label)] \(btnName) button y outside titlebar strip [\(titlebarMinY), \(window.frame.height)]: \(NSStringFromRect(winRect))")
+        }
+        if let tf = themeFrame {
+            let centerInWin = NSPoint(x: winRect.midX, y: winRect.midY)
+            let centerInTF = tf.convert(centerInWin, from: nil)
+            let hit = tf.hitTest(centerInTF)
+            let hitReachesButton = hit.map { $0 === btn || $0.isDescendant(of: btn) } ?? false
+            if !hitReachesButton {
+                let hitDesc = hit.map { String(describing: type(of: $0)) } ?? "nil"
+                violations.append("[\(label)] \(btnName) button occluded at center \(NSStringFromPoint(centerInWin)): themeFrame.hitTest returned \(hitDesc)")
+            }
+        } else {
+            violations.append("[\(label)] Missing NSThemeFrame (contentView.superview == nil)")
+        }
     }
 
     let expectedHeight = content.frame.height
@@ -430,6 +512,302 @@ private func runP10LiveLayoutAudit(toDirectory dirPath: String, appState: AppSta
         : "LAYOUT_INVARIANTS_FAILED (\(allViolations.count) violations):\n" + allViolations.joined(separator: "\n")
     let fullLog = summary + "\n\n" + reportSections.joined(separator: "\n\n") + "\n"
     try? fullLog.write(to: dirURL.appendingPathComponent("layout-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
+@MainActor
+private func describeStyleMask(_ mask: NSWindow.StyleMask) -> String {
+    if mask == .borderless {
+        return "0x0 [borderless]"
+    }
+    var flags: [String] = []
+    if mask.contains(.titled) { flags.append("titled") }
+    if mask.contains(.closable) { flags.append("closable") }
+    if mask.contains(.miniaturizable) { flags.append("miniaturizable") }
+    if mask.contains(.resizable) { flags.append("resizable") }
+    if mask.contains(.unifiedTitleAndToolbar) { flags.append("unifiedTitleAndToolbar") }
+    if mask.contains(.fullScreen) { flags.append("fullScreen") }
+    if mask.contains(.fullSizeContentView) { flags.append("fullSizeContentView") }
+    if mask.contains(.utilityWindow) { flags.append("utilityWindow") }
+    if mask.contains(.docModalWindow) { flags.append("docModalWindow") }
+    if mask.contains(.nonactivatingPanel) { flags.append("nonactivatingPanel") }
+    if mask.contains(.hudWindow) { flags.append("hudWindow") }
+    return "0x\(String(mask.rawValue, radix: 16)) [\(flags.joined(separator: ", "))]"
+}
+
+@MainActor
+private func dumpTrafficLightDiagnostics(label: String, window: NSWindow?) -> String {
+    var lines: [String] = ["=== TRAFFIC_LIGHT_DIAG: \(label) ==="]
+    guard let window else {
+        lines.append("NO WINDOW")
+        return lines.joined(separator: "\n")
+    }
+    lines.append("window.class=\(String(describing: type(of: window)))")
+    lines.append("styleMask=\(describeStyleMask(window.styleMask))")
+    lines.append("titleVisibility=\(window.titleVisibility.rawValue) titlebarAppearsTransparent=\(window.titlebarAppearsTransparent) titlebarSeparatorStyle=\(window.titlebarSeparatorStyle.rawValue)")
+    lines.append("toolbar=\(String(describing: window.toolbar)) toolbar.isVisible=\(window.toolbar?.isVisible ?? false) toolbarStyle=\(window.toolbarStyle.rawValue)")
+    lines.append("frame=\(NSStringFromRect(window.frame)) contentLayoutRect=\(NSStringFromRect(window.contentLayoutRect))")
+    if let content = window.contentView {
+        lines.append("contentView.class=\(String(describing: type(of: content))) frame=\(NSStringFromRect(content.frame)) safeArea=\(content.safeAreaInsets) additionalSafeArea=\(content.additionalSafeAreaInsets)")
+    }
+
+    let themeFrame = window.contentView?.superview
+    lines.append("themeFrame=\(themeFrame.map { "\(String(describing: type(of: $0))) frame=\(NSStringFromRect($0.frame)) isFlipped=\($0.isFlipped)" } ?? "nil")")
+
+    let buttons: [(String, NSWindow.ButtonType)] = [
+        ("close", .closeButton),
+        ("miniaturize", .miniaturizeButton),
+        ("zoom", .zoomButton),
+    ]
+    for (name, btnType) in buttons {
+        if let btn = window.standardWindowButton(btnType) {
+            let winRect = btn.convert(btn.bounds, to: nil)
+            let screenRect = window.convertToScreen(winRect)
+            let centerInWin = NSPoint(x: winRect.midX, y: winRect.midY)
+            var chain: [String] = []
+            var cur: NSView? = btn
+            while let v = cur {
+                let vWinRect = v.convert(v.bounds, to: nil)
+                chain.append("\(String(describing: type(of: v)))(hidden=\(v.isHidden),alpha=\(String(format: "%.2f", v.alphaValue)),z=\(v.layer?.zPosition ?? 0),winFrame=\(NSStringFromRect(vWinRect)))")
+                cur = v.superview
+            }
+            let themeHit: String
+            if let tf = themeFrame {
+                let ptInTF = tf.convert(centerInWin, from: nil)
+                let hit = tf.hitTest(ptInTF)
+                themeHit = hit.map { "\(String(describing: type(of: $0))) (isBtn=\($0 === btn), isDescendant=\($0.isDescendant(of: btn)), winFrame=\(NSStringFromRect($0.convert($0.bounds, to: nil))))" } ?? "nil"
+            } else {
+                themeHit = "no-themeFrame"
+            }
+            let contentHit: String
+            if let cv = window.contentView {
+                let ptInCV = cv.convert(centerInWin, from: nil)
+                let hit = cv.hitTest(ptInCV)
+                contentHit = hit.map { "\(String(describing: type(of: $0))) winFrame=\(NSStringFromRect($0.convert($0.bounds, to: nil)))" } ?? "nil"
+            } else {
+                contentHit = "no-contentView"
+            }
+            lines.append("BTN[\(name)]: exists=true isHidden=\(btn.isHidden) isHiddenOrAncestor=\(btn.isHiddenOrHasHiddenAncestor) alpha=\(btn.alphaValue) isEnabled=\(btn.isEnabled) frame=\(NSStringFromRect(btn.frame)) winRect=\(NSStringFromRect(winRect)) screenRect=\(NSStringFromRect(screenRect))")
+            lines.append("  superviewChain: \(chain.joined(separator: " -> "))")
+            lines.append("  themeFrame.hitTest(center): \(themeHit)")
+            lines.append("  contentView.hitTest(center): \(contentHit)")
+        } else {
+            lines.append("BTN[\(name)]: NIL (does not exist!)")
+        }
+    }
+
+    // Dump direct subviews of themeFrame in z-order (front is last)
+    if let tf = themeFrame {
+        lines.append("themeFrame direct subviews (back -> front, count=\(tf.subviews.count)):")
+        for (i, sub) in tf.subviews.enumerated() {
+            let winRect = sub.convert(sub.bounds, to: nil)
+            lines.append("  [\(i)] \(String(describing: type(of: sub))) hidden=\(sub.isHidden) alpha=\(sub.alphaValue) z=\(sub.layer?.zPosition ?? 0) clips=\(sub.clipsToBounds) winFrame=\(NSStringFromRect(winRect))")
+            for (j, child) in sub.subviews.enumerated() {
+                let cWin = child.convert(child.bounds, to: nil)
+                lines.append("      [\(i).\(j)] \(String(describing: type(of: child))) hidden=\(child.isHidden) alpha=\(child.alphaValue) z=\(child.layer?.zPosition ?? 0) winFrame=\(NSStringFromRect(cWin))")
+            }
+        }
+    }
+
+    // Dump in-process AX tree attributes for the window
+    let appAX = AXUIElementCreateApplication(getpid())
+    var windowsRef: CFTypeRef?
+    let axStatus = AXUIElementCopyAttributeValue(appAX, kAXWindowsAttribute as CFString, &windowsRef)
+    lines.append("AX kAXWindowsAttribute status=\(axStatus.rawValue)")
+    if axStatus == .success, let axWindows = windowsRef as? [AXUIElement], let axWin = axWindows.first {
+        for attr in [kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute, kAXFullScreenButtonAttribute, kAXToolbarButtonAttribute] {
+            var btnRef: CFTypeRef?
+            let st = AXUIElementCopyAttributeValue(axWin, attr as CFString, &btnRef)
+            if st == .success, let el = btnRef {
+                let axEl = el as! AXUIElement
+                var posRef: CFTypeRef?
+                var sizeRef: CFTypeRef?
+                var enabledRef: CFTypeRef?
+                AXUIElementCopyAttributeValue(axEl, kAXPositionAttribute as CFString, &posRef)
+                AXUIElementCopyAttributeValue(axEl, kAXSizeAttribute as CFString, &sizeRef)
+                AXUIElementCopyAttributeValue(axEl, kAXEnabledAttribute as CFString, &enabledRef)
+                var pt = CGPoint.zero
+                var sz = CGSize.zero
+                if let p = posRef { AXValueGetValue(p as! AXValue, .cgPoint, &pt) }
+                if let s = sizeRef { AXValueGetValue(s as! AXValue, .cgSize, &sz) }
+                lines.append("  AX[\(attr)]: exists pos=\(NSStringFromPoint(pt)) size=\(NSStringFromSize(sz)) enabled=\(String(describing: enabledRef))")
+            } else {
+                lines.append("  AX[\(attr)]: missing/err=\(st.rawValue)")
+            }
+        }
+    }
+
+    return lines.joined(separator: "\n")
+}
+
+@MainActor
+private func captureLiveThemeFramePNG(window: NSWindow, to path: String) -> Bool {
+    guard let targetView = window.contentView?.superview ?? window.contentView else { return false }
+    targetView.layoutSubtreeIfNeeded()
+    let bounds = targetView.bounds
+    guard bounds.width > 0, bounds.height > 0,
+          let rep = targetView.bitmapImageRepForCachingDisplay(in: bounds) else {
+        return false
+    }
+    targetView.cacheDisplay(in: bounds, to: rep)
+    guard let png = rep.representation(using: .png, properties: [:]) else { return false }
+    let url = URL(fileURLWithPath: path)
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    do {
+        try png.write(to: url)
+        return true
+    } catch {
+        return false
+    }
+}
+
+@MainActor
+private func runP11TrafficLightsAudit(toDirectory dirPath: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let shotsDir = dirURL.appendingPathComponent("screenshots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    var sections: [String] = []
+    var allViolations: [String] = []
+
+    func check(_ label: String, includeDiag: Bool = false) {
+        let v = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: v)
+        if includeDiag || !v.isEmpty {
+            sections.append(dumpTrafficLightDiagnostics(label: label, window: window))
+        } else {
+            sections.append("=== \(label): OK (0 violations) ===")
+        }
+    }
+
+    // 1. Overview (dark) — wait briefly for status snapshot so the disk ring is populated
+    appState.selectedPage = .overview
+    let statusDeadline = Date().addingTimeInterval(6.0)
+    while appState.statusStore.snapshot == nil && Date() < statusDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    try? await Task.sleep(for: .milliseconds(450))
+    check("PAGE_OVERVIEW_DARK_1180x760", includeDiag: true)
+    if let window {
+        _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p11_traffic_overview_dark.png").path)
+    }
+
+    // Light mode check on overview
+    appState.appearance = .light
+    try? await Task.sleep(for: .milliseconds(350))
+    check("PAGE_OVERVIEW_LIGHT_1180x760")
+    if let window {
+        _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p11_traffic_overview_light.png").path)
+    }
+    appState.appearance = .dark
+    try? await Task.sleep(for: .milliseconds(250))
+
+    // 2. Uninstall (idle -> selected real app read-only -> protected plugin -> removed state -> 1100x640)
+    appState.selectedPage = .uninstall
+    appState.uninstallStore.loadItemsIfNeeded(for: .applications)
+    let listDeadline = Date().addingTimeInterval(15.0)
+    while (appState.uninstallStore.isLoading || appState.uninstallStore.apps.isEmpty) && Date() < listDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+    check("UNINSTALL_IDLE_DARK_1180x760", includeDiag: true)
+
+    if let sampleApp = appState.uninstallStore.apps.first(where: { !$0.isSystemOrProtected }) ?? appState.uninstallStore.apps.first {
+        appState.uninstallStore.inspectApp(sampleApp)
+        let scanDeadline = Date().addingTimeInterval(12.0)
+        while (appState.uninstallStore.isScanningRelated || appState.uninstallStore.scanReport == nil) && Date() < scanDeadline {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        check("UNINSTALL_SELECTED_DARK_1180x760")
+        if let window {
+            _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p11_traffic_uninstall_dark.png").path)
+        }
+    }
+
+    // Protected plugin (p6/p10 regression target: NPClientBinding)
+    appState.uninstallStore.activeTab = .plugins
+    appState.uninstallStore.loadItems(for: .plugins, force: true)
+    let pluginDeadline = Date().addingTimeInterval(12.0)
+    while appState.uninstallStore.isLoading && Date() < pluginDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    if let protectedItem = appState.uninstallStore.currentTabItems.first(where: { $0.name.localizedCaseInsensitiveContains("NPClientBinding") })
+        ?? appState.uninstallStore.currentTabItems.first(where: { $0.isSystemOrProtected }) {
+        appState.uninstallStore.inspectApp(protectedItem)
+        let pScanDeadline = Date().addingTimeInterval(12.0)
+        while (appState.uninstallStore.isScanningRelated || appState.uninstallStore.scanReport == nil) && Date() < pScanDeadline {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        check("UNINSTALL_PROTECTED_DARK_1180x760", includeDiag: true)
+        if let window {
+            _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p11_traffic_uninstall_protected_dark.png").path)
+            window.setContentSize(NSSize(width: 1100, height: 640))
+            try? await Task.sleep(for: .milliseconds(300))
+            check("UNINSTALL_PROTECTED_DARK_1100x640")
+            window.setContentSize(NSSize(width: 1180, height: 760))
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    // Removed/missing app state (nonexistent path, read-only)
+    let missingPath = (NSHomeDirectory() as NSString).appendingPathComponent("Scratch/molegui-p11-nonexistent/Dummy Missing.app")
+    let ghostApp = InstalledApp(
+        name: "Dummy Missing",
+        bundleIdentifier: "com.wszf.dummy.molegui-p11-missing",
+        path: missingPath,
+        sizeBytes: 36_000,
+        source: "拖拽导入"
+    )
+    appState.uninstallStore.inspectedApp = ghostApp
+    appState.uninstallStore.rescanInspectedApp()
+    try? await Task.sleep(for: .milliseconds(350))
+    check("UNINSTALL_REMOVED_DARK_1180x760")
+
+    // 3. Remaining 8 pages (cancel long scans right after switching so audit is fast & read-only)
+    let remainingPages: [NavigationPage] = [.clean, .analyze, .purge, .installer, .optimize, .status, .history, .settings]
+    for page in remainingPages {
+        appState.selectedPage = page
+        try? await Task.sleep(for: .milliseconds(300))
+        check("PAGE_\(page.rawValue.uppercased())_DARK_1180x760")
+        if page == .clean {
+            appState.cleanStore.cancel()
+            appState.presentSyntheticCleanResultFixtureForDebug()
+            try? await Task.sleep(for: .milliseconds(250))
+            check("PAGE_CLEAN_RESULT_SYNTHETIC_1180x760")
+        } else if page == .purge {
+            appState.purgeStore.cancel()
+            appState.presentSyntheticPurgeResultFixtureForDebug()
+            try? await Task.sleep(for: .milliseconds(250))
+            check("PAGE_PURGE_RESULT_SYNTHETIC_1180x760")
+        } else if page == .settings, let window {
+            _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p11_traffic_settings_dark.png").path)
+        } else {
+            appState.cancelAllTasks()
+        }
+    }
+
+    let summary = allViolations.isEmpty
+        ? "LAYOUT_INVARIANTS_PASSED (0 violations across all pages, states, and traffic-light checks)"
+        : "LAYOUT_INVARIANTS_FAILED (\(allViolations.count) violations):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + sections.joined(separator: "\n\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p11-layout-invariants.log"), atomically: true, encoding: .utf8)
 
     appState.cancelAllTasks()
     MoleProcessRegistry.shared.terminateAllSynchronously()

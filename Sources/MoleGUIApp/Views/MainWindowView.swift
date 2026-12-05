@@ -3,30 +3,64 @@ import MoleCore
 import SwiftUI
 
 /// Keeps `.hiddenTitleBar` window chrome strictly invariant across all detail/inspector state transitions
-/// (empty, scanning, unprotected, protected plugin/app banner, running banner, post-trash result card).
+/// (empty, scanning, unprotected, protected plugin/app banner, running banner, post-trash result card),
+/// while guaranteeing standard macOS traffic-light buttons remain visible and clickable.
 private struct WindowChromeStabilizer: NSViewRepresentable {
+    var onTitlebarHeightChange: (@MainActor (CGFloat) -> Void)?
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
+        let callback = onTitlebarHeightChange
         DispatchQueue.main.async {
-            Self.stabilize(view.window)
+            Self.stabilize(view.window, onTitlebarHeightChange: callback)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        let callback = onTitlebarHeightChange
         DispatchQueue.main.async {
-            Self.stabilize(nsView.window)
+            Self.stabilize(nsView.window, onTitlebarHeightChange: callback)
         }
     }
 
     @MainActor
-    private static func stabilize(_ window: NSWindow?) {
+    private static func stabilize(_ window: NSWindow?, onTitlebarHeightChange: (@MainActor (CGFloat) -> Void)?) {
         guard let window else { return }
+        if !window.styleMask.contains(.closable) {
+            window.styleMask.insert(.closable)
+        }
+        if !window.styleMask.contains(.miniaturizable) {
+            window.styleMask.insert(.miniaturizable)
+        }
+        if !window.styleMask.contains(.resizable) {
+            window.styleMask.insert(.resizable)
+        }
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
         if let toolbar = window.toolbar, toolbar.isVisible {
             toolbar.isVisible = false
+        }
+        let isFullScreen = window.styleMask.contains(.fullScreen)
+        if !isFullScreen {
+            // Never allow standard traffic-light buttons or their titlebar container to become hidden.
+            for buttonType: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+                if let button = window.standardWindowButton(buttonType) {
+                    if button.isHidden { button.isHidden = false }
+                    if button.alphaValue < 0.99 { button.alphaValue = 1.0 }
+                    var ancestor = button.superview
+                    while let view = ancestor, view !== window.contentView?.superview {
+                        if view.isHidden { view.isHidden = false }
+                        if view.alphaValue < 0.99 { view.alphaValue = 1.0 }
+                        ancestor = view.superview
+                    }
+                }
+            }
+            let measured = max(0, window.frame.height - window.contentLayoutRect.height)
+            if measured > 0 {
+                onTitlebarHeightChange?(measured)
+            }
         }
         clampSidebarColumn(in: window)
     }
@@ -79,13 +113,24 @@ struct MainWindowView: View {
     @Bindable var appState: AppState
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var measuredTitlebarHeight: CGFloat = CGFloat(SidebarColumnMetrics.defaultTitlebarHeight)
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
 
         NavigationSplitView(columnVisibility: $columnVisibility) {
             GeometryReader { geo in
-                sidebarContent(palette: palette)
+                // GeometryReader inside NavigationSplitView is inset below the window's top safe area.
+                // Derive header top padding from the real window titlebar height (`frame - contentLayoutRect`)
+                // and applied safe-area inset so the logo always sits cleanly below the traffic lights.
+                let appliedTopSafeArea = max(geo.safeAreaInsets.top, geo.frame(in: .global).minY)
+                let headerTopPadding: CGFloat = staticSnapshotMode
+                    ? CGFloat(SidebarColumnMetrics.headerGapBelowTitlebar)
+                    : CGFloat(SidebarColumnMetrics.sidebarHeaderTopPadding(
+                        windowTitlebarHeight: Double(measuredTitlebarHeight),
+                        appliedTopSafeArea: Double(appliedTopSafeArea)
+                    ))
+                sidebarContent(palette: palette, headerTopPadding: headerTopPadding)
                     .frame(
                         width: max(CGFloat(SidebarColumnMetrics.minWidth), geo.size.width),
                         height: max(0, geo.size.height),
@@ -94,13 +139,13 @@ struct MainWindowView: View {
                     .clipped()
             }
             .frame(minWidth: CGFloat(SidebarColumnMetrics.minWidth), maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .background(.ultraThinMaterial, ignoresSafeAreaEdges: [.top, .bottom])
             .navigationSplitViewColumnWidth(
                 min: CGFloat(SidebarColumnMetrics.minWidth),
                 ideal: CGFloat(SidebarColumnMetrics.idealWidth),
                 max: CGFloat(SidebarColumnMetrics.maxWidth)
             )
             .toolbar(removing: .sidebarToggle)
-            .toolbar(.hidden, for: .windowToolbar)
         } detail: {
             ZStack {
                 MoleCanvasBackground()
@@ -130,17 +175,19 @@ struct MainWindowView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: appState.selectedPage)
-            .toolbar(.hidden, for: .windowToolbar)
             .navigationTitle("")
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .navigationSplitViewStyle(.balanced)
         .navigationTitle("")
-        .toolbar(.hidden, for: .windowToolbar)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .background {
             if !staticSnapshotMode {
-                WindowChromeStabilizer()
+                WindowChromeStabilizer { height in
+                    if abs(measuredTitlebarHeight - height) > 0.5 {
+                        measuredTitlebarHeight = height
+                    }
+                }
             }
         }
         .overlay(alignment: .bottom) {
@@ -200,9 +247,12 @@ struct MainWindowView: View {
 
     // MARK: - Sidebar (DESIGN.md Section 2)
 
-    func sidebarContent(palette: MolePalette) -> some View {
+    func sidebarContent(
+        palette: MolePalette,
+        headerTopPadding: CGFloat = CGFloat(SidebarColumnMetrics.headerGapBelowTitlebar)
+    ) -> some View {
         VStack(spacing: 0) {
-            // App Identity Header (leaves top room for traffic lights)
+            // App Identity Header (sits cleanly below the native titlebar / traffic-light strip)
             HStack(spacing: 11) {
                 SquircleIcon(
                     symbol: "sparkles",
@@ -226,7 +276,7 @@ struct MainWindowView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
-            .padding(.top, 10)
+            .padding(.top, headerTopPadding)
             .padding(.bottom, 14)
 
             // Navigation items (only this inner nav list scrolls when window is short)
@@ -259,7 +309,6 @@ struct MainWindowView: View {
             .padding(.bottom, 12)
         }
         .frame(minWidth: CGFloat(SidebarColumnMetrics.minWidth), maxWidth: .infinity, alignment: .topLeading)
-        .background(.ultraThinMaterial)
     }
 
     private func sidebarRow(page: NavigationPage, palette: MolePalette) -> some View {

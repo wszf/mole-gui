@@ -295,9 +295,14 @@ final class PostCleanupFlowTests: XCTestCase {
         XCTAssertFalse(uninstallViewSrc.contains(".toolbar("), "UninstallView must not declare .toolbar (causes NavigationSplitView toolbar/sidebar-toggle shift)")
         XCTAssertFalse(uninstallViewSrc.contains(".searchable("), "UninstallView must not use .searchable (materializes window toolbar)")
 
-        // MainWindowView must suppress sidebarToggle and windowToolbar consistently across all states
+        // MainWindowView must suppress sidebarToggle and toolbar background WITHOUT hiding `.windowToolbar`
+        // (hiding `.windowToolbar` sets NSTitlebarContainerView.isHidden = true and hides macOS traffic lights).
         XCTAssertTrue(mainWindowSrc.contains(".toolbar(removing: .sidebarToggle)"))
-        XCTAssertTrue(mainWindowSrc.contains(".toolbar(.hidden, for: .windowToolbar)"))
+        XCTAssertTrue(mainWindowSrc.contains(".toolbarBackground(.hidden, for: .windowToolbar)"))
+        XCTAssertFalse(
+            mainWindowSrc.contains(".toolbar(.hidden, for: .windowToolbar)"),
+            "MainWindowView must not use .toolbar(.hidden, for: .windowToolbar) because it hides NSTitlebarContainerView and traffic-light buttons"
+        )
         XCTAssertTrue(mainWindowSrc.contains("WindowChromeStabilizer"))
     }
 

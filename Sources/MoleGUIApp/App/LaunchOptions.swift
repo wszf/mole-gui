@@ -94,6 +94,7 @@ struct LaunchOptions: Sendable {
     let showMockMoleCleanProgress: Bool
     let forceReduceMotion: Bool
     let p10LayoutAuditDir: String?
+    let p11TrafficAuditDir: String?
     let snapshotWidth: Double
     let snapshotHeight: Double
 
@@ -126,6 +127,7 @@ struct LaunchOptions: Sendable {
         var showMockMoleCleanProgress = false
         var forceReduceMotion = false
         var p10LayoutAuditDir: String?
+        var p11TrafficAuditDir: String?
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
 
@@ -272,6 +274,11 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIP11TrafficAuditDir", idx + 1 < arguments.count {
+                p11TrafficAuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
                 if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
                     snapshotWidth = w
@@ -310,6 +317,7 @@ struct LaunchOptions: Sendable {
             showMockMoleCleanProgress: showMockMoleCleanProgress,
             forceReduceMotion: forceReduceMotion,
             p10LayoutAuditDir: p10LayoutAuditDir,
+            p11TrafficAuditDir: p11TrafficAuditDir,
             snapshotWidth: snapshotWidth,
             snapshotHeight: snapshotHeight
         )
@@ -342,6 +350,7 @@ struct LaunchOptions: Sendable {
             showMockMoleCleanProgress: false,
             forceReduceMotion: false,
             p10LayoutAuditDir: nil,
+            p11TrafficAuditDir: nil,
             snapshotWidth: 1180,
             snapshotHeight: 760
         )
@@ -365,6 +374,7 @@ struct LaunchOptions: Sendable {
             || cleanProgressBatchDir != nil
             || showMockMoleCleanProgress
             || p10LayoutAuditDir != nil
+            || p11TrafficAuditDir != nil
         #else
         return false
         #endif

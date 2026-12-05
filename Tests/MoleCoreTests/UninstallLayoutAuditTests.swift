@@ -221,5 +221,21 @@ final class UninstallLayoutAuditTests: XCTestCase {
         let purgeHeaderIdx = try XCTUnwrap(purgeSrc.range(of: "PageHeaderView(")?.lowerBound)
         let purgeScrollIdx = try XCTUnwrap(purgeSrc.range(of: "MoleScrollContainer(resetID:")?.lowerBound)
         XCTAssertLessThan(purgeHeaderIdx, purgeScrollIdx, "PurgeView PageHeaderView must stay pinned outside MoleScrollContainer")
+
+        // 5. Stage p11: Traffic-light buttons must never be hidden by `.toolbar(.hidden, for: .windowToolbar)`
+        //    and live layout invariants must assert standardWindowButton visibility + hitTest non-occlusion.
+        XCTAssertFalse(
+            mainWindowSrc.contains(".toolbar(.hidden, for: .windowToolbar)"),
+            "Hiding .windowToolbar hides NSTitlebarContainerView and breaks window close/minimize/zoom buttons"
+        )
+        XCTAssertTrue(mainWindowSrc.contains("standardWindowButton("))
+        XCTAssertTrue(mainWindowSrc.contains("sidebarHeaderTopPadding("))
+        let appSrc = try String(
+            contentsOf: repoRoot.appendingPathComponent("Sources/MoleGUIApp/App/MoleGUIApp.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(appSrc.contains("standardWindowButton(btnType)"))
+        XCTAssertTrue(appSrc.contains("isHiddenOrHasHiddenAncestor"))
+        XCTAssertTrue(appSrc.contains("tf.hitTest("))
     }
 }

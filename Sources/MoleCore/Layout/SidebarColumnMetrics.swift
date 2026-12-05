@@ -10,6 +10,26 @@ public enum SidebarColumnMetrics: Sendable {
     public static let minWidth: Double = 212
     public static let idealWidth: Double = 226
     public static let maxWidth: Double = 256
+    public static let defaultTitlebarHeight: Double = 32
+    public static let minTitlebarClearance: Double = 28
+    public static let headerGapBelowTitlebar: Double = 10
+
+    /// Computes top padding for the sidebar logo header so it always sits cleanly below
+    /// the native macOS traffic lights (`close` / `miniaturize` / `zoom`), whether or not
+    /// SwiftUI has already inset the sidebar column by the window's top safe area.
+    public static func sidebarHeaderTopPadding(
+        windowTitlebarHeight: Double,
+        appliedTopSafeArea: Double
+    ) -> Double {
+        let effectiveTitlebar: Double = (windowTitlebarHeight.isFinite && windowTitlebarHeight > 0)
+            ? max(minTitlebarClearance, windowTitlebarHeight)
+            : defaultTitlebarHeight
+        let safeInset: Double = (appliedTopSafeArea.isFinite && appliedTopSafeArea > 0)
+            ? appliedTopSafeArea
+            : 0
+        let uncoveredTitlebar = max(0, effectiveTitlebar - safeInset)
+        return uncoveredTitlebar + headerGapBelowTitlebar
+    }
 
     public static func clampedWidth(_ width: Double) -> Double {
         guard width.isFinite else { return idealWidth }

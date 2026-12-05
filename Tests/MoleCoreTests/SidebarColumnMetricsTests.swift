@@ -62,4 +62,31 @@ final class SidebarColumnMetricsTests: XCTestCase {
         XCTAssertTrue(SidebarColumnMetrics.isSidebarSplitViewDefaultsKey(narrowKey))
         XCTAssertFalse(SidebarColumnMetrics.isSidebarSplitViewDefaultsKey(unrelatedKey))
     }
+
+    func testSidebarHeaderTopPaddingRespectsTitlebarHeightAndSafeArea() {
+        // When SwiftUI already applied the full 32pt titlebar safe area, only the breathing gap (10pt) is added.
+        XCTAssertEqual(
+            SidebarColumnMetrics.sidebarHeaderTopPadding(windowTitlebarHeight: 32, appliedTopSafeArea: 32),
+            10,
+            accuracy: 0.01
+        )
+        // When SwiftUI applied 0 safe area, full titlebar clearance + gap is reserved so logo stays below traffic lights.
+        XCTAssertEqual(
+            SidebarColumnMetrics.sidebarHeaderTopPadding(windowTitlebarHeight: 32, appliedTopSafeArea: 0),
+            42,
+            accuracy: 0.01
+        )
+        // When titlebar is 28pt (macOS 14/15) and applied safe area is partial (12pt), reserve the remainder + gap.
+        XCTAssertEqual(
+            SidebarColumnMetrics.sidebarHeaderTopPadding(windowTitlebarHeight: 28, appliedTopSafeArea: 12),
+            26,
+            accuracy: 0.01
+        )
+        // Non-finite or zero windowTitlebarHeight falls back safely to defaultTitlebarHeight.
+        XCTAssertEqual(
+            SidebarColumnMetrics.sidebarHeaderTopPadding(windowTitlebarHeight: .nan, appliedTopSafeArea: 0),
+            SidebarColumnMetrics.defaultTitlebarHeight + SidebarColumnMetrics.headerGapBelowTitlebar,
+            accuracy: 0.01
+        )
+    }
 }
