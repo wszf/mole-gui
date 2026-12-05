@@ -328,7 +328,9 @@ final class OptimizeStore {
             arguments: ["optimize"],
             estimatedBytes: nil,
             estimatedDisplay: "\(count) 项可优化任务",
-            categories: applyTasks.map { "\($0.section)：\($0.detail)" },
+            categories: applyTasks.map {
+                "\(MoleMessageLocalizer.localizeOptimizeSection($0.section))：\(MoleMessageLocalizer.localizeOptimizeDetail($0.detail))"
+            },
             deletionBehavior: .systemMaintenance,
             confirmButtonLabel: "确认执行优化",
             warningNote: "无需管理员权限，不会删除个人文档；需要 sudo 的底层项目将被自动跳过。"

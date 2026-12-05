@@ -73,19 +73,26 @@ struct OptimizeView: View {
                             GlassCard(padding: 16, cornerRadius: 16, accentTint: palette.accentCyan) {
                                 VStack(alignment: .leading, spacing: 8) {
                                     if let sys = report.systemSummary {
-                                        Label(sys, systemImage: "desktopcomputer")
+                                        Label(MoleMessageLocalizer.localizeOptimizeSystemSummary(sys), systemImage: "desktopcomputer")
                                             .font(.system(size: 13, weight: .semibold))
                                             .monospacedDigit()
                                             .foregroundStyle(palette.textPrimary)
                                     }
                                     ForEach(report.diagnosisLines, id: \.self) { line in
-                                        Label(line, systemImage: "checkmark.circle.fill")
-                                            .font(.system(size: 12.5))
-                                            .foregroundStyle(palette.safe)
+                                        let isWarning = line.localizedCaseInsensitiveContains("bottleneck")
+                                            || line.localizedCaseInsensitiveContains("pressure")
+                                            || line.localizedCaseInsensitiveContains("detach")
+                                        Label(
+                                            MoleMessageLocalizer.localizeOptimizeDiagnosis(line),
+                                            systemImage: isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+                                        )
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(isWarning ? palette.review : palette.safe)
                                     }
                                     if let sum = report.summaryLine {
-                                        Text(sum)
+                                        Text(MoleMessageLocalizer.localizeOptimizeSummaryLine(sum))
                                             .font(.system(size: 12))
+                                            .monospacedDigit()
                                             .foregroundStyle(palette.textSecondary)
                                     }
                                 }
@@ -126,9 +133,10 @@ struct OptimizeView: View {
                                                             .foregroundStyle(palette.textMuted)
                                                     }
                                                 }
-                                                Text(task.detail)
+                                                Text(MoleMessageLocalizer.localizeOptimizeDetail(task.detail))
                                                     .font(.system(size: 12))
                                                     .foregroundStyle(palette.textSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
                                             }
                                             Spacer()
                                             Text(task.state.label)

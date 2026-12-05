@@ -474,4 +474,63 @@ final class MoleCoreTests: XCTestCase {
         XCTAssertEqual(MoleMessageLocalizer.localizeCategoryTitle("User app cache"), "用户应用缓存")
         XCTAssertEqual(MoleMessageLocalizer.localizeBatteryStatus("AC"), "外接电源")
     }
+
+    func testMoleMessageLocalizerTranslatesRealOptimizeOutputs() {
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeSystemSummary("System  53/128 GB RAM | 852/926 GB Disk | Uptime 23d"),
+            "系统概况：内存 53/128 GB ｜ 磁盘 852/926 GB ｜ 已运行 23 天"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDiagnosis("No sustained high-CPU bottleneck detected"),
+            "未检测到持续高 CPU 占用瓶颈"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDiagnosis("Likely bottleneck: syspolicyd · ~101.1% CPU"),
+            "检测到潜在性能瓶颈：syspolicyd · 约 101.1% CPU"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDiagnosis("Would offer detach for 2 mounted image(s)"),
+            "发现 2 个已挂载磁盘映像（执行优化时可协助推出）"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeSummaryLine("9 unchanged | 1 skipped | 2 unavailable | 1 need attention | 2 failed"),
+            "9 项无需改动 ｜ 1 项已跳过 ｜ 2 项不可用 ｜ 1 项需关注 ｜ 2 项检查失败"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("QuickLook thumbnails refreshed"),
+            "刷新快速查看（QuickLook）缩略图缓存"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("Icon services cache rebuilt"),
+            "重建系统图标服务缓存"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("DNS cache refreshed"),
+            "刷新系统 DNS 缓存"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("All preference files valid"),
+            "所有偏好设置文件均完整有效"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("Login items all healthy (5 checked)"),
+            "所有登录项状态正常（已检查 5 项）"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("Notification Center database is healthy (4KB)"),
+            "通知中心数据库状态正常（4KB）"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("Knowledge database is healthy (14.6MB)"),
+            "系统使用知识库状态正常（14.6MB）"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("Launch Agent io.fig.launcher: program missing at /Applications/Fig.app/Contents/MacOS/fig_desktop"),
+            "启动代理 io.fig.launcher：目标程序已不存在（/Applications/Fig.app/Contents/MacOS/fig_desktop）"
+        )
+        XCTAssertEqual(
+            MoleMessageLocalizer.localizeOptimizeDetail("3 Launch Agent(s) point at a missing program · left in ~/Library/LaunchAgents"),
+            "共有 3 个启动代理指向不存在的程序，已保留于 ~/Library/LaunchAgents（请手动核查）"
+        )
+    }
 }
