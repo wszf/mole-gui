@@ -15,7 +15,7 @@ struct ConfirmationSheetView: View {
 
         VStack(alignment: .leading, spacing: 18) {
             // Header
-            HStack(spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
                 SquircleIcon(
                     symbol: request.deletionBehavior.isPermanent ? "exclamationmark.triangle.fill" : "bolt.shield.fill",
                     colors: request.deletionBehavior.isPermanent
@@ -24,35 +24,45 @@ struct ConfirmationSheetView: View {
                     size: 46,
                     iconScale: 0.48
                 )
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(request.title)
                         .font(.system(size: 20, weight: .bold, design: .rounded))
                         .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(request.subtitle)
                         .font(.system(size: 13))
                         .foregroundStyle(palette.textSecondary)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // Permanent deletion vs Trash notice
-            HStack(spacing: 10) {
+            // Permanent deletion vs Trash notice (full-width multiline wrap, never truncated)
+            HStack(alignment: .top, spacing: 10) {
                 Image(systemName: request.deletionBehavior.isPermanent ? "trash.slash.fill" : "info.circle.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(request.deletionBehavior.isPermanent ? palette.accentOrange : palette.accentCyan)
-                VStack(alignment: .leading, spacing: 2) {
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(request.deletionBehavior.badgeTitle)
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(request.deletionBehavior.isPermanent ? palette.accentOrange : palette.textPrimary)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let warning = request.warningNote {
                         Text(warning)
                             .font(.system(size: 12))
                             .foregroundStyle(palette.textSecondary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill((request.deletionBehavior.isPermanent ? palette.accentOrange : palette.accentCyan).opacity(0.12))
@@ -133,26 +143,33 @@ struct ConfirmationSheetView: View {
             Divider()
 
             // Action bar: Default focus is ALWAYS Cancel!
-            HStack {
-                Text("不会请求 sudo 管理员权限，不涉及外接磁盘 /Volumes")
+            HStack(alignment: .center, spacing: 12) {
+                Text("不会请求 sudo 管理员权限\n不涉及外接磁盘 /Volumes")
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textMuted)
-                Spacer()
-                Button("取消") {
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(SecondaryGlassButtonStyle())
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                Button(request.confirmButtonLabel) {
-                    dismiss()
-                    onConfirm()
+                HStack(spacing: 10) {
+                    Button("取消") {
+                        dismiss()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+
+                    Button(request.confirmButtonLabel) {
+                        dismiss()
+                        onConfirm()
+                    }
+                    .buttonStyle(DestructiveGradientButtonStyle())
+                    .fixedSize()
                 }
-                .buttonStyle(DestructiveGradientButtonStyle())
             }
         }
         .padding(24)
-        .frame(width: 540)
+        .frame(width: 560)
         .background(palette.bgCardElevated)
     }
 }
