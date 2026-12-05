@@ -125,7 +125,10 @@ private struct DebugSnapshotCanvas: View {
 
 @MainActor
 private func captureDebugWindowSnapshot(to path: String, delay: Double, appState: AppState) async {
-    let deadline = Date().addingTimeInterval(max(1.5, delay))
+    let effectiveDelay = (appState.selectedPage == .clean && appState.launchOptions.showConfirmSheet)
+        ? max(delay, 180.0)
+        : max(1.5, delay)
+    let deadline = Date().addingTimeInterval(effectiveDelay)
     while Date() < deadline {
         let ready: Bool = {
             switch appState.selectedPage {
@@ -133,7 +136,7 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
                 return appState.statusStore.snapshot != nil && (appState.cleanStore.report?.sections.count ?? 0) >= 2 && (appState.cleanStore.report?.totalCategoryCount ?? 0) >= 3
             case .clean:
                 if appState.launchOptions.showConfirmSheet {
-                    return appState.pendingConfirmation != nil && (appState.cleanStore.report?.totalCategoryCount ?? 0) > 0
+                    return !appState.cleanStore.isScanning && appState.pendingConfirmation != nil
                 }
                 return (appState.cleanStore.report?.sections.count ?? 0) >= 2 && ((appState.cleanStore.report?.totalCategoryCount ?? 0) >= 4 || !appState.cleanStore.isScanning)
             case .analyze:
@@ -159,8 +162,10 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
         try? await Task.sleep(for: .milliseconds(350))
     }
 
-    // Ensure DEBUG confirmation preview matches the latest live dry-run report byte-for-byte.
-    if appState.launchOptions.showConfirmSheet, let freshReq = appState.cleanStore.buildConfirmationRequest() {
+    // Ensure DEBUG confirmation preview matches the completed dry-run report byte-for-byte.
+    if appState.launchOptions.showConfirmSheet,
+       !appState.cleanStore.isScanning,
+       let freshReq = appState.cleanStore.buildConfirmationRequest() {
         appState.pendingConfirmation = freshReq
     }
 

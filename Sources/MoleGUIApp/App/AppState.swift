@@ -264,31 +264,33 @@ final class AppState {
     }
 
     #if DEBUG
-    /// Builds the confirmation sheet strictly from the live dry-run `cleanStore.report`
-    /// so every number matches the page behind it (never fabricating fake sizes).
+    /// Waits until the real dry-run scan has completely finished (`isScanning == false`),
+    /// then builds the confirmation sheet strictly from the completed `cleanStore.report`
+    /// so every number matches the page behind it (never opening mid-scan with partial numbers).
     private func presentLivePreviewConfirmationForDebug() async {
-        // Wait for the real dry-run scan to produce at least one category (up to 15s)
-        let deadline = Date().addingTimeInterval(15.0)
-        while Date() < deadline {
-            if let report = cleanStore.report, report.totalCategoryCount > 0 {
-                break
-            }
-            if !cleanStore.isScanning {
-                break
-            }
+        // Generous 3-minute timeout for full dry-run completion; never pop a partial/mismatched sheet.
+        let deadline = Date().addingTimeInterval(180.0)
+        while cleanStore.isScanning && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(250))
         }
 
-        if let liveRequest = cleanStore.buildConfirmationRequest() {
-            // DEBUG preview hook: displays real dry-run data, but intercepts confirm so nothing destructive ever runs.
+        guard !cleanStore.isScanning else {
+            showToast("调试预览超时：dry-run 扫描超过 3 分钟未完成，未展示未完成确认弹窗")
+            return
+        }
+
+        if let report = cleanStore.report,
+           report.totalCategoryCount > 0,
+           let liveRequest = cleanStore.buildConfirmationRequest() {
+            // DEBUG preview hook: displays real completed dry-run data, but intercepts confirm so nothing destructive ever runs.
             requestConfirmation(liveRequest) { [weak self] in
                 self?.showToast("调试预览模式：已拦截真实清理命令")
             }
         } else {
-            // Only reached if the real dry-run scan yielded 0 items; clearly labeled as debug sample.
+            // Only reached if the completed real dry-run scan yielded 0 items; clearly labeled as debug sample.
             let fallback = DestructiveConfirmationRequest(
                 title: "确认清理？（调试示例数据）",
-                subtitle: "当前实机预览暂无可清理项，以下为调试示例占位视图",
+                subtitle: "当前实机预览已完成但无可清理项，以下为调试示例占位视图",
                 commandDisplay: "mo clean",
                 arguments: ["clean"],
                 estimatedBytes: 0,
