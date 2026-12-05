@@ -465,7 +465,7 @@ public actor SmartDeleteWatcherEngine {
                     continue
                 }
 
-                if let inspected = await scanner.inspectBundle(at: URL(fileURLWithPath: fullPath), source: "目录快照") {
+                if let inspected = await scanner.inspectBundle(at: URL(fileURLWithPath: fullPath), source: "目录快照", measureSize: false) {
                     guard !inspected.isSystemOrProtected else { continue }
                     snapshot[fullPath] = AppInventorySnapshotEntry(
                         path: fullPath,

@@ -7,7 +7,7 @@ import AppKit
 // MARK: - Protocols
 
 public protocol RelatedFileScanning: Sendable {
-    func inspectBundle(at url: URL, source: String?) async -> InstalledApp?
+    func inspectBundle(at url: URL, source: String?, measureSize: Bool) async -> InstalledApp?
     func scanRelatedFiles(for app: InstalledApp, includePrimaryBundle: Bool) async -> UninstallScanReport
     func discoverApplications(moleInventory: [UninstallAppItem]) async -> [InstalledApp]
     func discoverExtras(for tab: UninstallTab) async -> [InstalledApp]
@@ -16,7 +16,11 @@ public protocol RelatedFileScanning: Sendable {
 
 public extension RelatedFileScanning {
     func inspectBundle(at url: URL) async -> InstalledApp? {
-        await inspectBundle(at: url, source: nil)
+        await inspectBundle(at: url, source: nil, measureSize: true)
+    }
+
+    func inspectBundle(at url: URL, source: String?) async -> InstalledApp? {
+        await inspectBundle(at: url, source: source, measureSize: true)
     }
 
     func scanRelatedFiles(for app: InstalledApp) async -> UninstallScanReport {
@@ -313,7 +317,7 @@ public final class LocalRelatedFileScanner: RelatedFileScanning, @unchecked Send
 
     // MARK: - Bundle Inspection (supports `.app`, aliases, plugins, widgets, preference panes)
 
-    public func inspectBundle(at url: URL, source: String? = nil) async -> InstalledApp? {
+    public func inspectBundle(at url: URL, source: String? = nil, measureSize: Bool = true) async -> InstalledApp? {
         let resolvedURL = resolveAliasSafely(url)
         let path = UninstallPathAllowlist.normalize(resolvedURL.path)
         let fm = FileManager.default
@@ -335,7 +339,7 @@ public final class LocalRelatedFileScanner: RelatedFileScanning, @unchecked Send
         )
         let runningIDs = runningBundleIDsProvider()
         let isRunning = bundleID != "unknown" && runningIDs.contains(bundleID.lowercased())
-        let measuredSize = measureItemSize(at: path)
+        let measuredSize: Int64? = measureSize ? measureItemSize(at: path) : nil
 
         let inferredSource: String
         if let source, !source.isEmpty {

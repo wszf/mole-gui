@@ -6,9 +6,13 @@ final class MoleAppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (@MainActor () -> Void)?
     var onOpenURLs: (@MainActor ([URL]) -> Void)?
     var shouldStayAliveWhenWindowsClosed: (@MainActor () -> Bool)?
+    var onDidFinishLaunching: (@MainActor () -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MoleProcessRegistry.shared.installTerminationHandlers()
+        MainActor.assumeIsolated {
+            onDidFinishLaunching?()
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -37,7 +41,7 @@ struct MoleGUIApp: App {
     @State private var appState = AppState()
 
     var body: some Scene {
-        WindowGroup("Mole 清理", id: "main") {
+        WindowGroup("Mole 清理") {
             MainWindowView(appState: appState)
                 .preferredColorScheme(appState.appearance.colorScheme)
                 .frame(minWidth: 1000, minHeight: 660)
@@ -74,7 +78,7 @@ struct MoleGUIApp: App {
             "MoleGUI SmartDelete",
             systemImage: "sparkles",
             isInserted: Binding(
-                get: { appState.smartDeleteEnabled },
+                get: { appState.smartDeleteEnabled && !appState.launchOptions.isAutomatedDebugRun },
                 set: { appState.smartDeleteEnabled = $0 }
             )
         ) {
