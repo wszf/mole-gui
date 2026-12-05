@@ -14,17 +14,43 @@ public struct LiveTrashRemover: TrashRemoving {
     public init() {}
 
     public func moveToTrash(items: [RelatedFile], allowlist: UninstallPathAllowlist) async -> TrashRemovalResult {
-        let fm = FileManager.default
+        await withCheckedContinuation { continuation in
+            let queue = DispatchQueue(
+                label: "com.wszf.MoleGUI.UninstallTrashWorker.\(UUID().uuidString)",
+                qos: .userInitiated
+            )
+            queue.async {
+                let result = Self.moveToTrashSynchronously(items: items, allowlist: allowlist)
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    /// Runs FileManager Trash removal on the caller's background queue (never MainActor).
+    public static func moveToTrashSynchronously(
+        items: [RelatedFile],
+        allowlist: UninstallPathAllowlist,
+        shouldCancel: (@Sendable () -> Bool)? = nil,
+        onItemStarted: (@Sendable (Int, RelatedFile) -> Void)? = nil,
+        onItemFinished: (@Sendable (Int, RelatedFile) -> Void)? = nil
+    ) -> TrashRemovalResult {
+        let fm = FileManager()
         var trashed: [String] = []
         var trashedRecords: [TrashedItemRecord] = []
         var skipped: [TrashSkippedItem] = []
         var itemResults: [TrashItemResult] = []
         var freedBytes: Int64 = 0
 
-        for item in items {
+        for (index, item) in items.enumerated() {
+            if shouldCancel?() == true {
+                break
+            }
+            onItemStarted?(index, item)
+
             if let refusal = Self.preflightRefusalReason(for: item, allowlist: allowlist) {
                 skipped.append(TrashSkippedItem(path: item.path, reason: refusal))
                 itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: item.needsAdmin, outcome: .skipped(refusal), sizeBytes: item.sizeBytes))
+                onItemFinished?(index, item)
                 continue
             }
 
@@ -32,6 +58,7 @@ public struct LiveTrashRemover: TrashRemoving {
                 let reason = "文件已不存在，无需移除"
                 skipped.append(TrashSkippedItem(path: item.path, reason: reason))
                 itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: item.needsAdmin, outcome: .skipped(reason), sizeBytes: item.sizeBytes))
+                onItemFinished?(index, item)
                 continue
             }
 
@@ -56,6 +83,7 @@ public struct LiveTrashRemover: TrashRemoving {
                 skipped.append(TrashSkippedItem(path: item.path, reason: reason))
                 itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: item.needsAdmin, outcome: .failed(reason), sizeBytes: item.sizeBytes))
             }
+            onItemFinished?(index, item)
         }
 
         return TrashRemovalResult(

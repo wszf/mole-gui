@@ -393,6 +393,137 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
 
 // MARK: - Composite Trash Coordinator (User-writable first, then Admin-authorized)
 
+public final class TrashExecutionHandle: @unchecked Sendable {
+    public let progressStream: AsyncStream<CleanExecutionProgress>
+    public let resultTask: Task<TrashRemovalResult, Never>
+    private let cancelHandler: @Sendable () -> Void
+
+    public init(
+        progressStream: AsyncStream<CleanExecutionProgress>,
+        resultTask: Task<TrashRemovalResult, Never>,
+        onCancel: @escaping @Sendable () -> Void
+    ) {
+        self.progressStream = progressStream
+        self.resultTask = resultTask
+        self.cancelHandler = onCancel
+    }
+
+    public func cancel() {
+        cancelHandler()
+        resultTask.cancel()
+    }
+}
+
+private final class LockedTrashProgressState: @unchecked Sendable {
+    private let lock = NSLock()
+    private let startedAt: Date
+    private let total: Int
+    private let totalBytes: Int64
+    private let homeDirectory: String
+
+    private var _isCancelled = false
+    private var _isFinished = false
+    private var _completed = 0
+    private var _processedBytes: Int64 = 0
+    private var _currentPath = ""
+    private var _currentDisplayName = ""
+    private var _currentItemBytes: Int64?
+    private var _phaseLabel = "正在移至废纸篓（可恢复）"
+    private var _currentItemStartedAt: Date?
+    private var _recentPaths: [String] = []
+
+    init(startedAt: Date, total: Int, totalBytes: Int64, homeDirectory: String) {
+        self.startedAt = startedAt
+        self.total = max(0, total)
+        self.totalBytes = max(0, totalBytes)
+        self.homeDirectory = homeDirectory
+    }
+
+    var isCancelled: Bool { lock.withLock { _isCancelled } }
+    func markCancelled() { lock.withLock { _isCancelled = true } }
+    func markFinished() { lock.withLock { _isFinished = true } }
+
+    func abbreviate(_ path: String) -> String {
+        if path == homeDirectory { return "~" }
+        if path.hasPrefix(homeDirectory + "/") {
+            return "~" + String(path.dropFirst(homeDirectory.count))
+        }
+        return path
+    }
+
+    func beginItem(_ item: RelatedFile, phase: String, now: Date) -> CleanExecutionProgress {
+        let display = abbreviate(item.path)
+        return lock.withLock {
+            _phaseLabel = phase
+            _currentPath = display
+            _currentDisplayName = item.name
+            _currentItemBytes = item.sizeBytes
+            _currentItemStartedAt = now
+            return makeSnapshotLocked(now: now, isHeartbeat: false)
+        }
+    }
+
+    func finishItem(_ item: RelatedFile, now: Date) -> CleanExecutionProgress {
+        let display = abbreviate(item.path)
+        return lock.withLock {
+            _completed += 1
+            _processedBytes += max(0, item.sizeBytes)
+            _recentPaths.append(display)
+            if _recentPaths.count > 6 { _recentPaths.removeFirst() }
+            return makeSnapshotLocked(now: now, isHeartbeat: false)
+        }
+    }
+
+    func updatePhase(path: String, displayName: String, phase: String, now: Date) -> CleanExecutionProgress {
+        return lock.withLock {
+            _phaseLabel = phase
+            _currentPath = abbreviate(path)
+            _currentDisplayName = displayName
+            _currentItemBytes = nil
+            _currentItemStartedAt = now
+            return makeSnapshotLocked(now: now, isHeartbeat: false)
+        }
+    }
+
+    func finishBatch(completed: Int, addedBytes: Int64, paths: [String], now: Date) -> CleanExecutionProgress {
+        return lock.withLock {
+            _completed = max(_completed, completed)
+            _processedBytes += max(0, addedBytes)
+            for p in paths {
+                _recentPaths.append(abbreviate(p))
+                if _recentPaths.count > 6 { _recentPaths.removeFirst() }
+            }
+            return makeSnapshotLocked(now: now, isHeartbeat: false)
+        }
+    }
+
+    func heartbeat(now: Date) -> CleanExecutionProgress? {
+        lock.withLock {
+            guard !_isFinished, total > 0, _currentItemStartedAt != nil else { return nil }
+            return makeSnapshotLocked(now: now, isHeartbeat: true)
+        }
+    }
+
+    private func makeSnapshotLocked(now: Date, isHeartbeat: Bool) -> CleanExecutionProgress {
+        CleanExecutionProgress(
+            completed: _completed,
+            total: total,
+            processedBytes: _processedBytes,
+            totalBytes: totalBytes,
+            currentPath: _currentPath,
+            currentDisplayName: _currentDisplayName,
+            currentItemBytes: _currentItemBytes,
+            currentSection: nil,
+            phaseLabel: _phaseLabel,
+            elapsed: now.timeIntervalSince(startedAt),
+            currentItemStartedAt: _currentItemStartedAt,
+            isHeartbeat: isHeartbeat,
+            isIndeterminate: false,
+            recentCompletedPaths: _recentPaths
+        )
+    }
+}
+
 public struct CompositeTrashCoordinator: Sendable {
     private let userRemover: TrashRemoving
     private let adminRemover: AdminTrashRemoving
@@ -411,47 +542,163 @@ public struct CompositeTrashCoordinator: Sendable {
         items: [RelatedFile],
         allowlist: UninstallPathAllowlist
     ) async -> TrashRemovalResult {
-        let userItems = items.filter { !$0.needsAdmin }
-        let adminItems = items.filter { $0.needsAdmin }
+        let handle = startMoveToTrash(items: items, allowlist: allowlist, heartbeatIntervalMilliseconds: 0)
+        return await handle.resultTask.value
+    }
 
-        var trashedPaths: [String] = []
-        var trashedRecords: [TrashedItemRecord] = []
-        var skipped: [TrashSkippedItem] = []
-        var itemResults: [TrashItemResult] = []
-        var freedBytes: Int64 = 0
-        var wasAdminCancelled = false
+    /// Streaming off-MainActor Trash removal with live per-item progress, 5 Hz heartbeat,
+    /// and cooperative cancellation between items.
+    public func startMoveToTrash(
+        items: [RelatedFile],
+        allowlist: UninstallPathAllowlist,
+        heartbeatIntervalMilliseconds: Int = 200
+    ) -> TrashExecutionHandle {
+        let (stream, continuation) = AsyncStream<CleanExecutionProgress>.makeStream(bufferingPolicy: .unbounded)
+        let totalBytes = items.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes) }
+        let state = LockedTrashProgressState(
+            startedAt: Date(),
+            total: items.count,
+            totalBytes: totalBytes,
+            homeDirectory: allowlist.homeDirectory
+        )
+        let userRemover = self.userRemover
+        let adminRemover = self.adminRemover
 
-        if !userItems.isEmpty {
-            let userResult = await userRemover.moveToTrash(items: userItems, allowlist: allowlist)
-            trashedPaths.append(contentsOf: userResult.trashedPaths)
-            trashedRecords.append(contentsOf: userResult.trashedRecords)
-            skipped.append(contentsOf: userResult.skipped)
-            itemResults.append(contentsOf: normalizedItemResults(from: userResult, sourceItems: userItems))
-            freedBytes += userResult.freedBytes
+        let task = Task.detached(priority: .userInitiated) {
+            var heartbeatTimer: DispatchSourceTimer?
+            if heartbeatIntervalMilliseconds > 0 && !items.isEmpty {
+                let timerQueue = DispatchQueue(
+                    label: "com.wszf.MoleGUI.UninstallHeartbeat.\(UUID().uuidString)",
+                    qos: .utility
+                )
+                let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+                let interval = DispatchTimeInterval.milliseconds(heartbeatIntervalMilliseconds)
+                timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(25))
+                timer.setEventHandler {
+                    if let snap = state.heartbeat(now: Date()) {
+                        continuation.yield(snap)
+                    }
+                }
+                timer.resume()
+                heartbeatTimer = timer
+            }
+            defer {
+                state.markFinished()
+                heartbeatTimer?.cancel()
+                heartbeatTimer = nil
+                continuation.finish()
+            }
+
+            let userItems = items.filter { !$0.needsAdmin }
+            let adminItems = items.filter { $0.needsAdmin }
+
+            var trashedPaths: [String] = []
+            var trashedRecords: [TrashedItemRecord] = []
+            var skipped: [TrashSkippedItem] = []
+            var itemResults: [TrashItemResult] = []
+            var freedBytes: Int64 = 0
+            var wasAdminCancelled = false
+
+            if !userItems.isEmpty && !state.isCancelled {
+                if userRemover is LiveTrashRemover {
+                    let userResult = await withCheckedContinuation { (cont: CheckedContinuation<TrashRemovalResult, Never>) in
+                        let queue = DispatchQueue(
+                            label: "com.wszf.MoleGUI.UninstallUserTrash.\(UUID().uuidString)",
+                            qos: .userInitiated
+                        )
+                        queue.async {
+                            let res = LiveTrashRemover.moveToTrashSynchronously(
+                                items: userItems,
+                                allowlist: allowlist,
+                                shouldCancel: { state.isCancelled },
+                                onItemStarted: { _, item in
+                                    continuation.yield(state.beginItem(item, phase: "正在移至废纸篓（可恢复）", now: Date()))
+                                },
+                                onItemFinished: { _, item in
+                                    continuation.yield(state.finishItem(item, now: Date()))
+                                }
+                            )
+                            cont.resume(returning: res)
+                        }
+                    }
+                    trashedPaths.append(contentsOf: userResult.trashedPaths)
+                    trashedRecords.append(contentsOf: userResult.trashedRecords)
+                    skipped.append(contentsOf: userResult.skipped)
+                    itemResults.append(contentsOf: Self.normalizedItemResults(from: userResult, sourceItems: userItems))
+                    freedBytes += userResult.freedBytes
+                } else {
+                    // Injected mock/custom remover (e.g. unit tests)
+                    if let first = userItems.first {
+                        continuation.yield(state.beginItem(first, phase: "正在移至废纸篓（可恢复）", now: Date()))
+                    }
+                    let userResult = await userRemover.moveToTrash(items: userItems, allowlist: allowlist)
+                    trashedPaths.append(contentsOf: userResult.trashedPaths)
+                    trashedRecords.append(contentsOf: userResult.trashedRecords)
+                    skipped.append(contentsOf: userResult.skipped)
+                    itemResults.append(contentsOf: Self.normalizedItemResults(from: userResult, sourceItems: userItems))
+                    freedBytes += userResult.freedBytes
+                    let batchBytes = userItems.reduce(Int64(0)) { $0 + $1.sizeBytes }
+                    continuation.yield(
+                        state.finishBatch(
+                            completed: userItems.count,
+                            addedBytes: batchBytes,
+                            paths: userItems.map(\.path),
+                            now: Date()
+                        )
+                    )
+                }
+            }
+
+            if !adminItems.isEmpty && !state.isCancelled {
+                let firstPath = adminItems.first?.path ?? ""
+                let firstName = adminItems.first?.name ?? "管理员授权项目"
+                continuation.yield(
+                    state.updatePhase(
+                        path: firstPath,
+                        displayName: firstName,
+                        phase: "等待系统管理员授权移至废纸篓…",
+                        now: Date()
+                    )
+                )
+                let adminResult = await adminRemover.moveToTrashWithAdminAuthorization(items: adminItems, allowlist: allowlist)
+                trashedPaths.append(contentsOf: adminResult.trashedPaths)
+                trashedRecords.append(contentsOf: adminResult.trashedRecords)
+                skipped.append(contentsOf: adminResult.skipped)
+                itemResults.append(contentsOf: Self.normalizedItemResults(from: adminResult, sourceItems: adminItems))
+                freedBytes += adminResult.freedBytes
+                wasAdminCancelled = adminResult.wasAdminCancelled
+                let adminBytes = adminItems.reduce(Int64(0)) { $0 + $1.sizeBytes }
+                continuation.yield(
+                    state.finishBatch(
+                        completed: items.count,
+                        addedBytes: adminBytes,
+                        paths: adminItems.map(\.path),
+                        now: Date()
+                    )
+                )
+            }
+
+            return TrashRemovalResult(
+                trashedPaths: trashedPaths,
+                trashedRecords: trashedRecords,
+                skipped: skipped,
+                itemResults: itemResults,
+                freedBytes: freedBytes,
+                wasAdminCancelled: wasAdminCancelled,
+                trashedAt: Date()
+            )
         }
 
-        if !adminItems.isEmpty {
-            let adminResult = await adminRemover.moveToTrashWithAdminAuthorization(items: adminItems, allowlist: allowlist)
-            trashedPaths.append(contentsOf: adminResult.trashedPaths)
-            trashedRecords.append(contentsOf: adminResult.trashedRecords)
-            skipped.append(contentsOf: adminResult.skipped)
-            itemResults.append(contentsOf: normalizedItemResults(from: adminResult, sourceItems: adminItems))
-            freedBytes += adminResult.freedBytes
-            wasAdminCancelled = adminResult.wasAdminCancelled
-        }
-
-        return TrashRemovalResult(
-            trashedPaths: trashedPaths,
-            trashedRecords: trashedRecords,
-            skipped: skipped,
-            itemResults: itemResults,
-            freedBytes: freedBytes,
-            wasAdminCancelled: wasAdminCancelled,
-            trashedAt: Date()
+        return TrashExecutionHandle(
+            progressStream: stream,
+            resultTask: task,
+            onCancel: {
+                state.markCancelled()
+            }
         )
     }
 
-    private func normalizedItemResults(from result: TrashRemovalResult, sourceItems: [RelatedFile]) -> [TrashItemResult] {
+    private static func normalizedItemResults(from result: TrashRemovalResult, sourceItems: [RelatedFile]) -> [TrashItemResult] {
         if !result.itemResults.isEmpty {
             return result.itemResults
         }

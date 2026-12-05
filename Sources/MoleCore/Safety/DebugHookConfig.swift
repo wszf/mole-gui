@@ -22,6 +22,30 @@ public enum DebugHookConfig: Sendable {
         return defaultConfirmTimeoutSeconds
     }
 
+    /// Parses `-MoleGUICleanProgressDelayMS <ms>` from a launch argument array (DEBUG-only visual throttle).
+    /// Returns 0 when absent or invalid; clamped to `0...5000`.
+    public static func parseCleanProgressDelayMS(arguments: [String]) -> Int {
+        var idx = 0
+        while idx < arguments.count {
+            if arguments[idx] == "-MoleGUICleanProgressDelayMS", idx + 1 < arguments.count {
+                if let parsed = Int(arguments[idx + 1]), parsed > 0 {
+                    return min(5000, parsed)
+                }
+            }
+            idx += 1
+        }
+        return 0
+    }
+
+    /// Returns true if a fixture directory or filename carries an explicit MoleGUI fixture safety marker.
+    public static func hasFixtureSafetyMarker(_ name: String) -> Bool {
+        name.contains("molegui-clean-fixture")
+            || name.contains("molegui-clean-test")
+            || name.contains("MoleGUI-p5-fixtures")
+            || name.contains("MoleGUI-p6-fixtures")
+            || name.contains("molegui-p8-fixture")
+    }
+
     /// Validates `-MoleGUISmartDeleteExtraWatchDir <dir>`:
     /// Accepted ONLY when the standardized path is strictly inside `<home>/Scratch/`.
     public static func validatedExtraWatchDirectory(

@@ -1024,6 +1024,7 @@ public struct CleanExecutionResult: Sendable, Equatable {
     public let freeSpaceAfter: Int64?
     public let freeSpaceAfterText: String?
     public let failures: [String]
+    public let wasCancelled: Bool
     public let rawLog: String
 
     public init(
@@ -1034,6 +1035,7 @@ public struct CleanExecutionResult: Sendable, Equatable {
         freeSpaceAfter: Int64?,
         freeSpaceAfterText: String?,
         failures: [String] = [],
+        wasCancelled: Bool = false,
         rawLog: String
     ) {
         self.removedBytes = removedBytes
@@ -1043,6 +1045,7 @@ public struct CleanExecutionResult: Sendable, Equatable {
         self.freeSpaceAfter = freeSpaceAfter
         self.freeSpaceAfterText = freeSpaceAfterText
         self.failures = failures
+        self.wasCancelled = wasCancelled
         self.rawLog = rawLog
     }
 }
@@ -1055,6 +1058,7 @@ public struct PurgeExecutionResult: Sendable, Equatable {
     public let freeSpaceAfter: Int64?
     public let freeSpaceAfterText: String?
     public let failures: [String]
+    public let wasCancelled: Bool
     public let rawLog: String
 
     public init(
@@ -1065,6 +1069,7 @@ public struct PurgeExecutionResult: Sendable, Equatable {
         freeSpaceAfter: Int64? = nil,
         freeSpaceAfterText: String? = nil,
         failures: [String] = [],
+        wasCancelled: Bool = false,
         rawLog: String
     ) {
         self.removedCount = max(0, removedCount)
@@ -1074,6 +1079,7 @@ public struct PurgeExecutionResult: Sendable, Equatable {
         self.freeSpaceAfter = freeSpaceAfter
         self.freeSpaceAfterText = freeSpaceAfterText
         self.failures = failures
+        self.wasCancelled = wasCancelled
         self.rawLog = rawLog
     }
 }

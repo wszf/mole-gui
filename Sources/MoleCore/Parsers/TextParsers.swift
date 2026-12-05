@@ -214,8 +214,72 @@ public enum CleanDryRunTextParser {
         return (.safe, "缓存或日志文件，可自动重建")
     }
 
+    /// Parses incremental live execution output of `mo clean` into a `CleanExecutionProgress` snapshot.
+    /// Does not invent fake percentages; marks `isIndeterminate: true` while reporting real parsed
+    /// section names, completed categories/items, running freed bytes, and recent lines.
+    public static func parseLiveExecutionProgress(
+        _ raw: String,
+        estimatedTotalBytes: Int64 = 0,
+        estimatedTotalCategories: Int = 0,
+        elapsed: TimeInterval = 0,
+        isHeartbeat: Bool = false
+    ) -> CleanExecutionProgress {
+        let cleaned = ANSIStripper.clean(raw)
+        let preview = parse(cleaned)
+        let lines = cleaned.components(separatedBy: "\n")
+
+        var currentSection: String?
+        var latestLine = ""
+        var recentLines: [String] = []
+        var completedCategories = 0
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("$ ") else { continue }
+            if trimmed.hasPrefix("➤ ") {
+                let rawSec = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                currentSection = MoleMessageLocalizer.localizeSectionTitle(rawSec)
+                latestLine = "分节：\(currentSection ?? rawSec)"
+            } else if trimmed.hasPrefix("✓ ") {
+                let body = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if !body.localizedCaseInsensitiveContains("Nothing to clean") {
+                    completedCategories += 1
+                    recentLines.append(body)
+                    if recentLines.count > 6 { recentLines.removeFirst() }
+                }
+                latestLine = body
+            } else if !trimmed.hasPrefix("[DEBUG]") && !trimmed.hasPrefix("====") {
+                latestLine = trimmed
+            }
+        }
+
+        let completedCount = max(completedCategories, preview.totalCategoryCount)
+        let freedBytes = preview.measuredTotalBytes
+
+        return CleanExecutionProgress(
+            completed: completedCount,
+            total: max(0, estimatedTotalCategories),
+            processedBytes: freedBytes,
+            totalBytes: max(0, estimatedTotalBytes),
+            currentPath: latestLine.isEmpty ? "正在等待 Mole 输出…" : latestLine,
+            currentDisplayName: currentSection ?? "用户级清理（mo clean）",
+            currentItemBytes: nil,
+            currentSection: currentSection,
+            phaseLabel: "正在执行用户级清理（永久删除）",
+            elapsed: elapsed,
+            currentItemStartedAt: nil,
+            isHeartbeat: isHeartbeat,
+            isIndeterminate: true,
+            recentCompletedPaths: recentLines
+        )
+    }
+
     /// Parses the output of a real `mo clean` execution to extract freed space & before/after free space.
-    public static func parseExecutionResult(_ raw: String, freeSpaceBefore: Int64? = nil) -> CleanExecutionResult {
+    public static func parseExecutionResult(
+        _ raw: String,
+        freeSpaceBefore: Int64? = nil,
+        wasCancelled: Bool = false
+    ) -> CleanExecutionResult {
         let cleaned = ANSIStripper.clean(raw)
         let lines = cleaned.components(separatedBy: "\n")
 
@@ -256,6 +320,9 @@ public enum CleanDryRunTextParser {
                 removedBytes = preview.measuredTotalBytes
                 removedText = ByteSizeParser.formatDecimal(removedBytes)
             }
+            if itemsRemoved == nil && preview.totalItemCount > 0 {
+                itemsRemoved = preview.totalItemCount
+            }
         }
 
         return CleanExecutionResult(
@@ -266,6 +333,7 @@ public enum CleanDryRunTextParser {
             freeSpaceAfter: freeAfterBytes,
             freeSpaceAfterText: freeAfterText,
             failures: failures,
+            wasCancelled: wasCancelled,
             rawLog: cleaned
         )
     }
@@ -328,10 +396,47 @@ public enum PurgeDryRunTextParser {
         )
     }
 
+    /// Parses incremental live execution output of `mo purge --yes` into a `CleanExecutionProgress` snapshot.
+    /// Does not invent fake percentages; marks `isIndeterminate: true` while displaying real parsed paths and bytes.
+    public static func parseLiveExecutionProgress(
+        _ raw: String,
+        estimatedTotalCount: Int = 0,
+        estimatedTotalBytes: Int64 = 0,
+        elapsed: TimeInterval = 0,
+        isHeartbeat: Bool = false
+    ) -> CleanExecutionProgress {
+        let preview = parse(raw)
+        let lines = preview.rawLog.components(separatedBy: "\n")
+        let latestLine = lines
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty && !$0.hasPrefix("$ ") } ?? "正在扫描并永久删除旧构建目录…"
+
+        let recent = preview.items.suffix(6).map { "\($0.path) · \($0.sizeText)" }
+        let currentName = preview.items.last.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? "项目构建产物"
+
+        return CleanExecutionProgress(
+            completed: preview.items.count,
+            total: max(0, estimatedTotalCount),
+            processedBytes: preview.totalMeasuredBytes,
+            totalBytes: max(0, estimatedTotalBytes),
+            currentPath: preview.items.last?.path ?? latestLine,
+            currentDisplayName: currentName,
+            currentItemBytes: preview.items.last?.sizeBytes,
+            currentSection: "项目构建产物清理（永久删除）",
+            phaseLabel: "永久删除 · 不进废纸篓 · 不可撤销",
+            elapsed: elapsed,
+            currentItemStartedAt: nil,
+            isHeartbeat: isHeartbeat,
+            isIndeterminate: true,
+            recentCompletedPaths: Array(recent)
+        )
+    }
+
     public static func parseExecutionResult(
         _ raw: String,
         freeSpaceBefore: Int64? = nil,
-        freeSpaceAfter: Int64? = nil
+        freeSpaceAfter: Int64? = nil,
+        wasCancelled: Bool = false
     ) -> PurgeExecutionResult {
         let preview = parse(raw)
         let lines = preview.rawLog.components(separatedBy: "\n")
@@ -366,6 +471,7 @@ public enum PurgeDryRunTextParser {
             freeSpaceAfter: freeAfterBytes,
             freeSpaceAfterText: freeAfterText,
             failures: failures,
+            wasCancelled: wasCancelled,
             rawLog: preview.rawLog
         )
     }
