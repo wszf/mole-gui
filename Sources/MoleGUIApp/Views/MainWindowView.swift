@@ -1,9 +1,40 @@
+import AppKit
 import MoleCore
 import SwiftUI
+
+/// Keeps `.hiddenTitleBar` window chrome strictly invariant across all detail/inspector state transitions
+/// (empty, scanning, unprotected, protected plugin/app banner, running banner, post-trash result card).
+private struct WindowChromeStabilizer: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            Self.stabilize(view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            Self.stabilize(nsView.window)
+        }
+    }
+
+    @MainActor
+    private static func stabilize(_ window: NSWindow?) {
+        guard let window else { return }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        if let toolbar = window.toolbar, toolbar.isVisible {
+            toolbar.isVisible = false
+        }
+    }
+}
 
 struct MainWindowView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.moleStaticSnapshotMode) private var staticSnapshotMode
     @Bindable var appState: AppState
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
@@ -15,6 +46,8 @@ struct MainWindowView: View {
             NavigationSplitView(columnVisibility: $columnVisibility) {
                 sidebarContent(palette: palette)
                     .navigationSplitViewColumnWidth(min: 212, ideal: 226, max: 256)
+                    .toolbar(removing: .sidebarToggle)
+                    .toolbar(.hidden, for: .windowToolbar)
             } detail: {
                 ZStack {
                     MoleCanvasBackground()
@@ -32,9 +65,18 @@ struct MainWindowView: View {
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: appState.selectedPage)
+                .toolbar(.hidden, for: .windowToolbar)
+                .navigationTitle("")
             }
             .navigationSplitViewStyle(.balanced)
             .navigationTitle("")
+            .toolbar(.hidden, for: .windowToolbar)
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            .background {
+                if !staticSnapshotMode {
+                    WindowChromeStabilizer()
+                }
+            }
 
             // Floating toast feedback
             if let toast = appState.toastMessage {

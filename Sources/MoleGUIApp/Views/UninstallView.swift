@@ -307,16 +307,23 @@ struct UninstallView: View {
     // MARK: - Right Column: Result Card / Missing-Bundle Card / Related Files Inspector
 
     private func rightInspectorColumn(palette: MolePalette) -> some View {
+        // Pure in-content container: never attach `.toolbar`, `.navigationTitle`, or `.searchable`
+        // to any inspector branch (empty, live, protected banner, running banner, post-trash result,
+        // or missing-bundle card) so window chrome and `.hiddenTitleBar` safe area stay invariant.
         GlassCard(padding: 0, cornerRadius: 18) {
-            if store.showsFullPostTrashResultCard, let post = store.postTrashState {
-                fullPostTrashResultCard(post: post, palette: palette)
-            } else if let notice = store.missingAppNotice {
-                missingAppStateCard(notice: notice, palette: palette)
-            } else if let app = store.inspectedApp {
-                liveAppInspector(app: app, palette: palette)
-            } else {
-                emptyInspectorState(palette: palette)
+            Group {
+                if store.showsFullPostTrashResultCard, let post = store.postTrashState {
+                    fullPostTrashResultCard(post: post, palette: palette)
+                } else if let notice = store.missingAppNotice {
+                    missingAppStateCard(notice: notice, palette: palette)
+                } else if let app = store.inspectedApp {
+                    liveAppInspector(app: app, palette: palette)
+                } else {
+                    emptyInspectorState(palette: palette)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         }
     }
 
