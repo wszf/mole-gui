@@ -43,6 +43,8 @@
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
     <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>MoleGUI 仅在你明确确认移至废纸篓且项目需要管理员授权时，请求访达（Finder）将已勾选的应用或系统残留移入废纸篓，不会自动删除任何文件。</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticTermination</key>

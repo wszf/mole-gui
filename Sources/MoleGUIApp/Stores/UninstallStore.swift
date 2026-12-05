@@ -7,8 +7,9 @@ import MoleCore
 final class UninstallStore {
     private let runner: MoleRunning
     private let scanner: RelatedFileScanning
-    private let trashRemover: TrashRemoving
+    let trashCoordinator: CompositeTrashCoordinator
     let allowlist: UninstallPathAllowlist
+    var onAppTrashed: ((String, String?) -> Void)?
 
     private var listTask: Task<Void, Never>?
     private var loadingTab: UninstallTab?
@@ -35,12 +36,12 @@ final class UninstallStore {
     init(
         runner: MoleRunning,
         scanner: RelatedFileScanning = LocalRelatedFileScanner(),
-        trashRemover: TrashRemoving = LiveTrashRemover(),
+        trashCoordinator: CompositeTrashCoordinator = CompositeTrashCoordinator(),
         allowlist: UninstallPathAllowlist = UninstallPathAllowlist()
     ) {
         self.runner = runner
         self.scanner = scanner
-        self.trashRemover = trashRemover
+        self.trashCoordinator = trashCoordinator
         self.allowlist = allowlist
     }
 
@@ -281,6 +282,10 @@ final class UninstallStore {
 
     // MARK: - Trash Confirmation & Execution (ONLY via Confirmation Sheet)
 
+    var selectedAdminCount: Int {
+        selectedFiles.filter(\.needsAdmin).count
+    }
+
     func buildTrashConfirmationRequest() -> DestructiveConfirmationRequest? {
         guard let app = inspectedApp, app.canUninstall, !app.isRunning else { return nil }
         let files = selectedFiles
@@ -288,30 +293,39 @@ final class UninstallStore {
 
         let totalBytes = selectedTotalBytes
         let totalDisplay = ByteSizeParser.formatDecimal(totalBytes)
-        let adminSkippedCount = scanReport?.adminOnlyCount ?? 0
-        let adminNote = adminSkippedCount > 0
-            ? "；另有 \(adminSkippedCount) 项需要管理员权限的文件已自动保持未勾选"
+        let adminSelectedCount = files.filter(\.needsAdmin).count
+        let uncheckedAdminCount = (scanReport?.adminOnlyCount ?? 0) - adminSelectedCount
+        let adminNote = uncheckedAdminCount > 0
+            ? "；另有 \(uncheckedAdminCount) 项需要管理员授权的文件保持未勾选"
             : ""
 
         let itemsDisplay = files.map { file in
-            "[\(file.category.displayName)] \(abbreviateHomePath(file.path)) · \(file.sizeDisplay)"
+            let adminTag = file.needsAdmin ? " [需管理员授权]" : ""
+            return "[\(file.category.displayName)] \(abbreviateHomePath(file.path)) · \(file.sizeDisplay)\(adminTag)"
         }
+
+        let commandText = adminSelectedCount > 0
+            ? "macOS Finder / NSWorkspace 移至废纸篓（\(files.count) 项，含 \(adminSelectedCount) 项管理员授权）"
+            : "macOS Finder / FileManager 移至废纸篓（\(files.count) 项 · 安全白名单校验）"
 
         return DestructiveConfirmationRequest(
             title: "确认将「\(app.name)」移至废纸篓？",
             subtitle: "将把已勾选的 \(files.count) 项文件（含所选程序本体与关联残留）移入系统废纸篓，随时可从废纸篓恢复",
-            commandDisplay: "macOS Finder / FileManager 移至废纸篓（\(files.count) 项 · 安全白名单校验）",
+            commandDisplay: commandText,
             arguments: [],
             estimatedBytes: totalBytes,
             estimatedDisplay: totalDisplay,
             categories: itemsDisplay,
             deletionBehavior: .trash,
             confirmButtonLabel: "移至废纸篓（\(files.count) 项）",
-            warningNote: "所有勾选项目均仅移至系统废纸篓（绝不执行 rm 永久删除），且严格限制在允许的应用与资料库目录内\(adminNote)。"
+            warningNote: "所有勾选项目均仅移至系统废纸篓（绝不执行 rm 永久删除），且严格限制在允许的应用与资料库目录内\(adminNote)。",
+            adminAuthorizedCount: adminSelectedCount
         )
     }
 
     /// Executes Finder/FileManager Trash removal strictly AFTER explicit user confirmation.
+    /// User-writable items execute first via `LiveTrashRemover`, then any explicitly checked
+    /// admin items via `LiveAdminTrashRemover` (`NSWorkspace.recycle` / Finder fallback).
     func executeConfirmedTrashRemoval() {
         guard let app = inspectedApp, app.canUninstall, !app.isRunning else { return }
         let targets = selectedFiles
@@ -322,11 +336,14 @@ final class UninstallStore {
         lastTrashResult = nil
         errorMessage = nil
 
-        let remover = self.trashRemover
+        // Inform SmartDelete before trashing so our own uninstall never triggers a duplicate prompt.
+        onAppTrashed?(app.path, app.bundleIdentifier)
+
+        let coordinator = self.trashCoordinator
         let allowlist = self.allowlist
 
         trashTask = Task { [weak self] in
-            let result = await remover.moveToTrash(items: targets, allowlist: allowlist)
+            let result = await coordinator.moveToTrash(items: targets, allowlist: allowlist)
             guard !Task.isCancelled else { return }
             self?.lastTrashResult = result
             self?.isTrashing = false

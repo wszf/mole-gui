@@ -365,14 +365,7 @@ struct UninstallView: View {
                         }
 
                         if let result = store.lastTrashResult {
-                            statusBanner(
-                                icon: "checkmark.circle.fill",
-                                color: palette.safe,
-                                title: "已将 \(result.trashedPaths.count) 项移至废纸篓，释放 \(ByteSizeParser.formatDecimal(result.freedBytes))",
-                                detail: result.skipped.isEmpty
-                                    ? "可在系统废纸篓中随时还原。"
-                                    : "另有 \(result.skipped.count) 项被安全策略跳过（\(result.skipped.first?.reason ?? "")）。"
-                            )
+                            trashResultBanner(result: result, palette: palette)
                         }
                     }
                     .padding(.horizontal, 18)
@@ -403,7 +396,7 @@ struct UninstallView: View {
                                 .fixedSize(horizontal: true, vertical: false)
 
                             if report.adminOnlyCount > 0 {
-                                Text("含 \(report.adminOnlyCount) 项需管理员权限")
+                                Text("含 \(report.adminOnlyCount) 项需管理员授权（默认未选）")
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(palette.review)
                                     .padding(.horizontal, 7)
@@ -595,8 +588,8 @@ struct UninstallView: View {
                     .font(.system(size: 16))
                     .foregroundStyle(
                         isChecked
-                            ? palette.accentCyan
-                            : (canToggle ? palette.textMuted : palette.review.opacity(0.75))
+                            ? (file.needsAdmin ? palette.review : palette.accentCyan)
+                            : (file.needsAdmin ? palette.review.opacity(0.85) : (canToggle ? palette.textMuted : palette.review.opacity(0.6)))
                     )
             }
             .buttonStyle(.plain)
@@ -623,7 +616,17 @@ struct UninstallView: View {
                         .background(Capsule().fill(palette.bgCardElevated))
 
                     if file.needsAdmin {
-                        badgePill("需要管理员权限", color: palette.review)
+                        HStack(spacing: 3) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text("需要管理员授权")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(palette.review)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(palette.review.opacity(0.16)))
+                        .fixedSize()
                     }
                 }
 
@@ -662,7 +665,7 @@ struct UninstallView: View {
                         .strokeBorder(isChecked ? palette.accentCyan.opacity(0.32) : palette.cardBorder.opacity(0.5), lineWidth: 1)
                 )
         )
-        .opacity(canToggle ? 1.0 : 0.72)
+        .opacity(canToggle ? (file.needsAdmin && !isChecked ? 0.88 : 1.0) : 0.65)
         .contentShape(Rectangle())
         .onTapGesture {
             if canToggle {
@@ -793,6 +796,71 @@ struct UninstallView: View {
     }
 
     // MARK: - Small UI Helpers
+
+    private func trashResultBanner(result: TrashRemovalResult, palette: MolePalette) -> some View {
+        let accent: Color = result.wasAdminCancelled || result.failedCount > 0 ? palette.review : palette.safe
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: result.wasAdminCancelled ? "info.circle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(
+                        result.wasAdminCancelled
+                            ? "已移至废纸篓 \(result.trashedPaths.count) 项 · 管理员授权已取消（未自动重试）"
+                            : "已将 \(result.trashedPaths.count) 项移至废纸篓，释放 \(ByteSizeParser.formatDecimal(result.freedBytes))"
+                    )
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(accent)
+                    Text("所有已移除项目均位于系统废纸篓中，可随时还原。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if !result.itemResults.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(result.itemResults.prefix(8)) { item in
+                        let outcomeColor: Color = {
+                            switch item.outcome {
+                            case .trashed: return palette.safe
+                            case .cancelled: return palette.review
+                            case .skipped: return palette.textSecondary
+                            case .failed: return palette.accentOrange
+                            }
+                        }()
+                        HStack(spacing: 6) {
+                            badgePill(item.outcome.statusBadge, color: outcomeColor)
+                            Text(item.name)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            if let detail = item.outcome.detailText {
+                                Text("· \(detail)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(palette.textMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(accent.opacity(0.11))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(accent.opacity(0.32), lineWidth: 1)
+                )
+        )
+    }
 
     private func statusBanner(icon: String, color: Color, title: String, detail: String) -> some View {
         let palette = MolePalette(colorScheme: colorScheme)

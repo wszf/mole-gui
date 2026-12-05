@@ -70,6 +70,33 @@ struct ConfirmationSheetView: View {
                     )
             )
 
+            // Admin authorization notice (only shown when user explicitly checked admin-required items)
+            if let adminNotice = request.adminAuthorizationNotice {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.review)
+                        .padding(.top, 1)
+                    Text(adminNotice)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.review.opacity(0.13))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(palette.review.opacity(0.36), lineWidth: 1)
+                        )
+                )
+            }
+
             // Command + Estimated Size Summary
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -142,12 +169,16 @@ struct ConfirmationSheetView: View {
 
             // Action bar: Default focus is ALWAYS Cancel!
             HStack(alignment: .center, spacing: 12) {
-                Text("不会请求 sudo 管理员权限\n不涉及外接磁盘 /Volumes")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.textMuted)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(
+                    request.adminAuthorizedCount > 0
+                        ? "通过系统废纸篓弹窗授权，绝不调用 sudo\n不涉及外接磁盘 /Volumes"
+                        : "不会请求 sudo 管理员权限\n不涉及外接磁盘 /Volumes"
+                )
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.textMuted)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 10) {
                     Button("取消") {

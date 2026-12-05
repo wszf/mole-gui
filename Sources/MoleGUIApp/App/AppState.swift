@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import MoleCore
 import SwiftUI
+import UserNotifications
 
 @MainActor
 @Observable
@@ -27,9 +28,23 @@ final class AppState {
     /// Opt-in SmartDelete preference (default OFF; never touches Trash unless explicitly enabled by user).
     var smartDeleteEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(smartDeleteEnabled, forKey: "MoleGUI.smartDeleteEnabled")
+            if !launchOptions.smartDeleteForceOn {
+                UserDefaults.standard.set(smartDeleteEnabled, forKey: "MoleGUI.smartDeleteEnabled")
+            }
+            handleSmartDeleteToggleChanged(smartDeleteEnabled)
         }
     }
+
+    var smartDeleteWatchMode: SmartDeleteWatchMode = .stopped
+    var smartDeleteTrashAccessDenied: Bool = false
+    var smartDeleteSnapshottedCount: Int = 0
+    var smartDeleteIgnoredBundleIDs: Set<String> = []
+    var smartDeleteLastCandidate: SmartDeleteCandidate?
+
+    let loginItemService: LoginItemService
+    let smartDeletePanelController = SmartDeletePanelController()
+    private let smartDeleteWatcher: SmartDeleteWatcherEngine
+    private var smartDeleteLifecycleTask: Task<Void, Never>?
 
     var moleBinaryPath: String?
     var moleVersion: String?
@@ -59,7 +74,28 @@ final class AppState {
         self.launchOptions = launchOptions
         let savedPath = UserDefaults.standard.string(forKey: "MoleGUI.customMolePath") ?? ""
         self.customMolePath = savedPath
-        self.smartDeleteEnabled = UserDefaults.standard.object(forKey: "MoleGUI.smartDeleteEnabled") as? Bool ?? false
+        let savedSmartDelete = UserDefaults.standard.object(forKey: "MoleGUI.smartDeleteEnabled") as? Bool ?? false
+        self.smartDeleteEnabled = launchOptions.smartDeleteForceOn ? true : savedSmartDelete
+        let savedIgnored = UserDefaults.standard.stringArray(forKey: "MoleGUI.smartDeleteIgnoredBundleIDs") ?? []
+        let ignoredSet = Set(savedIgnored.map { $0.lowercased() })
+        self.smartDeleteIgnoredBundleIDs = ignoredSet
+        self.loginItemService = LoginItemService()
+
+        var watchDirs = [
+            "/Applications",
+            UninstallPathAllowlist.normalize((NSHomeDirectory() as NSString).appendingPathComponent("Applications")),
+        ]
+        #if DEBUG
+        if let extraDir = launchOptions.smartDeleteExtraWatchDir {
+            watchDirs.append(extraDir)
+        }
+        #endif
+        self.smartDeleteWatcher = SmartDeleteWatcherEngine(
+            watchedAppDirectories: watchDirs,
+            debounceInterval: launchOptions.smartDeleteForceOn ? 0.4 : 1.0,
+            ignoredBundleIDs: ignoredSet
+        )
+
         let runner = LiveMoleRunner(customBinaryPath: savedPath.isEmpty ? nil : savedPath)
         self.runner = runner
 
@@ -87,10 +123,23 @@ final class AppState {
         self.historyStore = HistoryStore(runner: runner)
 
         self.moleBinaryPath = runner.binaryPath()
+        let watcher = self.smartDeleteWatcher
+        self.uninstallStore.onAppTrashed = { path, bundleID in
+            Task {
+                await watcher.recordOwnRemoval(path: path, bundleID: bundleID)
+            }
+        }
         applyWindowAppearance()
     }
 
     func cancelAllTasks() {
+        smartDeleteLifecycleTask?.cancel()
+        smartDeleteLifecycleTask = nil
+        smartDeletePanelController.close()
+        let watcher = self.smartDeleteWatcher
+        Task {
+            await watcher.stop()
+        }
         statusStore.stopLivePolling()
         cleanStore.cancel()
         analyzeStore.cancel()
@@ -125,6 +174,13 @@ final class AppState {
 
     func bootstrap() async {
         applyWindowAppearance()
+        loginItemService.refreshStatus()
+
+        await configureSmartDeleteWatcherHandlers()
+        if smartDeleteEnabled {
+            await startSmartDeleteWatcher()
+        }
+
         await refreshBinaryInfo()
         guard moleBinaryPath != nil else { return }
 
@@ -158,7 +214,9 @@ final class AppState {
             }
             uninstallStore.loadItemsIfNeeded(for: uninstallStore.activeTab)
             #if DEBUG
-            if launchOptions.inspectAppTarget != nil || launchOptions.showConfirmSheet {
+            if launchOptions.showAdminConfirmFixture {
+                presentSyntheticAdminConfirmFixtureForDebug()
+            } else if launchOptions.inspectAppTarget != nil || launchOptions.showConfirmSheet {
                 Task { [weak self] in
                     await self?.runDebugUninstallInspection()
                 }
@@ -206,6 +264,169 @@ final class AppState {
             }
         } catch {
             moleVersion = nil
+        }
+    }
+
+    // MARK: - SmartDelete Watcher Coordination
+
+    private func handleSmartDeleteToggleChanged(_ enabled: Bool) {
+        smartDeleteLifecycleTask?.cancel()
+        if enabled {
+            smartDeleteLifecycleTask = Task { [weak self] in
+                await self?.configureSmartDeleteWatcherHandlers()
+                await self?.startSmartDeleteWatcher()
+                if self?.launchOptions.isAutomatedDebugRun == false {
+                    await self?.requestNotificationAuthorizationIfInteractive()
+                }
+            }
+        } else {
+            smartDeletePanelController.close()
+            if loginItemService.isEnabled {
+                loginItemService.setEnabled(false)
+            }
+            smartDeleteLifecycleTask = Task { [weak self] in
+                await self?.smartDeleteWatcher.stop()
+                await MainActor.run {
+                    self?.smartDeleteWatchMode = .stopped
+                    self?.smartDeleteTrashAccessDenied = false
+                    self?.smartDeleteSnapshottedCount = 0
+                }
+            }
+        }
+    }
+
+    private func configureSmartDeleteWatcherHandlers() async {
+        await smartDeleteWatcher.setHandlers(
+            onCandidateDetected: { [weak self] candidate, source in
+                await MainActor.run {
+                    self?.handleSmartDeleteCandidate(candidate, source: source)
+                }
+            },
+            onStatusChanged: { [weak self] snapshot in
+                await MainActor.run {
+                    self?.smartDeleteWatchMode = snapshot.mode
+                    self?.smartDeleteTrashAccessDenied = snapshot.trashAccessDenied
+                    self?.smartDeleteSnapshottedCount = snapshot.snapshottedAppCount
+                }
+            }
+        )
+    }
+
+    private func startSmartDeleteWatcher() async {
+        let status = await smartDeleteWatcher.start()
+        smartDeleteWatchMode = status.mode
+        smartDeleteTrashAccessDenied = status.trashAccessDenied
+        smartDeleteSnapshottedCount = status.snapshottedAppCount
+    }
+
+    func ignoreSmartDeleteBundleID(_ bundleID: String) {
+        let lower = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty, lower != "unknown" else { return }
+        smartDeleteIgnoredBundleIDs.insert(lower)
+        UserDefaults.standard.set(Array(smartDeleteIgnoredBundleIDs).sorted(), forKey: "MoleGUI.smartDeleteIgnoredBundleIDs")
+        let watcher = self.smartDeleteWatcher
+        Task {
+            await watcher.addIgnoredBundleID(lower)
+        }
+        showToast("已忽略该应用的 SmartDelete 提醒")
+    }
+
+    func clearSmartDeleteIgnoredBundleIDs() {
+        smartDeleteIgnoredBundleIDs.removeAll()
+        UserDefaults.standard.set([String](), forKey: "MoleGUI.smartDeleteIgnoredBundleIDs")
+        let watcher = self.smartDeleteWatcher
+        Task {
+            await watcher.updateIgnoredBundleIDs([])
+        }
+        showToast("已清空 SmartDelete 忽略列表")
+    }
+
+    func openFullDiskAccessSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func handleSmartDeleteCandidate(_ candidate: SmartDeleteCandidate, source: SmartDeleteDetectionSource) {
+        smartDeleteLastCandidate = candidate
+
+        #if DEBUG
+        if let snapshotPath = launchOptions.smartDeletePanelSnapshotPath {
+            smartDeletePanelController.capturePanelSnapshot(
+                candidate: candidate,
+                source: source,
+                appearance: appearance,
+                allowlist: uninstallStore.allowlist,
+                to: snapshotPath
+            )
+            if !launchOptions.debugAutoConfirmDummy {
+                cancelAllTasks()
+                MoleProcessRegistry.shared.terminateAllSynchronously()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    exit(0)
+                }
+                return
+            }
+        }
+        #endif
+
+        let shouldAutoConfirm: Bool = {
+            #if DEBUG
+            return launchOptions.debugAutoConfirmDummy
+            #else
+            return false
+            #endif
+        }()
+
+        smartDeletePanelController.present(
+            candidate: candidate,
+            source: source,
+            appearance: appearance,
+            allowlist: uninstallStore.allowlist,
+            coordinator: uninstallStore.trashCoordinator,
+            autoConfirmDummy: shouldAutoConfirm,
+            onIgnoreApp: { [weak self] bid in
+                self?.ignoreSmartDeleteBundleID(bid)
+            },
+            onTrashCompleted: { [weak self] result in
+                guard let self else { return }
+                self.showToast("SmartDelete 已移至废纸篓 \(result.trashedPaths.count) 项（\(ByteSizeParser.formatDecimal(result.freedBytes))）")
+                #if DEBUG
+                if self.launchOptions.debugAutoConfirmDummy {
+                    self.cancelAllTasks()
+                    MoleProcessRegistry.shared.terminateAllSynchronously()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        exit(0)
+                    }
+                }
+                #endif
+            }
+        )
+
+        if !launchOptions.isAutomatedDebugRun {
+            postSmartDeleteNotificationIfAuthorized(candidate: candidate)
+        }
+    }
+
+    private func requestNotificationAuthorizationIfInteractive() async {
+        guard !launchOptions.isAutomatedDebugRun else { return }
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+    }
+
+    private func postSmartDeleteNotificationIfAuthorized(candidate: SmartDeleteCandidate) {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "SmartDelete 检测到残留文件"
+            content.body = "「\(candidate.report.app.name)」还有 \(candidate.leftoverCount) 项残留（共 \(ByteSizeParser.formatDecimal(candidate.leftoverBytes))），点击查看并确认移至废纸篓。"
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: "MoleGUI.SmartDelete.\(UUID().uuidString)",
+                content: content,
+                trigger: nil
+            )
+            center.add(request)
         }
     }
 
@@ -374,6 +595,54 @@ final class AppState {
            let req = uninstallStore.buildTrashConfirmationRequest() {
             requestConfirmation(req) { [weak self] in
                 self?.showToast("调试预览模式：已拦截移至废纸篓操作")
+            }
+        }
+    }
+
+    /// DEBUG-only synthetic fixture to verify the ConfirmationSheet admin authorization notice visually
+    /// using nonexistent dummy paths (never executed on any real file).
+    private func presentSyntheticAdminConfirmFixtureForDebug() {
+        let dummyApp = InstalledApp(
+            name: "Dummy Admin Fixture",
+            bundleIdentifier: "com.wszf.dummy.admin-preview",
+            path: "/Applications/Dummy Admin Fixture.app",
+            sizeBytes: 28_400_000,
+            source: "调试示例"
+        )
+        let files = [
+            RelatedFile(
+                path: "/Applications/Dummy Admin Fixture.app",
+                category: .appBundle,
+                sizeBytes: 28_400_000,
+                isDirectory: true,
+                matchReason: .primaryBundle,
+                needsAdmin: true
+            ),
+            RelatedFile(
+                path: "/Library/LaunchDaemons/com.wszf.dummy.admin-preview.plist",
+                category: .launchAgents,
+                sizeBytes: 4_096,
+                isDirectory: false,
+                matchReason: .bundleIdentifier("com.wszf.dummy.admin-preview"),
+                needsAdmin: true
+            ),
+            RelatedFile(
+                path: (NSHomeDirectory() as NSString).appendingPathComponent("Library/Preferences/com.wszf.dummy.admin-preview.plist"),
+                category: .preferences,
+                sizeBytes: 12_288,
+                isDirectory: false,
+                matchReason: .bundleIdentifier("com.wszf.dummy.admin-preview"),
+                needsAdmin: false
+            ),
+        ]
+        let report = UninstallScanReport(app: dummyApp, relatedFiles: files)
+        uninstallStore.inspectedApp = dummyApp
+        uninstallStore.scanReport = report
+        uninstallStore.selectedFileIDs = Set(files.map(\.id))
+
+        if let req = uninstallStore.buildTrashConfirmationRequest() {
+            requestConfirmation(req) { [weak self] in
+                self?.showToast("调试预览模式：已拦截管理员授权废纸篓示例操作")
             }
         }
     }

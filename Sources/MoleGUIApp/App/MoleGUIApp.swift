@@ -5,6 +5,7 @@ import SwiftUI
 final class MoleAppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (@MainActor () -> Void)?
     var onOpenURLs: (@MainActor ([URL]) -> Void)?
+    var shouldStayAliveWhenWindowsClosed: (@MainActor () -> Bool)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MoleProcessRegistry.shared.installTerminationHandlers()
@@ -17,7 +18,9 @@ final class MoleAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        MainActor.assumeIsolated {
+            !(shouldStayAliveWhenWindowsClosed?() ?? false)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -34,7 +37,7 @@ struct MoleGUIApp: App {
     @State private var appState = AppState()
 
     var body: some Scene {
-        WindowGroup("Mole 清理") {
+        WindowGroup("Mole 清理", id: "main") {
             MainWindowView(appState: appState)
                 .preferredColorScheme(appState.appearance.colorScheme)
                 .frame(minWidth: 1000, minHeight: 660)
@@ -45,6 +48,9 @@ struct MoleGUIApp: App {
                     }
                     appDelegate.onOpenURLs = { [weak state] urls in
                         state?.handleExternalDroppedURLs(urls)
+                    }
+                    appDelegate.shouldStayAliveWhenWindowsClosed = { [weak state] in
+                        state?.smartDeleteEnabled ?? false
                     }
                     await appState.bootstrap()
                     #if DEBUG
@@ -62,6 +68,37 @@ struct MoleGUIApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
+        }
+
+        MenuBarExtra(
+            "MoleGUI SmartDelete",
+            systemImage: "sparkles",
+            isInserted: Binding(
+                get: { appState.smartDeleteEnabled },
+                set: { appState.smartDeleteEnabled = $0 }
+            )
+        ) {
+            Text(appState.smartDeleteWatchMode.isActive ? "SmartDelete 已开启" : "SmartDelete 启动中…")
+            if appState.smartDeleteTrashAccessDenied {
+                Text("模式：应用目录快照监听（无 FDA 降级）")
+            }
+            Divider()
+            Button("打开 MoleGUI") {
+                NSApp.activate(ignoringOtherApps: true)
+                if let win = NSApp.windows.first(where: { !($0 is NSPanel) }) {
+                    win.makeKeyAndOrderFront(nil)
+                } else {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+            Button("暂停监听") {
+                appState.smartDeleteEnabled = false
+            }
+            Divider()
+            Button("退出") {
+                appState.cancelAllTasks()
+                NSApp.terminate(nil)
+            }
         }
     }
 }
@@ -154,6 +191,9 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             case .status:
                 return appState.statusStore.snapshot != nil
             case .uninstall:
+                if appState.launchOptions.showAdminConfirmFixture {
+                    return appState.pendingConfirmation != nil
+                }
                 if appState.launchOptions.showConfirmSheet {
                     return !appState.uninstallStore.isScanningRelated
                         && appState.uninstallStore.scanReport != nil
