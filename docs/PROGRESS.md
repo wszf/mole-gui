@@ -97,3 +97,26 @@ open build/Release/MoleGUI.app
 - **构建与测试**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 warnings / 0 errors**；`./Scripts/test.sh` 全部 **17/17** 单元测试通过。
 - **实机全页面验证**：在真实窗口中运行 `analyze` 满 45 秒（覆盖完整 `mo analyze --json` 返回渲染）以及全量 10 个页面，验证 `~/Library/Logs/DiagnosticReports/` **零新增崩溃报告**，且 `clean` 扫描中途收到 `SIGTERM` 退出后 **零残留 `mo` / `clean.sh` / `analyze-go` 进程**。
 
+---
+
+## 6. Stage p3 修复与验证记录
+
+### 6.1 三项修复内容
+1. **确认弹窗永久删除警告换行与底部排版修复（`ConfirmationSheetView.swift`）**：
+   - 将警告横幅改为 `HStack(alignment: .top)` 并移除挤压宽度的尾部 `Spacer()`，为 `badgeTitle` 与 `warningNote` 添加 `lineLimit(nil)` + `fixedSize(horizontal: false, vertical: true)` + `frame(maxWidth: .infinity, alignment: .leading)`，确保永久删除说明完整换行显示、不再被截断为单行省略号。
+   - 调整弹窗宽度为 `560pt` 并优化底部提示文案换行（`不会请求 sudo 管理员权限\n不涉及外接磁盘 /Volumes`），避免 `/Volumes` 路径被拆行；默认焦点继续保留在「取消」（`.keyboardShortcut(.defaultAction)`）。
+2. **`-MoleGUIShowConfirm` 调试钩子等待完整 dry-run 结束（`AppState.swift`、`MoleGUIApp.swift`）**：
+   - 移除原有的 15 秒或“首个分类到达即弹窗”逻辑；改为严格等待 `cleanStore.isScanning == false`（超时上限 180 秒，超时后仅提示而不弹出部分/不一致弹窗），再通过 `cleanStore.buildConfirmationRequest()` 从**已完成**报告构建确认弹窗（仍拦截真实删除）。
+   - `captureDebugWindowSnapshot` 同步改为在 `-MoleGUIShowConfirm` 下等待 `!cleanStore.isScanning && pendingConfirmation != nil`。
+3. **系统优化页诊断与任务详情中文化（`MoleMessageLocalizer.swift`、`OptimizeView.swift`、`ModuleStores.swift`、`MoleCoreTests.swift`）**：
+   - 基于本机 `mo optimize --dry-run` 实际输出及 `lib/optimize/diagnostics.sh`，扩展 `MoleMessageLocalizer`：`localizeOptimizeSystemSummary`、`localizeOptimizeDiagnosis`、`localizeOptimizeSummaryLine`、`localizeOptimizeDetail`，全面本地化系统概况、性能诊断、汇总计数与每项维护详情（终端折叠卡片继续保留原始英文日志）。
+   - 在 `MoleCoreTests.swift` 新增 `testMoleMessageLocalizerTranslatesRealOptimizeOutputs`（14 项实机字符串断言）。
+
+### 6.2 构建、单测与 dry-run 验证结果
+- **构建与测试**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **18/18** 单元测试通过（含新增的 `testMoleMessageLocalizerTranslatesRealOptimizeOutputs`）。
+- **系统优化页中文化实机 dry-run 验证**：使用最新 Debug 构建运行 `mo optimize --dry-run` 并更新 `docs/screenshots/optimize_dark.png`，确认系统概况、性能瓶颈诊断、汇总统计与全部维护检查项均完整显示简体中文，且终端折叠卡片保留原始输出。
+- **确认弹窗与等待扫描完成钩子 dry-run 验证**：
+  - 实机 `mo clean --dry-run` 在扫描耗时超过 180 秒超时上限时，确认 `-MoleGUIShowConfirm` 严格拒绝弹出半成品/不一致弹窗，并在退出后彻底清理子进程树（零残留 `mo` / `clean.sh` 进程，零新增崩溃报告）。
+  - 使用基于 `docs/research/mole_clean_dry_run_debug.txt` 的只读 dry-run 夹具验证完整扫描完成流程：确认弹窗严格在 `cleanStore.isScanning == false` 后弹出，警告横幅完整双行换行无截断、底部 `/Volumes` 不拆行，且侧栏徽标、底部汇总栏与确认弹窗金额/分类数（`2.68 GB+` / `共 24 项`）逐字节一致，全程未触发任何真实删除或 Documents TCC 授权弹窗。
+
+
