@@ -86,13 +86,16 @@ public struct UninstallPathAllowlist: Sendable, Equatable {
     }
 
     public func applyRootPrefix(_ absolutePath: String) -> String {
-        let norm = Self.normalize(absolutePath)
-        guard !rootPrefix.isEmpty else { return norm }
-        if norm == rootPrefix || norm.hasPrefix(rootPrefix + "/") {
-            return norm
+        guard !rootPrefix.isEmpty else {
+            return Self.canonicalizeVarReceipts(Self.normalize(absolutePath), rootPrefix: "")
         }
-        let stripped = norm.hasPrefix("/") ? String(norm.dropFirst()) : norm
-        return Self.normalize((rootPrefix as NSString).appendingPathComponent(stripped))
+        let cleaned = absolutePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned == rootPrefix || cleaned.hasPrefix(rootPrefix + "/") {
+            return Self.canonicalizeVarReceipts(Self.normalize(cleaned), rootPrefix: rootPrefix)
+        }
+        let stripped = cleaned.hasPrefix("/") ? String(cleaned.dropFirst()) : cleaned
+        let joined = (rootPrefix as NSString).appendingPathComponent(stripped)
+        return Self.canonicalizeVarReceipts(Self.normalize(joined), rootPrefix: rootPrefix)
     }
 
     /// Evaluates whether a path is strictly allowed as a removable/scannable item (never a root folder itself).
