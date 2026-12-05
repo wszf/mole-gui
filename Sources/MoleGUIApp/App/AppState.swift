@@ -414,19 +414,22 @@ final class AppState {
     }
 
     private func postSmartDeleteNotificationIfAuthorized(candidate: SmartDeleteCandidate) {
-        let center = UNUserNotificationCenter.current()
-        center.getNotificationSettings { settings in
+        let appName = candidate.report.app.name
+        let count = candidate.leftoverCount
+        let sizeText = ByteSizeParser.formatDecimal(candidate.leftoverBytes)
+        Task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
             guard settings.authorizationStatus == .authorized else { return }
             let content = UNMutableNotificationContent()
             content.title = "SmartDelete 检测到残留文件"
-            content.body = "「\(candidate.report.app.name)」还有 \(candidate.leftoverCount) 项残留（共 \(ByteSizeParser.formatDecimal(candidate.leftoverBytes))），点击查看并确认移至废纸篓。"
+            content.body = "「\(appName)」还有 \(count) 项残留（共 \(sizeText)），点击查看并确认移至废纸篓。"
             content.sound = .default
             let request = UNNotificationRequest(
                 identifier: "MoleGUI.SmartDelete.\(UUID().uuidString)",
                 content: content,
                 trigger: nil
             )
-            center.add(request)
+            try? await UNUserNotificationCenter.current().add(request)
         }
     }
 
