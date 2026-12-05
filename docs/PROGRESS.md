@@ -395,4 +395,47 @@ open build/Release/MoleGUI.app
   - **未触碰用户真实废纸篓**（包括 `Sample App`、`Example App`、`ExampleTwo.app` 及任何原有项目）；
   - **未终止、重启或干扰用户正在运行的 Release `MoleGUI`（PID `76827` 保持存活）**；验证结束后无残留 Debug `MoleGUI` 或 `mo` 子进程，`/Applications` 与真实用户应用完好无损。
 
+---
+
+## 12. Stage p11 恢复主窗口原生红绿灯按钮（关闭 / 最小化 / 缩放）
+
+### 12.1 实机诊断（修改代码前，AppKit + 进程内 AX 探针）
+针对用户在 `abe38f9` Release 构建中反馈的「为啥界面没有关闭按钮」，在未改动任何生产 UI 代码前启动 Debug 实机窗口执行 AppKit 视图树与进程内 `AXUIElement` 诊断：
+- **窗口属性**：`styleMask = 0x800f`（包含 `.titled`、`.closable`、`.miniaturizable`、`.resizable`、`.fullSizeContentView`），`titleVisibility = .hidden (1)`，`titlebarAppearsTransparent = true`，`titlebarSeparatorStyle = .none (1)`，`toolbar = nil`，`frame = {{137, 101}, {1180, 760}}`，`contentLayoutRect = {{0, 0}, {1180, 728}}`（标题栏高度 `32pt`）。
+- **结论：按钮“存在但被父标题栏容器隐藏”（非缺失、非单纯被侧栏遮挡）**：
+  - 三个标准按钮均存在且自身 `isHidden == false`、`alphaValue == 1.0`、`isEnabled == true`：
+    - `close` (`_NSThemeCloseWidget`)：`winRect = {{9, 737}, {14, 14}}`、`screenRect = {{146, 838}, {14, 14}}`
+    - `miniaturize` (`_NSThemeWidget`)：`winRect = {{32, 737}, {14, 14}}`、`screenRect = {{169, 838}, {14, 14}}`
+    - `zoom` (`_NSThemeZoomWidget`)：`winRect = {{55, 737}, {14, 14}}`、`screenRect = {{192, 838}, {14, 14}}`
+  - 但其祖先视图链为：`_NSThemeCloseWidget(hidden=false, alpha=1.00) -> NSTitlebarView(hidden=false, alpha=0.00) -> NSTitlebarContainerView(hidden=true, alpha=1.00) -> NSThemeFrame`。因此 `btn.isHiddenOrHasHiddenAncestor == true`，所有红绿灯按钮不可见。
+  - 在 `NSThemeFrame` 中 `NSTitlebarContainerView` 因 `isHidden == true` 被跳过，导致 `NSThemeFrame.hitTest(closeCenter)` 直接穿透命中下方的 `NSHostingView<ModifiedContent<ColumnView, NavigationPaneModifier<SidebarStyleContext>>>`，按钮既看不见也无法点击。
+
+### 12.2 根因
+1. **核心根因**：Stage p6 为抑制侧栏切换按钮而在 `MainWindowView.swift` 的侧栏、细节栏与 `NavigationSplitView` 上添加了 `.toolbar(.hidden, for: .windowToolbar)`。在 macOS `.windowStyle(.hiddenTitleBar)` 窗口下，该修饰符会令 SwiftUI/AppKit 将整个 `NSTitlebarContainerView` 置为 `isHidden = true` 并将 `NSTitlebarView.alphaValue` 置为 `0.0`，连带隐藏了原生红绿灯按钮。此前 p1–p10 的 `DebugSnapshotCanvas`（`ImageRenderer`）使用静态手绘红黄绿圆点，未能暴露真实 `NSThemeFrame` 中的红绿灯缺失。
+2. **次要视觉细节**：原侧栏将 `.background(.ultraThinMaterial)` 放在受 `safeAreaInsets.top`（`32pt`）约束的 `GeometryReader` 内部，导致侧栏顶部 `32pt` 标题栏条带与下方材质之间出现水平接缝；同时侧栏顶部标志仅硬编码 `.padding(.top, 10)` 而未联动真实窗口标题栏高度与安全区。
+
+### 12.3 修复内容
+1. **恢复真实标题栏与红绿灯可见性（`Sources/MoleGUIApp/Views/MainWindowView.swift`）**：
+   - 移除 `MainWindowView` 中三处 `.toolbar(.hidden, for: .windowToolbar)`，保留 `.windowStyle(.hiddenTitleBar)`、`.toolbar(removing: .sidebarToggle)`（继续隐藏侧栏切换按钮）与 `.toolbarBackground(.hidden, for: .windowToolbar)`（保持标题栏透明）。
+   - 强化 `WindowChromeStabilizer`：确保 `styleMask` 始终包含 `.closable` / `.miniaturizable` / `.resizable`；在非全屏模式下确保三个 `standardWindowButton` 及其标题栏祖先容器永不被隐藏或透明化，并上报真实窗口标题栏高度（`window.frame.height - window.contentLayoutRect.height`）；完整保留 p6 `titleVisibility = .hidden` / 透明标题栏、p9 侧栏宽度防护与 p10 `GeometryReader` + `minHeight: 0` 列级隔离边界。
+2. **侧栏安全区顶部留白与无缝材质（`Sources/MoleCore/Layout/SidebarColumnMetrics.swift`、`MainWindowView.swift`）**：
+   - 新增可单测纯函数 `SidebarColumnMetrics.sidebarHeaderTopPadding(windowTitlebarHeight:appliedTopSafeArea:)`，根据真实标题栏高度与已生效安全区计算顶部留白，确保「Mole 清理」标志始终位于红绿灯下方、绝不重叠。
+   - 将侧栏 `.background(.ultraThinMaterial, ignoresSafeAreaEdges: [.top, .bottom])` 移至 `GeometryReader` 外层，消除顶部 `32pt` 水平接缝，同时仅对标题栏下方的 `GeometryReader` 内容施加 `.clipped()`，不影响前方 `NSTitlebarContainerView` 中的红绿灯命中测试。
+3. **扩展实机 `NSWindow` 布局不变量钩子与回归单测（`MoleGUIApp.swift`、`LaunchOptions.swift`、`PostCleanupFlowTests.swift`、`SidebarColumnMetricsTests.swift`、`UninstallLayoutAuditTests.swift`）**：
+   - 扩展 `checkLiveWindowInvariants`：在原有 p10 `NavigationSplitRepresentable` 零偏移/等高与侧栏宽度校验基础上，新增对 `.titled/.closable/.miniaturizable/.resizable`、三个 `standardWindowButton` 非空/`isHidden == false`/`isHiddenOrHasHiddenAncestor == false`/祖先 `alphaValue > 0.9`、`isEnabled == true`、左上角标题栏区域几何边界以及 `NSThemeFrame.hitTest(buttonCenter)` 必须直达按钮本身（绝不被侧栏遮挡）的强断言。
+   - 新增 `#if DEBUG` 实机审计入口 `-MoleGUIP11TrafficAuditDir` 与基于 `NSThemeFrame` 的真实窗口快照工具 `captureLiveThemeFramePNG`（直接捕获真实 AppKit 红绿灯而非手绘假圆点）。
+
+### 12.4 构建、单测、实机验收与安全复核
+- **构建与单测**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **60/60** 单元测试通过（含新增 `testSidebarHeaderTopPaddingRespectsTitlebarHeightAndSafeArea` 及禁止 `.toolbar(.hidden, for: .windowToolbar)` 与红绿灯不变量源码回归检查）。
+- **实机全页面与状态不变量审计（纯只读，零清理/零废纸篓操作）**：
+  - 在真实 Debug `NSWindow` 上依次验证全部 10 个页面（概览深/浅色、清理及合成结果态、卸载应用空态/选中真实应用只读/受保护插件 `NPClientBinding` `1180×760` 与 `1100×640`/「已移除」态、磁盘分析、项目清理及合成结果态、安装包、系统优化、系统状态、历史记录、设置），输出 **`LAYOUT_INVARIANTS_PASSED (0 violations across all pages, states, and traffic-light checks)`**；修复后 `themeFrame.hitTest(center)` 对 `close` / `miniaturize` / `zoom` 分别准确命中 `_NSThemeCloseWidget` / `_NSThemeWidget` / `_NSThemeZoomWidget`，且所有状态 `NavigationSplitRepresentable.frame` 保持 `{{0, 0}, {windowWidth, windowHeight}}`。
+  - 已保存并人工逐张核验真实 `NSThemeFrame` 验收截图至 `docs/screenshots/`：
+    - `p11_traffic_overview_dark.png`（概览页深色：红黄绿三键清晰可见，侧栏材质无接缝，「Mole 清理」标志位于三键下方）
+    - `p11_traffic_uninstall_dark.png`（卸载应用页深色：红绿灯清晰可见，运行中应用横幅与列表正常）
+    - `p11_traffic_uninstall_protected_dark.png`（受保护插件 `NPClientBinding` 深色：无上移、无侧栏切换按钮、红绿灯清晰可见）
+    - `p11_traffic_settings_dark.png`（偏好设置页深色：红绿灯清晰可见）
+- **安全与环境确认**：
+  - 本阶段全程未执行任何真实清理、卸载或废纸篓操作，未触碰 `~/.Trash`；
+  - **未终止、退出或干扰用户正在运行的 Release `MoleGUI`（PID `35447` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
+
 
