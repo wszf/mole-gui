@@ -77,10 +77,7 @@ struct MoleGUIApp: App {
         MenuBarExtra(
             "MoleGUI SmartDelete",
             systemImage: "sparkles",
-            isInserted: Binding(
-                get: { appState.smartDeleteEnabled && !appState.launchOptions.isAutomatedDebugRun },
-                set: { appState.smartDeleteEnabled = $0 }
-            )
+            isInserted: .constant(appState.smartDeleteEnabled && !appState.launchOptions.isAutomatedDebugRun)
         ) {
             Text(appState.smartDeleteWatchMode.isActive ? "SmartDelete 已开启" : "SmartDelete 启动中…")
             if appState.smartDeleteTrashAccessDenied {
