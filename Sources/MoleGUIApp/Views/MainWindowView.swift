@@ -83,42 +83,67 @@ struct MainWindowView: View {
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
 
-        ZStack(alignment: .bottom) {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            GeometryReader { geo in
                 sidebarContent(palette: palette)
-                    .navigationSplitViewColumnWidth(min: CGFloat(SidebarColumnMetrics.minWidth), ideal: CGFloat(SidebarColumnMetrics.idealWidth), max: CGFloat(SidebarColumnMetrics.maxWidth))
-                    .toolbar(removing: .sidebarToggle)
-                    .toolbar(.hidden, for: .windowToolbar)
-            } detail: {
-                ZStack {
-                    MoleCanvasBackground()
-
-                    if appState.moleBinaryPath == nil && appState.selectedPage != .settings {
-                        MoleMissingView(appState: appState)
-                    } else {
-                        detailPageView
-                            .id(appState.selectedPage)
-                            .transition(
-                                reduceMotion
-                                    ? .identity
-                                    : .opacity.combined(with: .offset(y: 6))
-                            )
-                    }
-                }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: appState.selectedPage)
-                .toolbar(.hidden, for: .windowToolbar)
-                .navigationTitle("")
+                    .frame(
+                        width: max(CGFloat(SidebarColumnMetrics.minWidth), geo.size.width),
+                        height: max(0, geo.size.height),
+                        alignment: .topLeading
+                    )
+                    .clipped()
             }
-            .navigationSplitViewStyle(.balanced)
-            .navigationTitle("")
+            .frame(minWidth: CGFloat(SidebarColumnMetrics.minWidth), maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .navigationSplitViewColumnWidth(
+                min: CGFloat(SidebarColumnMetrics.minWidth),
+                ideal: CGFloat(SidebarColumnMetrics.idealWidth),
+                max: CGFloat(SidebarColumnMetrics.maxWidth)
+            )
+            .toolbar(removing: .sidebarToggle)
             .toolbar(.hidden, for: .windowToolbar)
-            .toolbarBackground(.hidden, for: .windowToolbar)
-            .background {
-                if !staticSnapshotMode {
-                    WindowChromeStabilizer()
-                }
-            }
+        } detail: {
+            ZStack {
+                MoleCanvasBackground()
 
+                GeometryReader { geo in
+                    Group {
+                        if appState.moleBinaryPath == nil && appState.selectedPage != .settings {
+                            MoleMissingView(appState: appState)
+                        } else {
+                            detailPageView
+                                .id(appState.selectedPage)
+                                .transition(
+                                    reduceMotion
+                                        ? .identity
+                                        : .opacity.combined(with: .offset(y: 6))
+                                )
+                        }
+                    }
+                    .frame(
+                        width: max(0, geo.size.width),
+                        height: max(0, geo.size.height),
+                        alignment: .topLeading
+                    )
+                    .clipped()
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: appState.selectedPage)
+            .toolbar(.hidden, for: .windowToolbar)
+            .navigationTitle("")
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .navigationSplitViewStyle(.balanced)
+        .navigationTitle("")
+        .toolbar(.hidden, for: .windowToolbar)
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .background {
+            if !staticSnapshotMode {
+                WindowChromeStabilizer()
+            }
+        }
+        .overlay(alignment: .bottom) {
             // Floating toast feedback
             if let toast = appState.toastMessage {
                 HStack(spacing: 10) {
@@ -204,7 +229,7 @@ struct MainWindowView: View {
             .padding(.top, 10)
             .padding(.bottom, 14)
 
-            // Navigation items
+            // Navigation items (only this inner nav list scrolls when window is short)
             MoleScrollContainer {
                 VStack(spacing: 4) {
                     ForEach(NavigationPage.mainSidebarPages) { page in
@@ -220,8 +245,7 @@ struct MainWindowView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 12)
             }
-
-            Spacer(minLength: 8)
+            .frame(minHeight: 0, maxHeight: .infinity)
 
             // Pinned Mini Disk Ring + Mole CLI version
             SidebarDiskFooter(
@@ -231,6 +255,7 @@ struct MainWindowView: View {
                 appState.selectedPage = .overview
             }
             .padding(.horizontal, 10)
+            .padding(.top, 8)
             .padding(.bottom, 12)
         }
         .frame(minWidth: CGFloat(SidebarColumnMetrics.minWidth), maxWidth: .infinity, alignment: .topLeading)

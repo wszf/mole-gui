@@ -117,11 +117,11 @@ struct OperationProgressStage: View {
     }
 
     private var ringDiameter: CGFloat {
-        compact ? 174 : 228
+        compact ? 156 : 228
     }
 
     private var ringLineWidth: CGFloat {
-        compact ? 16 : 20
+        compact ? 14 : 20
     }
 
     private var accentColor: Color {
@@ -539,7 +539,8 @@ struct OperationProgressStage: View {
                 Text(completion?.subtitle ?? progress.phaseLabel ?? subtitle)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(3)
+                    .layoutPriority(1)
             }
 
             // Determinate or Flowing Progress Bar

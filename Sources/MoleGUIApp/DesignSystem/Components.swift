@@ -16,10 +16,19 @@ extension EnvironmentValues {
     }
 }
 
-/// Uses native `ScrollView` in interactive windows; renders top-aligned clipped content during DEBUG `ImageRenderer` snapshots.
+/// Uses native `ScrollView` with optional scroll-to-top reset in interactive windows;
+/// renders top-aligned clipped content during DEBUG `ImageRenderer` snapshots.
 struct MoleScrollContainer<Content: View>: View {
     @Environment(\.moleStaticSnapshotMode) private var staticSnapshotMode
+    private let resetID: AnyHashable?
     @ViewBuilder var content: () -> Content
+
+    private static var topAnchorID: String { "mole.scroll.top.anchor" }
+
+    init(resetID: AnyHashable? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.resetID = resetID
+        self.content = content
+    }
 
     var body: some View {
         if staticSnapshotMode {
@@ -30,8 +39,26 @@ struct MoleScrollContainer<Content: View>: View {
                 }
                 .clipped()
         } else {
-            ScrollView {
-                content()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 1)
+                            .id(Self.topAnchorID)
+                            .allowsHitTesting(false)
+                        content()
+                            .padding(.top, -1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .onAppear {
+                    if resetID != nil {
+                        proxy.scrollTo(Self.topAnchorID, anchor: .top)
+                    }
+                }
+                .onChange(of: resetID) { _, _ in
+                    proxy.scrollTo(Self.topAnchorID, anchor: .top)
+                }
             }
         }
     }
@@ -636,7 +663,9 @@ struct PreviewModeBanner: View {
                     .font(.system(size: 13, weight: .semibold))
                 Text(badgeText)
                     .font(.system(size: 12, weight: .bold))
+                    .lineLimit(1)
             }
+            .fixedSize()
             .foregroundStyle(palette.accentCyan)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -648,7 +677,7 @@ struct PreviewModeBanner: View {
             Text(message)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(palette.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(3)
 
             Spacer(minLength: 0)
         }
