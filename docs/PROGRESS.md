@@ -345,3 +345,54 @@ open build/Release/MoleGUI.app
 - 标题与导航标签：`lineLimit(1)` + `layoutPriority(1)`；徽标再加 `fixedSize(horizontal: true)`，避免被压成竖排。
 - 次要防护：启动时校验并改写过窄的 `NSSplitView Subview Frames`；`WindowChromeStabilizer` 给侧栏加上 212–256pt 宽度约束，并在恢复过窄宽度时把分割条推回设计宽度。`SidebarColumnMetrics` 带单元测试。
 
+---
+
+## 11. Stage p10 卸载应用与操作后结果页布局/交互全量审计与根因修复
+
+### 11.1 真实用户 Bug 复现与实机几何证据
+- **用户反馈现象**：在「卸载应用」页卸载「Sample App」后，整个窗口内容仿佛向上滚走——页面大标题「卸载应用」、4 个分类标签、拖拽区及结果卡 Hero 均跑出窗口顶部之外；右侧面板顶部仅见「已移入废纸篓的项目 (2 项)」且下方出现大片空白；左侧侧栏顶部也被截断，从「系统优化」开始显示。
+- **实机 Debug 窗口几何探针复现（修改代码前）**：
+  - 使用独立假夹具 `~/Scratch/molegui-p10-fixture/Dummy P10 molegui-p10-fixture.app` 在真实 `NSWindow`（`1180×760`）中复现完整卸载流程，直接捕获到精确根因帧数据：
+    - 卸载进行中：`AppKitPlatformViewHost<NavigationSplitRepresentable> frame={{0, 0}, {1180, 760}}`（正常）
+    - 切换至卸载结果卡瞬间：`NavigationSplitRepresentable` 暴涨至 **`frame={{0, -382}, {1180, 1556}}`**（高度比窗口高出 796pt、整体上移 `382pt`，导致侧栏前 6 项及 Logo 顶出视口恰从「系统优化」起显，右侧 Hero 顶出视口恰从「已移入废纸篓的项目」起显，且结果卡内部 `HostingScrollView` 被拉伸至 `1112pt` 形成大片空白）。
+    - 在 `1100×640` 矮窗选中受保护插件 `NPClientBinding` 时，同类机制同样使 `NavigationSplitRepresentable` 暴涨至 **`frame={{0, -105}, {1100, 934}}`**。
+
+### 11.2 审计发现与根因
+1. **零宽最小尺寸查询撑爆 `NavigationSplitView`（核心根因）**：
+   - `fullPostTrashResultCard` 顶部 Hero 中两段较长中文 `Text` 以及 `statusBanner`（受保护横幅）位于非滚动区且带有 `.fixedSize(horizontal: false, vertical: true)`。SwiftUI/AppKit 在计算 `NavigationSplitView` 细节栏最小高度（`sizeThatFits(width: 0)`）时，会按零宽逐字换行累加数十行高度，直接把 `NavigationSplitRepresentable` 最小高度推至 `1556pt`（或 `934pt`），超出 `NSWindow` 高度后被居中偏移至 `y = -382`（连同侧栏一起顶出窗口顶部）。
+   - 此前 `DebugSnapshotCanvas`（`ImageRenderer`）使用静态 `HStack` 而非真实 `NavigationSplitView`，因此快照未能暴露该问题。
+2. **`NavigationSplitView` 缺少列级尺寸隔离边界**：`MainWindowView` 的侧栏与细节栏未用 `GeometryReader` + `minHeight: 0` 隔离，任意子视图的最小高度异常都会向上穿透影响整个分栏窗口与侧栏原点。
+3. **滚动容器缺少状态切换复位与分支隔离**：`MoleScrollContainer` 为裸 `ScrollView`，缺少 `ScrollViewReader` 顶锚复位机制；`UninstallView` 细节栏各状态切换也未绑定独立 `.id`，容易残留上一状态的滚动位置。
+4. **卸载结果卡短列表留白与窄窗排版**：当仅移入 2–3 项时，结果卡下方存在大块视觉空洞；同时在 `1100×640` 窗口下，关联文件汇总行的「含 N 项需管理员授权」徽标存在水平拥挤风险，`missingAppStateCard` 在矮窗下也缺乏滚动保护。
+5. **系统清理与项目清理结果态页头未固定**：`CleanView` 与 `PurgeView` 原先将 `PageHeaderView` 放在 `MoleScrollContainer` 内部，滚动列表后页头会滚出视口，切换至进度/结果态时也不会自动滚回顶部。
+
+### 11.3 修复内容
+1. **架构级防溢边界（`MainWindowView.swift`）**：
+   - 为 `NavigationSplitView` 的侧栏与细节栏统一包裹 `GeometryReader` + `.frame(minHeight: 0, maxHeight: .infinity)` + `.clipped()`（背景 `MoleCanvasBackground` 仍保留在透明标题栏安全区），从结构上彻底阻断子视图最小高度向上撑爆 `NavigationSplitRepresentable`；浮动 Toast 改为 `.overlay(alignment: .bottom)`，完整保留 p6 `WindowChromeStabilizer` 与 p9 `SidebarColumnMetrics`。
+   - 优化侧栏内部排布，使 `MoleScrollContainer` 仅包裹导航项列表，顶部 Logo 与底部迷你磁盘环在任意窗口高度下严格固定。
+2. **可复位滚动容器（`Components.swift`）**：
+   - 为 `MoleScrollContainer` 新增可选 `resetID: AnyHashable? = nil` 参数与 `ScrollViewReader` 顶部锚点自动复位（`onAppear` / `onChange(of: resetID)`），同时完整保留 `moleStaticSnapshotMode` 静态渲染行为；修复 `PreviewModeBanner` 中「预览模式」胶囊在窄宽下的竖排挤压并移除不安全的零宽 `.fixedSize(horizontal: false, vertical: true)`。
+3. **卸载应用全状态与结果卡重构（`UninstallInspectorLayoutState.swift`、`UninstallView.swift`、`UninstallStore.swift`、`OperationProgressStage.swift`）**：
+   - 新增纯函数模型 `UninstallInspectorMode`（`MoleCore`），统一驱动细节栏分支 `.id(mode.branchIdentity)`、滚动复位令牌 `mode.scrollResetToken` 与左侧列表选中高亮 `mode.highlightedInventoryAppID`（结果卡、「已移除」与空态不残留幽灵高亮；撤销还原后同步复位列表滚动）。
+   - 移除 `UninstallView` 与 `OperationProgressStage` 中所有触发零宽高度爆炸的 `.fixedSize(horizontal: false, vertical: true)`，改为安全 `.lineLimit(...)` + `.layoutPriority(1)`。
+   - 升级 `fullPostTrashResultCard`：顶部固定 Hero + 3 项紧凑指标芯片（移入项数 / 涉及体积 / 恢复保障），中间可独立滚动列表内置「下一步建议」卡片（预览下一款待查应用与一键跳转，消除短列表空洞），底部固定「在废纸篓中显示」「撤销」「完成并查看下一款」操作栏。
+   - 优化关联文件管理员提示排版（独立第二行无溢出）、`missingAppStateCard` / `emptyInspectorState` 矮窗滚动兜底与 `OperationProgressStage` 紧凑环尺寸，并在 `1180×760` 与 `1100×640` 双尺寸下验证无裁剪。
+4. **系统清理与项目清理结果态同构加固（`CleanView.swift`、`PurgeView.swift`、`OperationPageScrollToken`）**：
+   - 将 `PageHeaderView` 固定于 `MoleScrollContainer` 之外，接入 `OperationPageScrollToken` 在预览 / 进度 / 结果切换时自动滚回顶部；为无残留列表的结果态补充「清理后建议操作」快捷卡片（磁盘概览 / 磁盘分析 / 历史记录），底部主按钮「重新扫描」始终触手可及。
+
+### 11.4 构建、单元测试、实机假夹具审计与安全复核
+- **构建与测试**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **59/59** 单元测试通过（新增 `UninstallLayoutAuditTests` 4 组测试，覆盖 `UninstallInspectorMode` 状态切换/高亮/滚动令牌、`OperationPageScrollToken`、p10 假夹具安全守卫以及视图源码级布局不变量回归检查）。
+- **实机 `NSWindow` 全状态几何审计（仅操作 `~/Scratch/molegui-p10-fixture/` 假夹具）**：
+  - 使用 Debug 构建在真实窗口中顺序验证 12 个检查点（空态、选中假夹具、确认弹窗开启、进度舞台、卸载后结果卡 `1180×760` 与 `1100×640`、撤销后还原、「已移除」态、受保护插件 `NPClientBinding` `1180×760` 与 `1100×640`、清理结果态、项目清理结果态），实测 **`LAYOUT_INVARIANTS_PASSED`（0 violations）**：所有状态下 `NavigationSplitRepresentable.frame` 均严格等于 `{{0, 0}, {windowWidth, windowHeight}}`，无工具栏渗出，右侧滚动条在进入结果卡前手动滚下后自动归零复位。
+  - 已保存并逐张人工核验 10 张 2x Retina 验收截图至 `docs/screenshots/`：
+    - `p10_uninstall_idle_dark.png`、`p10_uninstall_selected_dark.png`、`p10_uninstall_protected_dark.png`
+    - `p10_uninstall_result_dark.png`、`p10_uninstall_result_light.png`、`p10_uninstall_result_short_dark.png`（`1100×640` 矮窗）
+    - `p10_uninstall_undo_dark.png`
+    - `p10_uninstall_removed_dark.png`（通过 `#if DEBUG` 缺失路径夹具触发真实 `rescanInspectedApp` 路径截取）
+    - `p10_clean_result_dark.png`、`p10_purge_result_dark.png`（通过 `#if DEBUG` 合成结果夹具钩子截取，**未执行**任何真实 `mo clean` 或 `mo purge --yes`）
+- **安全与环境确认**：
+  - 全程仅针对自建假夹具 `Dummy P10 molegui-p10-fixture.app` 及其 2 项假残留执行移入废纸篓与撤销测试；撤销后所有 3 项已自动移回原路径，随后仅删除了上述假夹具目录与文件。
+  - **未触碰用户真实废纸篓**（包括 `Sample App`、`Example App`、`ExampleTwo.app` 及任何原有项目）；
+  - **未终止、重启或干扰用户正在运行的 Release `MoleGUI`（PID `76827` 保持存活）**；验证结束后无残留 Debug `MoleGUI` 或 `mo` 子进程，`/Applications` 与真实用户应用完好无损。
+
+
