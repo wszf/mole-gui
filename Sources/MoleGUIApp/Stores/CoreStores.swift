@@ -58,8 +58,10 @@ final class StatusStore {
 @MainActor
 @Observable
 final class CleanStore {
-    private let runner: MoleRunning
-    private var activeTask: Task<Void, Never>?
+    let runner: MoleRunning
+    let selectionExecutor: CleanSelectionExecuting
+    var activeTask: Task<Void, Never>?
+    var backgroundRescanTask: Task<Void, Never>?
 
     var report: CleanPreviewReport?
     var executionResult: CleanExecutionResult?
@@ -75,15 +77,41 @@ final class CleanStore {
         return executionResult == nil && !isScanning && !isExecuting && report.totalCategoryCount > 0
     }
 
-    init(runner: MoleRunning) {
+    // Per-item selection & snapshot state (p7)
+    var snapshot: CleanSnapshot?
+    var selectionModel: CleanSelectionModel?
+    var selectionResult: CleanSelectionResult?
+    var executionProgress: CleanExecutionProgress?
+    var restoreResult: TrashRestoreResult?
+    var isRestoring = false
+    var isBackgroundRescanning = false
+    var activeFixtureHomeDirectory: String?
+
+    // Selection UI filter/sort/expansion state
+    var searchQuery: String = ""
+    var sortOrder: CleanSortOrder = .sizeDescending
+    var showSelectedOnly: Bool = false
+    var expandedSectionIDs: Set<String> = []
+    var expandedGroupIDs: Set<String> = []
+    var visibleLimitByGroup: [String: Int] = [:]
+
+    init(
+        runner: MoleRunning,
+        selectionExecutor: CleanSelectionExecuting = LiveCleanSelectionExecutor()
+    ) {
         self.runner = runner
+        self.selectionExecutor = selectionExecutor
     }
 
     func cancel() {
         activeTask?.cancel()
         activeTask = nil
+        backgroundRescanTask?.cancel()
+        backgroundRescanTask = nil
         isScanning = false
         isExecuting = false
+        isBackgroundRescanning = false
+        executionProgress = nil
     }
 
     func startDryRunScan() {
@@ -91,8 +119,12 @@ final class CleanStore {
         isScanning = true
         errorMessage = nil
         executionResult = nil
+        selectionResult = nil
+        restoreResult = nil
+        activeFixtureHomeDirectory = nil
         liveLog = "$ mo clean --dry-run\(useDebugFlag ? " --debug" : "")\n"
 
+        let scanStartedAt = Date()
         let args = useDebugFlag ? ["clean", "--dry-run", "--debug"] : ["clean", "--dry-run"]
         let runner = self.runner
 
@@ -112,7 +144,16 @@ final class CleanStore {
                 }
                 guard !Task.isCancelled else { return }
                 let parsed = CleanDryRunTextParser.parse(res.combinedOutput)
+                // Immediately snapshot ~/.config/mole/clean-list.txt off the main thread
+                let loadedSnapshot = await Task.detached(priority: .userInitiated) {
+                    CleanSnapshotLoader.loadSnapshotIfFresh(
+                        after: scanStartedAt,
+                        report: parsed
+                    )
+                }.value
+                guard !Task.isCancelled else { return }
                 store.report = parsed
+                store.applyLoadedSnapshot(loadedSnapshot)
                 store.lastScanDate = Date()
                 store.isScanning = false
             } catch is CancellationError {
@@ -151,6 +192,8 @@ final class CleanStore {
                 )
                 store.executionResult = parsed
                 store.report = nil // Clear stale pre-clean preview so UI enters post-clean result state
+                store.snapshot = nil // 全量 mo clean 后逐项快照已失效
+                store.selectionModel = nil
                 store.isExecuting = false
                 onComplete()
             } catch is CancellationError {

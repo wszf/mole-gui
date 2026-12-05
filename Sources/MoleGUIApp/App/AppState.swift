@@ -55,6 +55,7 @@ final class AppState {
     // Shared confirmation sheet
     var pendingConfirmation: DestructiveConfirmationRequest?
     var pendingConfirmAction: (() -> Void)?
+    var pendingConfirmWithModeAction: ((Bool) -> Void)?
 
     // Toast notification
     var toastMessage: String?
@@ -224,19 +225,37 @@ final class AppState {
             #if DEBUG
             if launchOptions.showCleanResultFixture {
                 presentSyntheticCleanResultFixtureForDebug()
-            } else {
-                if cleanStore.report == nil && !cleanStore.isScanning {
-                    cleanStore.startDryRunScan()
-                }
-                if launchOptions.showConfirmSheet {
-                    Task { [weak self] in
-                        await self?.presentLivePreviewConfirmationForDebug()
+                break
+            }
+            if let fixtureDir = launchOptions.cleanFixtureDir {
+                if cleanStore.loadSyntheticFixtureSnapshot(directory: fixtureDir) {
+                    if launchOptions.expandClean || launchOptions.partialCleanSelection {
+                        cleanStore.applyDebugExpandAndPartialSelection(
+                            expand: launchOptions.expandClean,
+                            partialSelection: launchOptions.partialCleanSelection
+                        )
+                    }
+                    if launchOptions.cleanAutoConfirmFixture {
+                        Task { [weak self] in
+                            await self?.executeDebugCleanFixtureIfSafe(fixtureDir: fixtureDir)
+                        }
+                    } else if launchOptions.showConfirmSheet {
+                        Task { [weak self] in
+                            await self?.presentLivePreviewConfirmationForDebug()
+                        }
                     }
                 }
+                break
             }
-            #else
+            #endif
             if cleanStore.report == nil && !cleanStore.isScanning {
                 cleanStore.startDryRunScan()
+            }
+            #if DEBUG
+            if launchOptions.showConfirmSheet || launchOptions.expandClean || launchOptions.partialCleanSelection {
+                Task { [weak self] in
+                    await self?.presentLivePreviewConfirmationForDebug()
+                }
             }
             #endif
         case .analyze:
@@ -497,6 +516,13 @@ final class AppState {
     func requestConfirmation(_ request: DestructiveConfirmationRequest, onConfirm: @escaping () -> Void) {
         pendingConfirmation = request
         pendingConfirmAction = onConfirm
+        pendingConfirmWithModeAction = nil
+    }
+
+    func requestConfirmationWithMode(_ request: DestructiveConfirmationRequest, onConfirm: @escaping (Bool) -> Void) {
+        pendingConfirmation = request
+        pendingConfirmAction = nil
+        pendingConfirmWithModeAction = onConfirm
     }
 
     func showToast(_ message: String) {
@@ -585,11 +611,20 @@ final class AppState {
             return
         }
 
-        if let report = cleanStore.report,
-           report.totalCategoryCount > 0,
-           let liveRequest = cleanStore.buildConfirmationRequest() {
+        if launchOptions.expandClean || launchOptions.partialCleanSelection {
+            cleanStore.applyDebugExpandAndPartialSelection(
+                expand: launchOptions.expandClean,
+                partialSelection: launchOptions.partialCleanSelection
+            )
+        }
+
+        guard launchOptions.showConfirmSheet else { return }
+
+        if let liveRequest = cleanStore.hasPerItemSelection
+            ? cleanStore.buildSelectionConfirmationRequest()
+            : cleanStore.buildConfirmationRequest() {
             // DEBUG preview hook: displays real completed dry-run data, but intercepts confirm so nothing destructive ever runs.
-            requestConfirmation(liveRequest) { [weak self] in
+            requestConfirmationWithMode(liveRequest) { [weak self] _ in
                 self?.showToast("调试预览模式：已拦截真实清理命令")
             }
         } else {
@@ -749,6 +784,36 @@ final class AppState {
             requestConfirmation(req) { [weak self] in
                 self?.showToast("调试预览模式：已拦截管理员授权废纸篓示例操作")
             }
+        }
+    }
+
+    /// DEBUG-only fixture execution hook: strictly refuses unless the active fixture directory is
+    /// inside `~/Scratch/` and named `molegui-clean-fixture-*`, AND every selected item basename
+    /// carries the `molegui-clean-fixture` or `molegui-clean-test` marker.
+    /// Never runs against real user home files.
+    private func executeDebugCleanFixtureIfSafe(fixtureDir: String) async {
+        guard let validated = DebugHookConfig.validatedExtraWatchDirectory(fixtureDir),
+              URL(fileURLWithPath: validated).lastPathComponent.hasPrefix("molegui-clean-fixture-"),
+              cleanStore.activeFixtureHomeDirectory == validated,
+              let model = cleanStore.selectionModel,
+              model.selectedCount > 0
+        else {
+            return
+        }
+        let allSafeFixtureItems = model.selectedItems.allSatisfy { item in
+            let base = URL(fileURLWithPath: item.path).lastPathComponent
+            let hasMarker = base.contains("molegui-clean-fixture") || base.contains("molegui-clean-test")
+            return item.path.hasPrefix(validated + "/") && hasMarker
+        }
+        guard allSafeFixtureItems else { return }
+
+        cleanStore.executeConfirmedSelection(mode: .moveToTrash, freeSpaceBefore: nil) { [weak self] in
+            // Record exact resulting Trash URLs into a marker file inside the fixture dir so cleanup
+            // only ever removes those exact returned paths (asserting parent == ~/.Trash + marker).
+            guard let records = self?.cleanStore.selectionResult?.trashRecords else { return }
+            let paths = records.compactMap(\.trashPath).joined(separator: "\n")
+            let logURL = URL(fileURLWithPath: validated).appendingPathComponent(".trashed-fixture-paths.txt")
+            try? paths.write(to: logURL, atomically: true, encoding: .utf8)
         }
     }
     #endif
