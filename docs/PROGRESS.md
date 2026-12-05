@@ -197,4 +197,37 @@ open build/Release/MoleGUI.app
   - 管理员真实密码弹窗未在自动化中触发（遵守禁止输入密码/禁止创建 root 夹具规则），需用户在实机手动勾选系统项并输入本机管理员密码体验。
   - Ad-hoc 签名构建下 `SMAppService.mainApp.register()` 可能由 macOS 要求在系统设置批准或返回签名限制提示，界面已做平滑错误展示。
 
+---
+
+## 9. Stage p6 操作后结果闭环、撤销还原、已移除刷新修复与标题栏稳定性
+
+### 9.1 修复的真实用户 Bug
+1. **已卸载应用点击详情页刷新（↻）残留空白详情 Bug（实机 Example App 案例）**：
+   - **根因**：旧版 `UninstallStore.rescanInspectedApp()` 直接对已移至废纸篓的原路径调用 `inspectApp(app)`，清空了 `lastTrashResult` 且扫描返回一个空的 0 项报告，导致界面停留在白色通用占位图标、原路径、0 B 与仍可点击的按钮上。
+   - **修复**：新增 `UninstallPostActionHelper.evaluateRescan(for:previousPostTrash:scanner:)` 与 `isAppBundlePresent(_:)`。点击 ↻ 或重新选中某项前先校验磁盘上的 `.app` 本体是否仍存在：若已不存在，**绝不**生成空白 0 B 实时详情；若有本次卸载结果则保留结果卡，否则切换至专属「已移除」状态卡（说明应用已不在原路径并已从列表移除），并禁用「移到废纸篓…」「在终端中卸载」及访达定位按钮。图标加载同步增加存在性检查，路径缺失时显示占位图标而非空白白块；列表刷新（`loadItems`）自动剔除磁盘上已不存在的幽灵项。
+2. **卸载应用 → 插件页选中受保护插件（如 `NPClientBinding`）导致窗口内容上移进标题栏 Bug**：
+   - **根因**：`MainWindowView` 的 `NavigationSplitView` 在 `.windowStyle(.hiddenTitleBar)` 下未在双栏一致抑制 `.sidebarToggle` 与 `.windowToolbar`；当右侧详情区切换至含受保护提示卡片和滚动区的状态时，SwiftUI/AppKit 动态具象化系统工具栏（出现侧栏切换按钮）并将窗口安全区上移，导致红绿灯重叠「Mole 清理」标志、「卸载应用」标题顶进标题栏。
+   - **修复**：在 `MainWindowView` 的侧栏、详情栏与 `NavigationSplitView` 上统一施加 `.toolbar(removing: .sidebarToggle)`、`.toolbar(.hidden, for: .windowToolbar)` 与 `.toolbarBackground(.hidden, for: .windowToolbar)`，并配合轻量 `WindowChromeStabilizer` 确保 `titleVisibility = .hidden`、`titlebarAppearsTransparent = true`、`titlebarSeparatorStyle = .none` 与隐式 `toolbar.isVisible = false` 在任意状态（空态、普通应用、受保护插件/应用、运行中提示、管理员标记、卸载结果卡、已移除状态、标签切换）下完全恒定。保护横幅继续作为常规内容卡片清晰展示，并在 `PostCleanupFlowTests` 中加入防回退检查。
+
+### 9.2 统一操作后结果闭环（Uninstall / SmartDelete / Clean / Purge）
+1. **记录废纸篓目标路径与精准撤销（`TrashedItemRecord`、`LiveTrashRestorer`）**：
+   - `LiveTrashRemover` 改为捕获 `FileManager.trashItem(at:resultingItemURL:)` 返回的精确目标 URL；`LiveAdminTrashRemover` 同步记录 `NSWorkspace.shared.recycle`（及 Finder AppleScript 备选）返回的目标路径。
+   - **「在废纸篓中显示」** 仅调用 `NSWorkspace.shared.activateFileViewerSelecting` 定位本次记录的废纸篓 URL；**「撤销」** 通过 `LiveTrashRestorer` 仅将本次记录的废纸篓路径移回原路径（先复检安全白名单且不覆盖同名冲突文件，撤销前通知 `SmartDeleteWatcherEngine` 避免二次触发），绝不扫描或改动废纸篓中的其他文件。
+2. **卸载应用结果卡、部分失败与列表/磁盘环联动（`UninstallStore`、`UninstallView`）**：
+   - 完整移至废纸篓后，立即从左侧列表移除该应用、重算顶部汇总、刷新侧栏磁盘环（`statusStore.refreshOnce()`）与历史记录（`historyStore.load()`），并在右侧展示完整玻璃结果卡（移入数量、释放体积、逐项路径列表、失败/跳过/管理员取消明细，以及「在废纸篓中显示」「撤销」「完成并查看下一款」按钮；点击「完成」按当前筛选排序自动选中下一项或进入空态）。
+   - 若出现部分失败（例如应用本体未成功移出），保留应用在列表中，顶部展示结果卡（含在废纸篓中显示与撤销），下方保留仍存在的剩余项目供继续处理。
+3. **Clean / Purge / SmartDelete 同构收尾**：
+   - **系统清理（Clean）与项目清理（Purge）**：执行完成后解析释放体积、清理数与失败行（`CleanExecutionResult.failures`、`PurgeExecutionResult`），清空陈旧的清理前预览列表防止误再次点击清理，同步刷新磁盘环与 `HistoryStore`，底部主按钮切换为「重新扫描」，结果卡明确标注「永久删除 · 不进废纸篓 · 不可撤销」（不伪造撤销）。
+   - **SmartDelete 悬浮窗**：确认移至废纸篓后用紧凑结果卡完整替换已失效的残留勾选列表，提供「在废纸篓中显示」「撤销」「完成」并刷新磁盘环与历史记录。
+
+### 9.3 Stage p6 构建、测试与假夹具实机验证结果
+- **构建与测试**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **40/40** 单元测试通过（含 `PostCleanupFlowTests` 新增 6 项隔离测试，覆盖已移除应用刷新不产生 0 B 空白详情、临时假废纸篓路径记录与精准撤销、部分失败保留本体、列表刷新剔除失效路径、Clean/Purge 执行结果与失败解析以及标题栏无工具栏回归断言）。
+- **实机假夹具验证与截图（仅操作 `~/Scratch/MoleGUI-p6-fixtures/Dummy P6.app` 及 2 项假残留）**：
+  - 使用 Debug 构建完成 `Dummy P6.app` + 2 项假残留的移至废纸篓闭环，保存结果卡深/浅色截图至 `docs/screenshots/p6_uninstall_result_dark.png` 与 `docs/screenshots/p6_uninstall_result_light.png`（确认左侧列表已移除 `Dummy P6`、释放 `45 KB` 共 3 项、「在废纸篓中显示」「撤销」「完成并查看下一款」完整呈现）。
+  - 实测点击「撤销」后 `Dummy P6.app` 及 2 项假残留均完整还原至原路径；随后仅清理了 `Dummy P6` 相关假夹具与假废纸篓条目。
+  - 截取已移除状态卡 `docs/screenshots/p6_uninstall_removed_state_dark.png`、系统清理合成结果卡 `docs/screenshots/p6_clean_result_dark.png`（未运行真实 `mo clean`），以及插件页受保护项 `NPClientBinding` 只读截图 `docs/screenshots/p6_protected_plugin_dark.png`（标题栏位置正常、无侧栏切换按钮、橙色保护横幅完整显示、卸载按钮禁用）。
+- **未触碰范围确认**：
+  - 未触碰用户真实废纸篓中的 `Example App.app`、`com.exampleapp.desktop*`、`ExampleTwo.app` 及任何原有项目；
+  - 未终止或重启用户正在运行的 Release `MoleGUI`（PID `9601` 保持存活）；验证结束时无残留 Debug `MoleGUI` 进程，`/Applications` 与真实用户应用完好无损。
+
 
