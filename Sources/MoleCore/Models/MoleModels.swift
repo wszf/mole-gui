@@ -1023,6 +1023,7 @@ public struct CleanExecutionResult: Sendable, Equatable {
     public let freeSpaceBefore: Int64?
     public let freeSpaceAfter: Int64?
     public let freeSpaceAfterText: String?
+    public let failures: [String]
     public let rawLog: String
 
     public init(
@@ -1032,6 +1033,7 @@ public struct CleanExecutionResult: Sendable, Equatable {
         freeSpaceBefore: Int64?,
         freeSpaceAfter: Int64?,
         freeSpaceAfterText: String?,
+        failures: [String] = [],
         rawLog: String
     ) {
         self.removedBytes = removedBytes
@@ -1040,6 +1042,38 @@ public struct CleanExecutionResult: Sendable, Equatable {
         self.freeSpaceBefore = freeSpaceBefore
         self.freeSpaceAfter = freeSpaceAfter
         self.freeSpaceAfterText = freeSpaceAfterText
+        self.failures = failures
+        self.rawLog = rawLog
+    }
+}
+
+public struct PurgeExecutionResult: Sendable, Equatable {
+    public let removedCount: Int
+    public let removedBytes: Int64
+    public let removedText: String
+    public let freeSpaceBefore: Int64?
+    public let freeSpaceAfter: Int64?
+    public let freeSpaceAfterText: String?
+    public let failures: [String]
+    public let rawLog: String
+
+    public init(
+        removedCount: Int,
+        removedBytes: Int64,
+        removedText: String,
+        freeSpaceBefore: Int64? = nil,
+        freeSpaceAfter: Int64? = nil,
+        freeSpaceAfterText: String? = nil,
+        failures: [String] = [],
+        rawLog: String
+    ) {
+        self.removedCount = max(0, removedCount)
+        self.removedBytes = max(0, removedBytes)
+        self.removedText = removedText
+        self.freeSpaceBefore = freeSpaceBefore
+        self.freeSpaceAfter = freeSpaceAfter
+        self.freeSpaceAfterText = freeSpaceAfterText
+        self.failures = failures
         self.rawLog = rawLog
     }
 }

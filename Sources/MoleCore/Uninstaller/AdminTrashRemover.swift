@@ -72,6 +72,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
         }
 
         var trashedPaths: [String] = []
+        var trashedRecords: [TrashedItemRecord] = []
         var freedBytes: Int64 = 0
         var wasCancelled = false
 
@@ -82,8 +83,18 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
         if recycleOutcome.wasCancelled {
             wasCancelled = true
             for item in eligible {
-                if recycleOutcome.recycledPaths.contains(item.path) {
+                if let destPath = recycleOutcome.recycledMap[item.path] {
                     trashedPaths.append(item.path)
+                    trashedRecords.append(
+                        TrashedItemRecord(
+                            originalPath: item.path,
+                            trashPath: destPath,
+                            name: item.name,
+                            sizeBytes: item.sizeBytes,
+                            category: item.category,
+                            needsAdmin: true
+                        )
+                    )
                     freedBytes += item.sizeBytes
                     itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: true, outcome: .trashed, sizeBytes: item.sizeBytes))
                 } else {
@@ -93,6 +104,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
             }
             return TrashRemovalResult(
                 trashedPaths: trashedPaths,
+                trashedRecords: trashedRecords,
                 skipped: skipped,
                 itemResults: itemResults,
                 freedBytes: freedBytes,
@@ -102,8 +114,32 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
 
         var remainingForFallback: [RelatedFile] = []
         for item in eligible {
-            if recycleOutcome.recycledPaths.contains(item.path) || !fm.fileExists(atPath: item.path) {
+            if let destPath = recycleOutcome.recycledMap[item.path] {
                 trashedPaths.append(item.path)
+                trashedRecords.append(
+                    TrashedItemRecord(
+                        originalPath: item.path,
+                        trashPath: destPath,
+                        name: item.name,
+                        sizeBytes: item.sizeBytes,
+                        category: item.category,
+                        needsAdmin: true
+                    )
+                )
+                freedBytes += item.sizeBytes
+                itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: true, outcome: .trashed, sizeBytes: item.sizeBytes))
+            } else if !fm.fileExists(atPath: item.path) {
+                trashedPaths.append(item.path)
+                trashedRecords.append(
+                    TrashedItemRecord(
+                        originalPath: item.path,
+                        trashPath: nil,
+                        name: item.name,
+                        sizeBytes: item.sizeBytes,
+                        category: item.category,
+                        needsAdmin: true
+                    )
+                )
                 freedBytes += item.sizeBytes
                 itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: true, outcome: .trashed, sizeBytes: item.sizeBytes))
             } else if recycleOutcome.isPermissionError {
@@ -125,8 +161,18 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
                 }
                 let scriptOutcome = await deleteViaFinderAppleScript(path: item.path)
                 switch scriptOutcome {
-                case .trashed:
+                case .trashed(let destPath):
                     trashedPaths.append(item.path)
+                    trashedRecords.append(
+                        TrashedItemRecord(
+                            originalPath: item.path,
+                            trashPath: destPath,
+                            name: item.name,
+                            sizeBytes: item.sizeBytes,
+                            category: item.category,
+                            needsAdmin: true
+                        )
+                    )
                     freedBytes += item.sizeBytes
                     itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: true, outcome: .trashed, sizeBytes: item.sizeBytes))
                 case .cancelled:
@@ -140,6 +186,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
                     }
                     return TrashRemovalResult(
                         trashedPaths: trashedPaths,
+                        trashedRecords: trashedRecords,
                         skipped: skipped,
                         itemResults: itemResults,
                         freedBytes: freedBytes,
@@ -161,6 +208,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
 
         return TrashRemovalResult(
             trashedPaths: trashedPaths,
+            trashedRecords: trashedRecords,
             skipped: skipped,
             itemResults: itemResults,
             freedBytes: freedBytes,
@@ -238,7 +286,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
 
     #if canImport(AppKit)
     private struct WorkspaceRecycleOutcome: Sendable {
-        let recycledPaths: Set<String>
+        let recycledMap: [String: String]
         let wasCancelled: Bool
         let isPermissionError: Bool
         let errorMessage: String?
@@ -247,7 +295,10 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
     private func recycleViaWorkspace(urls: [URL]) async -> WorkspaceRecycleOutcome {
         await withCheckedContinuation { continuation in
             NSWorkspace.shared.recycle(urls) { newURLs, error in
-                let recycled = Set(newURLs.keys.map { UninstallPathAllowlist.normalize($0.path) })
+                var map: [String: String] = [:]
+                for (orig, dest) in newURLs {
+                    map[UninstallPathAllowlist.normalize(orig.path)] = UninstallPathAllowlist.normalize(dest.path)
+                }
                 if let nsError = error as NSError? {
                     let cancelled = Self.isUserCancelledError(nsError)
                     let isPerm = (nsError.domain == NSCocoaErrorDomain && (nsError.code == NSFileWriteNoPermissionError || nsError.code == NSFileReadNoPermissionError))
@@ -255,7 +306,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
                         || (nsError.domain == NSOSStatusErrorDomain && (nsError.code == -5000 || nsError.code == -54))
                     continuation.resume(
                         returning: WorkspaceRecycleOutcome(
-                            recycledPaths: recycled,
+                            recycledMap: map,
                             wasCancelled: cancelled,
                             isPermissionError: !cancelled && isPerm,
                             errorMessage: nsError.localizedDescription
@@ -264,7 +315,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
                 } else {
                     continuation.resume(
                         returning: WorkspaceRecycleOutcome(
-                            recycledPaths: recycled,
+                            recycledMap: map,
                             wasCancelled: false,
                             isPermissionError: false,
                             errorMessage: nil
@@ -276,7 +327,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
     }
 
     private enum AppleScriptOutcome: Sendable {
-        case trashed
+        case trashed(String?)
         case cancelled
         case failed(String)
     }
@@ -285,7 +336,12 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
         let escaped = Self.escapeForAppleScriptString(path)
         let source = """
         tell application "Finder"
-            delete (POSIX file "\(escaped)" as alias)
+            set deletedItem to delete (POSIX file "\(escaped)" as alias)
+            try
+                return POSIX path of (deletedItem as alias)
+            on error
+                return ""
+            end try
         end tell
         """
         return await MainActor.run {
@@ -293,7 +349,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
                 return .failed("无法构建访达移至废纸篓脚本")
             }
             var errorInfo: NSDictionary?
-            script.executeAndReturnError(&errorInfo)
+            let descriptor = script.executeAndReturnError(&errorInfo)
             if let errorInfo {
                 let code = (errorInfo[NSAppleScript.errorNumber] as? Int) ?? 0
                 let msg = (errorInfo[NSAppleScript.errorMessage] as? String) ?? "访达移至废纸篓失败"
@@ -302,7 +358,8 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
                 }
                 return .failed("访达授权移至废纸篓失败（错误码 \(code)）：\(msg)")
             }
-            return .trashed
+            let dest = descriptor.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .trashed((dest?.isEmpty == false) ? dest : nil)
         }
     }
     #endif
@@ -358,6 +415,7 @@ public struct CompositeTrashCoordinator: Sendable {
         let adminItems = items.filter { $0.needsAdmin }
 
         var trashedPaths: [String] = []
+        var trashedRecords: [TrashedItemRecord] = []
         var skipped: [TrashSkippedItem] = []
         var itemResults: [TrashItemResult] = []
         var freedBytes: Int64 = 0
@@ -366,6 +424,7 @@ public struct CompositeTrashCoordinator: Sendable {
         if !userItems.isEmpty {
             let userResult = await userRemover.moveToTrash(items: userItems, allowlist: allowlist)
             trashedPaths.append(contentsOf: userResult.trashedPaths)
+            trashedRecords.append(contentsOf: userResult.trashedRecords)
             skipped.append(contentsOf: userResult.skipped)
             itemResults.append(contentsOf: normalizedItemResults(from: userResult, sourceItems: userItems))
             freedBytes += userResult.freedBytes
@@ -374,6 +433,7 @@ public struct CompositeTrashCoordinator: Sendable {
         if !adminItems.isEmpty {
             let adminResult = await adminRemover.moveToTrashWithAdminAuthorization(items: adminItems, allowlist: allowlist)
             trashedPaths.append(contentsOf: adminResult.trashedPaths)
+            trashedRecords.append(contentsOf: adminResult.trashedRecords)
             skipped.append(contentsOf: adminResult.skipped)
             itemResults.append(contentsOf: normalizedItemResults(from: adminResult, sourceItems: adminItems))
             freedBytes += adminResult.freedBytes
@@ -382,6 +442,7 @@ public struct CompositeTrashCoordinator: Sendable {
 
         return TrashRemovalResult(
             trashedPaths: trashedPaths,
+            trashedRecords: trashedRecords,
             skipped: skipped,
             itemResults: itemResults,
             freedBytes: freedBytes,

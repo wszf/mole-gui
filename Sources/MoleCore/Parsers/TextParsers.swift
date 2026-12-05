@@ -224,6 +224,7 @@ public enum CleanDryRunTextParser {
         var itemsRemoved: Int?
         var freeAfterBytes: Int64?
         var freeAfterText: String?
+        var failures: [String] = []
 
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
@@ -243,6 +244,8 @@ public enum CleanDryRunTextParser {
                 let valuePart = String(trimmed.dropFirst("Free space:".count)).trimmingCharacters(in: .whitespaces)
                 freeAfterText = valuePart
                 freeAfterBytes = ByteSizeParser.parseBytes(valuePart)
+            } else if trimmed.hasPrefix("✗ ") || trimmed.hasPrefix("× ") || trimmed.localizedCaseInsensitiveContains("failed to remove") || trimmed.localizedCaseInsensitiveContains("permission denied") {
+                failures.append(trimmed)
             }
         }
 
@@ -262,6 +265,7 @@ public enum CleanDryRunTextParser {
             freeSpaceBefore: freeSpaceBefore,
             freeSpaceAfter: freeAfterBytes,
             freeSpaceAfterText: freeAfterText,
+            failures: failures,
             rawLog: cleaned
         )
     }
@@ -321,6 +325,48 @@ public enum PurgeDryRunTextParser {
             skippedItems: skipped,
             summarySizeBytes: summaryBytes,
             rawLog: cleaned
+        )
+    }
+
+    public static func parseExecutionResult(
+        _ raw: String,
+        freeSpaceBefore: Int64? = nil,
+        freeSpaceAfter: Int64? = nil
+    ) -> PurgeExecutionResult {
+        let preview = parse(raw)
+        let lines = preview.rawLog.components(separatedBy: "\n")
+        var failures: [String] = []
+        var freeAfterText: String? = freeSpaceAfter.map { ByteSizeParser.formatDecimal($0) }
+        var freeAfterBytes: Int64? = freeSpaceAfter
+        var summaryBytes: Int64 = preview.totalMeasuredBytes
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("✗ ") || trimmed.hasPrefix("× ") || trimmed.localizedCaseInsensitiveContains("failed") || trimmed.localizedCaseInsensitiveContains("permission denied") {
+                failures.append(trimmed)
+            } else if trimmed.hasPrefix("Free space:") {
+                let val = String(trimmed.dropFirst("Free space:".count)).trimmingCharacters(in: .whitespaces)
+                freeAfterText = val
+                freeAfterBytes = ByteSizeParser.parseBytes(val)
+            } else if trimmed.localizedCaseInsensitiveContains("Space freed:") || trimmed.localizedCaseInsensitiveContains("Removed:") {
+                if let colon = trimmed.firstIndex(of: ":") {
+                    let val = String(trimmed[trimmed.index(after: colon)...])
+                    if let bytes = ByteSizeParser.parseBytes(val), bytes > 0 {
+                        summaryBytes = bytes
+                    }
+                }
+            }
+        }
+
+        return PurgeExecutionResult(
+            removedCount: preview.items.count,
+            removedBytes: summaryBytes,
+            removedText: ByteSizeParser.formatDecimal(summaryBytes),
+            freeSpaceBefore: freeSpaceBefore,
+            freeSpaceAfter: freeAfterBytes,
+            freeSpaceAfterText: freeAfterText,
+            failures: failures,
+            rawLog: preview.rawLog
         )
     }
 }

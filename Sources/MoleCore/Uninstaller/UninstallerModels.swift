@@ -410,8 +410,109 @@ public struct TrashItemResult: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+public struct TrashedItemRecord: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String { originalPath }
+    public let originalPath: String
+    public let trashPath: String?
+    public let name: String
+    public let sizeBytes: Int64
+    public let category: RelatedFileCategory
+    public let needsAdmin: Bool
+
+    public init(
+        originalPath: String,
+        trashPath: String?,
+        name: String? = nil,
+        sizeBytes: Int64 = 0,
+        category: RelatedFileCategory = .appBundle,
+        needsAdmin: Bool = false
+    ) {
+        let normOrig = UninstallPathAllowlist.normalize(originalPath)
+        self.originalPath = normOrig
+        self.trashPath = trashPath.map { UninstallPathAllowlist.normalize($0) }
+        self.name = name ?? URL(fileURLWithPath: normOrig).lastPathComponent
+        self.sizeBytes = max(0, sizeBytes)
+        self.category = category
+        self.needsAdmin = needsAdmin
+    }
+
+    public var trashURL: URL? {
+        guard let trashPath, !trashPath.isEmpty else { return nil }
+        return URL(fileURLWithPath: trashPath)
+    }
+
+    public var sizeDisplay: String {
+        ByteSizeParser.formatDecimal(sizeBytes)
+    }
+}
+
+public enum TrashRestoreOutcome: Sendable, Equatable, Hashable {
+    case restored
+    case skipped(String)
+    case failed(String)
+
+    public var statusBadge: String {
+        switch self {
+        case .restored: return "已还原"
+        case .skipped: return "已跳过"
+        case .failed: return "还原失败"
+        }
+    }
+
+    public var detailText: String? {
+        switch self {
+        case .restored: return nil
+        case .skipped(let reason): return reason
+        case .failed(let reason): return reason
+        }
+    }
+}
+
+public struct TrashRestoreItemResult: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String { originalPath }
+    public let originalPath: String
+    public let trashPath: String?
+    public let name: String
+    public let outcome: TrashRestoreOutcome
+
+    public init(originalPath: String, trashPath: String?, name: String? = nil, outcome: TrashRestoreOutcome) {
+        self.originalPath = originalPath
+        self.trashPath = trashPath
+        self.name = name ?? URL(fileURLWithPath: originalPath).lastPathComponent
+        self.outcome = outcome
+    }
+}
+
+public struct TrashRestoreResult: Sendable, Equatable {
+    public let restoredPaths: [String]
+    public let itemResults: [TrashRestoreItemResult]
+    public let restoredAt: Date
+
+    public init(
+        restoredPaths: [String],
+        itemResults: [TrashRestoreItemResult] = [],
+        restoredAt: Date = Date()
+    ) {
+        self.restoredPaths = restoredPaths
+        self.itemResults = itemResults
+        self.restoredAt = restoredAt
+    }
+
+    public var failures: [TrashRestoreItemResult] {
+        itemResults.filter {
+            if case .restored = $0.outcome { return false }
+            return true
+        }
+    }
+
+    public var isFullSuccess: Bool {
+        !restoredPaths.isEmpty && failures.isEmpty
+    }
+}
+
 public struct TrashRemovalResult: Sendable, Equatable {
     public let trashedPaths: [String]
+    public let trashedRecords: [TrashedItemRecord]
     public let skipped: [TrashSkippedItem]
     public let itemResults: [TrashItemResult]
     public let freedBytes: Int64
@@ -420,6 +521,7 @@ public struct TrashRemovalResult: Sendable, Equatable {
 
     public init(
         trashedPaths: [String],
+        trashedRecords: [TrashedItemRecord] = [],
         skipped: [TrashSkippedItem] = [],
         itemResults: [TrashItemResult] = [],
         freedBytes: Int64,
@@ -427,11 +529,28 @@ public struct TrashRemovalResult: Sendable, Equatable {
         trashedAt: Date = Date()
     ) {
         self.trashedPaths = trashedPaths
+        self.trashedRecords = trashedRecords
         self.skipped = skipped
         self.itemResults = itemResults
         self.freedBytes = max(0, freedBytes)
         self.wasAdminCancelled = wasAdminCancelled
         self.trashedAt = trashedAt
+    }
+
+    public var trashURLs: [URL] {
+        trashedRecords.compactMap(\.trashURL)
+    }
+
+    public var canRevealInTrash: Bool {
+        !trashURLs.isEmpty
+    }
+
+    public var canUndo: Bool {
+        !trashURLs.isEmpty
+    }
+
+    public var hasPartialFailure: Bool {
+        !skipped.isEmpty || wasAdminCancelled || failedCount > 0
     }
 
     public var cancelledCount: Int {
@@ -444,6 +563,48 @@ public struct TrashRemovalResult: Sendable, Equatable {
             return false
         }.count
     }
+}
+
+// MARK: - Post-Action / Missing-Bundle State Models
+
+public struct UninstallPostTrashState: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public let app: InstalledApp
+    public let result: TrashRemovalResult
+    public let bundleWasRemoved: Bool
+    public let restoreResult: TrashRestoreResult?
+
+    public init(
+        id: UUID = UUID(),
+        app: InstalledApp,
+        result: TrashRemovalResult,
+        bundleWasRemoved: Bool,
+        restoreResult: TrashRestoreResult? = nil
+    ) {
+        self.id = id
+        self.app = app
+        self.result = result
+        self.bundleWasRemoved = bundleWasRemoved
+        self.restoreResult = restoreResult
+    }
+}
+
+public struct MissingAppNotice: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public let app: InstalledApp
+    public let detectedAt: Date
+
+    public init(id: UUID = UUID(), app: InstalledApp, detectedAt: Date = Date()) {
+        self.id = id
+        self.app = app
+        self.detectedAt = detectedAt
+    }
+}
+
+public enum UninstallRescanDecision: Sendable, Equatable {
+    case activeReport(UninstallScanReport)
+    case alreadyRemovedWithTrashResult(UninstallPostTrashState)
+    case missingBundle(MissingAppNotice)
 }
 
 // MARK: - SmartDelete Candidate Model

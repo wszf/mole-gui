@@ -16,6 +16,7 @@ public struct LiveTrashRemover: TrashRemoving {
     public func moveToTrash(items: [RelatedFile], allowlist: UninstallPathAllowlist) async -> TrashRemovalResult {
         let fm = FileManager.default
         var trashed: [String] = []
+        var trashedRecords: [TrashedItemRecord] = []
         var skipped: [TrashSkippedItem] = []
         var itemResults: [TrashItemResult] = []
         var freedBytes: Int64 = 0
@@ -35,8 +36,19 @@ public struct LiveTrashRemover: TrashRemoving {
             }
 
             do {
-                try fm.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: nil)
+                var resultingURL: NSURL?
+                try fm.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: &resultingURL)
                 trashed.append(item.path)
+                trashedRecords.append(
+                    TrashedItemRecord(
+                        originalPath: item.path,
+                        trashPath: resultingURL?.path,
+                        name: item.name,
+                        sizeBytes: item.sizeBytes,
+                        category: item.category,
+                        needsAdmin: item.needsAdmin
+                    )
+                )
                 freedBytes += item.sizeBytes
                 itemResults.append(TrashItemResult(path: item.path, name: item.name, needsAdmin: item.needsAdmin, outcome: .trashed, sizeBytes: item.sizeBytes))
             } catch {
@@ -48,6 +60,7 @@ public struct LiveTrashRemover: TrashRemoving {
 
         return TrashRemovalResult(
             trashedPaths: trashed,
+            trashedRecords: trashedRecords,
             skipped: skipped,
             itemResults: itemResults,
             freedBytes: freedBytes,
@@ -71,5 +84,163 @@ public struct LiveTrashRemover: TrashRemoving {
             return reason
         }
         return nil
+    }
+}
+
+// MARK: - Trash Undo / Restorer (Strictly uses recorded trash URLs; never scans ~/.Trash)
+
+public protocol TrashRestoring: Sendable {
+    func restore(records: [TrashedItemRecord], allowlist: UninstallPathAllowlist) async -> TrashRestoreResult
+}
+
+public struct LiveTrashRestorer: TrashRestoring {
+    public init() {}
+
+    public func restore(records: [TrashedItemRecord], allowlist: UninstallPathAllowlist) async -> TrashRestoreResult {
+        let fm = FileManager.default
+        var restoredPaths: [String] = []
+        var itemResults: [TrashRestoreItemResult] = []
+
+        for record in records {
+            guard let trashPath = record.trashPath, !trashPath.isEmpty else {
+                itemResults.append(
+                    TrashRestoreItemResult(
+                        originalPath: record.originalPath,
+                        trashPath: nil,
+                        name: record.name,
+                        outcome: .skipped("未记录废纸篓目标路径，无法自动撤销")
+                    )
+                )
+                continue
+            }
+
+            // Re-validate destination originalPath against safety allowlist before moving anything back.
+            if let denial = allowlist.validationFailureReason(for: record.originalPath) {
+                itemResults.append(
+                    TrashRestoreItemResult(
+                        originalPath: record.originalPath,
+                        trashPath: trashPath,
+                        name: record.name,
+                        outcome: .skipped("目标路径未通过安全校验：\(denial)")
+                    )
+                )
+                continue
+            }
+
+            guard fm.fileExists(atPath: trashPath) else {
+                itemResults.append(
+                    TrashRestoreItemResult(
+                        originalPath: record.originalPath,
+                        trashPath: trashPath,
+                        name: record.name,
+                        outcome: .failed("废纸篓中已找不到该项目（可能已被清空或手动移出）")
+                    )
+                )
+                continue
+            }
+
+            if fm.fileExists(atPath: record.originalPath) {
+                itemResults.append(
+                    TrashRestoreItemResult(
+                        originalPath: record.originalPath,
+                        trashPath: trashPath,
+                        name: record.name,
+                        outcome: .failed("原路径已存在同名文件，未覆盖")
+                    )
+                )
+                continue
+            }
+
+            let parentDir = (record.originalPath as NSString).deletingLastPathComponent
+            do {
+                if !fm.fileExists(atPath: parentDir) {
+                    try fm.createDirectory(atPath: parentDir, withIntermediateDirectories: true)
+                }
+                try fm.moveItem(atPath: trashPath, toPath: record.originalPath)
+                restoredPaths.append(record.originalPath)
+                itemResults.append(
+                    TrashRestoreItemResult(
+                        originalPath: record.originalPath,
+                        trashPath: trashPath,
+                        name: record.name,
+                        outcome: .restored
+                    )
+                )
+            } catch {
+                itemResults.append(
+                    TrashRestoreItemResult(
+                        originalPath: record.originalPath,
+                        trashPath: trashPath,
+                        name: record.name,
+                        outcome: .failed("撤销还原失败：\(error.localizedDescription)")
+                    )
+                )
+            }
+        }
+
+        return TrashRestoreResult(restoredPaths: restoredPaths, itemResults: itemResults)
+    }
+}
+
+// MARK: - Post-Action & Missing-Bundle Pure Helpers (Unit-Testable in MoleCoreTests)
+
+public enum UninstallPostActionHelper: Sendable {
+    /// Verifies that an app or bundle still exists on disk (and is a directory for `.app` bundles).
+    public static func isAppBundlePresent(_ app: InstalledApp) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: app.path, isDirectory: &isDir) else {
+            return false
+        }
+        if app.kind == .application {
+            return isDir.boolValue
+        }
+        return true
+    }
+
+    /// Filters out inventory items whose paths no longer exist on disk.
+    public static func pruneMissingApps(_ apps: [InstalledApp]) -> [InstalledApp] {
+        apps.filter { isAppBundlePresent($0) }
+    }
+
+    /// Selects the next item after `removedID` in the current filtered/sorted list,
+    /// falling back to the previous item, or `nil` when the list becomes empty.
+    public static func nextAppAfterRemoving(removedID: String, from orderedItems: [InstalledApp]) -> InstalledApp? {
+        guard let idx = orderedItems.firstIndex(where: { $0.id == removedID }) else {
+            return orderedItems.first { $0.id != removedID }
+        }
+        if idx + 1 < orderedItems.count {
+            return orderedItems[idx + 1]
+        }
+        if idx > 0 {
+            return orderedItems[idx - 1]
+        }
+        return nil
+    }
+
+    /// Evaluates a per-app refresh / inspect request safely:
+    /// - If `app.path` is missing on disk, NEVER produces a live empty 0 B report;
+    ///   instead preserves an existing post-trash result for that app or transitions to `.missingBundle`.
+    /// - If `app.path` exists, performs a fresh disk scan with no stale cache.
+    public static func evaluateRescan(
+        for app: InstalledApp,
+        previousPostTrash: UninstallPostTrashState?,
+        scanner: RelatedFileScanning
+    ) async -> UninstallRescanDecision {
+        guard isAppBundlePresent(app) else {
+            if let existing = previousPostTrash, existing.app.id == app.id {
+                return .alreadyRemovedWithTrashResult(
+                    UninstallPostTrashState(
+                        id: existing.id,
+                        app: existing.app,
+                        result: existing.result,
+                        bundleWasRemoved: true,
+                        restoreResult: existing.restoreResult
+                    )
+                )
+            }
+            return .missingBundle(MissingAppNotice(app: app))
+        }
+        let freshReport = await scanner.scanRelatedFiles(for: app, includePrimaryBundle: true)
+        return .activeReport(freshReport)
     }
 }

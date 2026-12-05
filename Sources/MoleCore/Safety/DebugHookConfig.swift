@@ -45,25 +45,30 @@ public enum DebugHookConfig: Sendable {
 
     /// Guard for `-MoleGUIDebugAutoConfirmDummy`:
     /// Returns `true` ONLY when `paths` is non-empty and EVERY single path is either under
-    /// `<home>/Scratch/MoleGUI-p5-fixtures/` OR its basename/bundle identifier explicitly contains
-    /// `com.wszf.dummy.molegui-p5` or `Dummy P5`.
+    /// `<home>/Scratch/MoleGUI-p5-fixtures/` / `<home>/Scratch/MoleGUI-p6-fixtures/` OR its
+    /// basename/bundle identifier explicitly contains `com.wszf.dummy.molegui-p5` / `Dummy P5`
+    /// or `com.wszf.dummy.molegui-p6` / `Dummy P6`.
     public static func isAutoConfirmSafeForDummyFixtures(
         paths: [String],
         homeDirectory: String = NSHomeDirectory()
     ) -> Bool {
         guard !paths.isEmpty else { return false }
         let normHome = UninstallPathAllowlist.normalize(homeDirectory)
-        let fixturesRoot = UninstallPathAllowlist.normalize(
-            (normHome as NSString).appendingPathComponent("Scratch/MoleGUI-p5-fixtures")
-        )
+        let allowedRoots = [
+            UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/MoleGUI-p5-fixtures")),
+            UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/MoleGUI-p6-fixtures")),
+        ]
         return paths.allSatisfy { raw in
             let norm = UninstallPathAllowlist.normalize(raw)
-            if norm.hasPrefix(fixturesRoot + "/") {
+            if allowedRoots.contains(where: { norm.hasPrefix($0 + "/") }) {
                 return true
             }
             let base = URL(fileURLWithPath: norm).lastPathComponent
             let lowerBase = base.lowercased()
-            return lowerBase.contains("com.wszf.dummy.molegui-p5") || base.contains("Dummy P5")
+            return lowerBase.contains("com.wszf.dummy.molegui-p5")
+                || base.contains("Dummy P5")
+                || lowerBase.contains("com.wszf.dummy.molegui-p6")
+                || base.contains("Dummy P6")
         }
     }
 }
