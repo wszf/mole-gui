@@ -20,6 +20,8 @@ final class UninstallStore {
     private var scanTask: Task<Void, Never>?
     private var molePreviewTask: Task<Void, Never>?
     private var trashTask: Task<Void, Never>?
+    private var trashProgressTask: Task<Void, Never>?
+    private var activeTrashHandle: TrashExecutionHandle?
 
     var activeTab: UninstallTab = .applications
     var apps: [InstalledApp] = []
@@ -29,7 +31,14 @@ final class UninstallStore {
     var isScanningRelated = false
     var isPreviewingMole = false
     var isTrashing = false
+    var isCancellingTrash = false
     var isUndoingTrash = false
+    var trashProgress: CleanExecutionProgress?
+    var trashCompletionTransition: OperationCompletionSummary?
+
+    var showsTrashProgressStage: Bool {
+        (isTrashing && trashProgress != nil) || trashCompletionTransition != nil
+    }
 
     var inspectedApp: InstalledApp?
     var scanReport: UninstallScanReport?
@@ -110,6 +119,9 @@ final class UninstallStore {
     }
 
     func cancel() {
+        isCancellingTrash = false
+        activeTrashHandle?.cancel()
+        activeTrashHandle = nil
         listTask?.cancel()
         listTask = nil
         loadingTab = nil
@@ -119,11 +131,25 @@ final class UninstallStore {
         molePreviewTask = nil
         trashTask?.cancel()
         trashTask = nil
+        trashProgressTask?.cancel()
+        trashProgressTask = nil
         isLoading = false
         isScanningRelated = false
         isPreviewingMole = false
         isTrashing = false
         isUndoingTrash = false
+        trashProgress = nil
+        trashCompletionTransition = nil
+    }
+
+    func requestCancelTrash() {
+        guard isTrashing else {
+            cancel()
+            return
+        }
+        guard !isCancellingTrash else { return }
+        isCancellingTrash = true
+        activeTrashHandle?.cancel()
     }
 
     // MARK: - Discovery (Read-Only)
@@ -422,8 +448,12 @@ final class UninstallStore {
         guard !targets.isEmpty else { return }
 
         trashTask?.cancel()
+        trashProgressTask?.cancel()
+        activeTrashHandle?.cancel()
         isTrashing = true
+        isCancellingTrash = false
         lastTrashResult = nil
+        trashCompletionTransition = nil
         errorMessage = nil
 
         // Inform SmartDelete before trashing so our own uninstall never triggers a duplicate prompt.
@@ -432,14 +462,84 @@ final class UninstallStore {
         let coordinator = self.trashCoordinator
         let allowlist = self.allowlist
         let snapshotOrder = orderedVisibleItems.isEmpty ? currentTabItems : orderedVisibleItems
+        let totalBytes = targets.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes) }
+
+        trashProgress = CleanExecutionProgress(
+            completed: 0,
+            total: targets.count,
+            processedBytes: 0,
+            totalBytes: totalBytes,
+            currentPath: targets.first.map { abbreviateHomePath($0.path) } ?? "",
+            currentDisplayName: targets.first?.name ?? app.name,
+            currentItemBytes: targets.first?.sizeBytes,
+            currentSection: nil,
+            phaseLabel: "正在将「\(app.name)」及关联文件移至废纸篓（可恢复）",
+            elapsed: 0,
+            currentItemStartedAt: Date(),
+            isHeartbeat: false,
+            isIndeterminate: false,
+            recentCompletedPaths: []
+        )
+
+        let handle = coordinator.startMoveToTrash(
+            items: targets,
+            allowlist: allowlist,
+            heartbeatIntervalMilliseconds: 200
+        )
+        activeTrashHandle = handle
+
+        trashProgressTask = Task { [weak self] in
+            for await progress in handle.progressStream {
+                self?.trashProgress = progress
+            }
+        }
 
         trashTask = Task { [weak self] in
-            let result = await coordinator.moveToTrash(items: targets, allowlist: allowlist)
-            guard !Task.isCancelled else { return }
+            let result = await handle.resultTask.value
             guard let self else { return }
+            await self.trashProgressTask?.value
+            self.trashProgressTask = nil
+            self.activeTrashHandle = nil
 
+            let prevBytes = self.trashProgress?.processedBytes ?? 0
+            let finalElapsed = self.trashProgress?.elapsed ?? 0
+            let wasCancelled = self.isCancellingTrash || result.wasAdminCancelled
+
+            self.trashProgress = CleanExecutionProgress(
+                completed: wasCancelled ? result.trashedPaths.count : targets.count,
+                total: targets.count,
+                processedBytes: result.freedBytes,
+                totalBytes: totalBytes,
+                currentPath: "",
+                currentDisplayName: wasCancelled ? "已取消" : "已完成",
+                phaseLabel: wasCancelled ? "已停止移至废纸篓" : "移至废纸篓完成",
+                elapsed: finalElapsed,
+                isHeartbeat: false,
+                isIndeterminate: false,
+                recentCompletedPaths: self.trashProgress?.recentCompletedPaths ?? []
+            )
+
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                self.trashCompletionTransition = OperationCompletionSummary(
+                    targetBytes: result.freedBytes,
+                    startBytes: min(prevBytes, result.freedBytes),
+                    itemCount: result.trashedPaths.count,
+                    wasCancelled: wasCancelled,
+                    hasFailures: result.hasPartialFailure,
+                    style: .trash,
+                    title: wasCancelled
+                        ? "已取消 · 已移入 \(result.trashedPaths.count) 项"
+                        : "已将「\(app.name)」移至废纸篓",
+                    subtitle: "可随时在结果卡中查看废纸篓或一键撤销还原"
+                )
+                try? await Task.sleep(for: .milliseconds(720))
+            }
+
+            self.trashCompletionTransition = nil
+            self.trashProgress = nil
             self.lastTrashResult = result
             self.isTrashing = false
+            self.isCancellingTrash = false
 
             let trashedSet = Set(result.trashedPaths)
             let bundleWasRemoved = trashedSet.contains(app.path) || !UninstallPostActionHelper.isAppBundlePresent(app)

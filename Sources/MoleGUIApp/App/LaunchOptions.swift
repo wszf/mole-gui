@@ -89,6 +89,10 @@ struct LaunchOptions: Sendable {
     let cleanFixtureDir: String?
     let cleanAutoConfirmFixture: Bool
     let cleanBatchScreenshotDir: String?
+    let cleanProgressDelayMS: Int
+    let cleanProgressBatchDir: String?
+    let showMockMoleCleanProgress: Bool
+    let forceReduceMotion: Bool
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
         #if DEBUG
@@ -114,6 +118,10 @@ struct LaunchOptions: Sendable {
         var cleanFixtureDir: String?
         var cleanAutoConfirmFixture = false
         var cleanBatchScreenshotDir: String?
+        let cleanProgressDelayMS = DebugHookConfig.parseCleanProgressDelayMS(arguments: arguments)
+        var cleanProgressBatchDir: String?
+        var showMockMoleCleanProgress = false
+        var forceReduceMotion = false
 
         var idx = 0
         while idx < arguments.count {
@@ -234,6 +242,25 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUICleanProgressDelayMS", idx + 1 < arguments.count {
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUICleanProgressBatchDir", idx + 1 < arguments.count {
+                cleanProgressBatchDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIShowMockMoleCleanProgress" {
+                showMockMoleCleanProgress = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUIForceReduceMotion" {
+                forceReduceMotion = true
+                idx += 1
+                continue
+            }
             idx += 1
         }
         return LaunchOptions(
@@ -258,7 +285,11 @@ struct LaunchOptions: Sendable {
             partialCleanSelection: partialCleanSelection,
             cleanFixtureDir: cleanFixtureDir,
             cleanAutoConfirmFixture: cleanAutoConfirmFixture,
-            cleanBatchScreenshotDir: cleanBatchScreenshotDir
+            cleanBatchScreenshotDir: cleanBatchScreenshotDir,
+            cleanProgressDelayMS: cleanProgressDelayMS,
+            cleanProgressBatchDir: cleanProgressBatchDir,
+            showMockMoleCleanProgress: showMockMoleCleanProgress,
+            forceReduceMotion: forceReduceMotion
         )
         #else
         return LaunchOptions(
@@ -283,7 +314,11 @@ struct LaunchOptions: Sendable {
             partialCleanSelection: false,
             cleanFixtureDir: nil,
             cleanAutoConfirmFixture: false,
-            cleanBatchScreenshotDir: nil
+            cleanBatchScreenshotDir: nil,
+            cleanProgressDelayMS: 0,
+            cleanProgressBatchDir: nil,
+            showMockMoleCleanProgress: false,
+            forceReduceMotion: false
         )
         #endif
     }
@@ -302,6 +337,8 @@ struct LaunchOptions: Sendable {
             || cleanFixtureDir != nil
             || cleanAutoConfirmFixture
             || cleanBatchScreenshotDir != nil
+            || cleanProgressBatchDir != nil
+            || showMockMoleCleanProgress
         #else
         return false
         #endif

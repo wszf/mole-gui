@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MoleCore
 
@@ -62,19 +63,32 @@ final class CleanStore {
     let selectionExecutor: CleanSelectionExecuting
     var activeTask: Task<Void, Never>?
     var backgroundRescanTask: Task<Void, Never>?
+    var activeExecutionHandle: CleanExecutionHandle?
+    var progressConsumerTask: Task<Void, Never>?
+    var executionHeartbeatTask: Task<Void, Never>?
 
     var report: CleanPreviewReport?
     var executionResult: CleanExecutionResult?
     var liveLog: String = ""
     var isScanning = false
     var isExecuting = false
+    var isExecutingFullMoleClean = false
+    var isCancellingExecution = false
+    var executionMode: CleanExecutionMode = .moveToTrash
+    var completionTransition: OperationCompletionSummary?
     var errorMessage: String?
     var lastScanDate: Date?
     var useDebugFlag = false
+    var debugItemDelayMilliseconds: Int = 0
+    var debugForceReduceMotion: Bool = false
+
+    var showsOperationProgressStage: Bool {
+        (isExecuting && executionProgress != nil) || completionTransition != nil
+    }
 
     var canStartClean: Bool {
         guard let report else { return false }
-        return executionResult == nil && !isScanning && !isExecuting && report.totalCategoryCount > 0
+        return executionResult == nil && !isScanning && !isExecuting && completionTransition == nil && report.totalCategoryCount > 0
     }
 
     // Per-item selection & snapshot state (p7)
@@ -104,14 +118,46 @@ final class CleanStore {
     }
 
     func cancel() {
+        isCancellingExecution = false
+        activeExecutionHandle?.cancel()
+        activeExecutionHandle = nil
         activeTask?.cancel()
         activeTask = nil
+        progressConsumerTask?.cancel()
+        progressConsumerTask = nil
+        executionHeartbeatTask?.cancel()
+        executionHeartbeatTask = nil
         backgroundRescanTask?.cancel()
         backgroundRescanTask = nil
         isScanning = false
         isExecuting = false
+        isExecutingFullMoleClean = false
         isBackgroundRescanning = false
         executionProgress = nil
+        completionTransition = nil
+    }
+
+    /// Cooperative cancellation during an active cleanup:
+    /// - Selective clean: lets the single in-flight `trashItem`/`removeItem` finish, then transitions to a partial result card.
+    /// - Full `mo clean`: terminates the `mo` process group cleanly and builds a partial cancelled result card.
+    func requestCancelExecution() {
+        guard isExecuting else {
+            cancel()
+            return
+        }
+        guard !isCancellingExecution else { return }
+        isCancellingExecution = true
+        if let handle = activeExecutionHandle {
+            handle.cancel()
+        } else if isExecutingFullMoleClean {
+            activeTask?.cancel()
+        } else {
+            cancel()
+        }
+    }
+
+    var shouldSkipCompletionMotion: Bool {
+        debugForceReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     func startDryRunScan() {
@@ -170,41 +216,195 @@ final class CleanStore {
     /// MUST only be called from ConfirmationSheetView's confirmed action after a dry-run preview.
     func executeConfirmedClean(freeSpaceBefore: Int64?, onComplete: @escaping @MainActor () -> Void) {
         guard report != nil else { return }
+        let estimatedBytes = report?.measuredTotalBytes ?? 0
+        let estimatedCategories = report?.totalCategoryCount ?? 0
+
         cancel()
         isExecuting = true
+        isExecutingFullMoleClean = true
+        isCancellingExecution = false
+        executionMode = .permanentDelete
         errorMessage = nil
         executionResult = nil
+        selectionResult = nil
+        completionTransition = nil
         liveLog = "$ mo clean\n"
 
+        let startedAt = Date()
+        executionProgress = CleanDryRunTextParser.parseLiveExecutionProgress(
+            liveLog,
+            estimatedTotalBytes: estimatedBytes,
+            estimatedTotalCategories: estimatedCategories,
+            elapsed: 0
+        )
+
+        let (chunkStream, chunkContinuation) = AsyncStream<String>.makeStream(bufferingPolicy: .unbounded)
         let runner = self.runner
-        activeTask = Task { [weak self] in
-            guard let store = self else { return }
-            do {
-                let res = try await runner.run(arguments: ["clean"]) { [weak store] chunk in
-                    Task { @MainActor in
-                        store?.liveLog += chunk
-                    }
+
+        // Single MainActor consumer for streamed chunks (never nests per-chunk Tasks)
+        progressConsumerTask = Task { [weak self] in
+            var lastUIUpdate = Date.distantPast
+            for await chunk in chunkStream {
+                guard let store = self else { break }
+                store.liveLog += chunk
+                let now = Date()
+                if now.timeIntervalSince(lastUIUpdate) >= 0.08 {
+                    lastUIUpdate = now
+                    store.executionProgress = CleanDryRunTextParser.parseLiveExecutionProgress(
+                        store.liveLog,
+                        estimatedTotalBytes: estimatedBytes,
+                        estimatedTotalCategories: estimatedCategories,
+                        elapsed: now.timeIntervalSince(startedAt)
+                    )
                 }
-                guard !Task.isCancelled else { return }
-                let parsed = CleanDryRunTextParser.parseExecutionResult(
-                    res.combinedOutput,
-                    freeSpaceBefore: freeSpaceBefore
-                )
-                store.executionResult = parsed
-                store.report = nil // Clear stale pre-clean preview so UI enters post-clean result state
-                store.snapshot = nil // 全量 mo clean 后逐项快照已失效
-                store.selectionModel = nil
-                store.isExecuting = false
-                onComplete()
-            } catch is CancellationError {
-                store.isExecuting = false
-            } catch MoleRunnerError.cancelled {
-                store.isExecuting = false
-            } catch {
-                store.errorMessage = error.localizedDescription
-                store.isExecuting = false
             }
         }
+
+        // 5 Hz elapsed heartbeat while waiting on coarse Mole CLI stdout lines
+        executionHeartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, let store = self, store.isExecuting, store.isExecutingFullMoleClean else {
+                    break
+                }
+                let elapsed = Date().timeIntervalSince(startedAt)
+                store.executionProgress = CleanDryRunTextParser.parseLiveExecutionProgress(
+                    store.liveLog,
+                    estimatedTotalBytes: estimatedBytes,
+                    estimatedTotalCategories: estimatedCategories,
+                    elapsed: elapsed,
+                    isHeartbeat: true
+                )
+            }
+        }
+
+        activeTask = Task { [weak self] in
+            guard let store = self else {
+                chunkContinuation.finish()
+                return
+            }
+            do {
+                let res = try await runner.run(arguments: ["clean"]) { chunk in
+                    chunkContinuation.yield(chunk)
+                }
+                chunkContinuation.finish()
+                await store.progressConsumerTask?.value
+                store.executionHeartbeatTask?.cancel()
+                store.executionHeartbeatTask = nil
+
+                let parsed = CleanDryRunTextParser.parseExecutionResult(
+                    res.combinedOutput,
+                    freeSpaceBefore: freeSpaceBefore,
+                    wasCancelled: false
+                )
+                await store.finishFullMoleCleanWithTransition(
+                    result: parsed,
+                    startedAt: startedAt,
+                    estimatedBytes: estimatedBytes,
+                    estimatedCategories: estimatedCategories,
+                    onComplete: onComplete
+                )
+            } catch is CancellationError {
+                chunkContinuation.finish()
+                await store.progressConsumerTask?.value
+                store.executionHeartbeatTask?.cancel()
+                store.executionHeartbeatTask = nil
+                if store.isCancellingExecution {
+                    let partial = CleanDryRunTextParser.parseExecutionResult(
+                        store.liveLog,
+                        freeSpaceBefore: freeSpaceBefore,
+                        wasCancelled: true
+                    )
+                    await store.finishFullMoleCleanWithTransition(
+                        result: partial,
+                        startedAt: startedAt,
+                        estimatedBytes: estimatedBytes,
+                        estimatedCategories: estimatedCategories,
+                        onComplete: onComplete
+                    )
+                } else {
+                    store.isExecuting = false
+                    store.isExecutingFullMoleClean = false
+                    store.executionProgress = nil
+                }
+            } catch MoleRunnerError.cancelled {
+                chunkContinuation.finish()
+                await store.progressConsumerTask?.value
+                store.executionHeartbeatTask?.cancel()
+                store.executionHeartbeatTask = nil
+                if store.isCancellingExecution {
+                    let partial = CleanDryRunTextParser.parseExecutionResult(
+                        store.liveLog,
+                        freeSpaceBefore: freeSpaceBefore,
+                        wasCancelled: true
+                    )
+                    await store.finishFullMoleCleanWithTransition(
+                        result: partial,
+                        startedAt: startedAt,
+                        estimatedBytes: estimatedBytes,
+                        estimatedCategories: estimatedCategories,
+                        onComplete: onComplete
+                    )
+                } else {
+                    store.isExecuting = false
+                    store.isExecutingFullMoleClean = false
+                    store.executionProgress = nil
+                }
+            } catch {
+                chunkContinuation.finish()
+                store.executionHeartbeatTask?.cancel()
+                store.executionHeartbeatTask = nil
+                store.errorMessage = error.localizedDescription
+                store.isExecuting = false
+                store.isExecutingFullMoleClean = false
+                store.isCancellingExecution = false
+                store.executionProgress = nil
+            }
+        }
+    }
+
+    private func finishFullMoleCleanWithTransition(
+        result: CleanExecutionResult,
+        startedAt: Date,
+        estimatedBytes: Int64,
+        estimatedCategories: Int,
+        onComplete: @escaping @MainActor () -> Void
+    ) async {
+        let finalElapsed = Date().timeIntervalSince(startedAt)
+        let prevBytes = executionProgress?.processedBytes ?? 0
+        executionProgress = CleanDryRunTextParser.parseLiveExecutionProgress(
+            result.rawLog,
+            estimatedTotalBytes: estimatedBytes,
+            estimatedTotalCategories: estimatedCategories,
+            elapsed: finalElapsed
+        )
+
+        if !shouldSkipCompletionMotion {
+            completionTransition = OperationCompletionSummary(
+                targetBytes: result.removedBytes,
+                startBytes: min(prevBytes, result.removedBytes),
+                itemCount: result.itemsRemoved ?? (executionProgress?.completed ?? 0),
+                wasCancelled: result.wasCancelled,
+                hasFailures: !result.failures.isEmpty,
+                style: .permanent,
+                title: result.wasCancelled ? "清理已取消" : "清理完成",
+                subtitle: result.wasCancelled
+                    ? "已安全终止 mo clean · 已释放 \(result.removedText)"
+                    : "永久删除 · 已释放 \(result.removedText)"
+            )
+            try? await Task.sleep(for: .milliseconds(750))
+        }
+
+        completionTransition = nil
+        executionProgress = nil
+        isExecuting = false
+        isExecutingFullMoleClean = false
+        isCancellingExecution = false
+        executionResult = result
+        report = nil
+        snapshot = nil
+        selectionModel = nil
+        onComplete()
     }
 
     func buildConfirmationRequest() -> DestructiveConfirmationRequest? {

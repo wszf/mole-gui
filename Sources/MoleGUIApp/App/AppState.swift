@@ -113,6 +113,10 @@ final class AppState {
 
         self.statusStore = StatusStore(runner: runner)
         self.cleanStore = CleanStore(runner: runner)
+        #if DEBUG
+        self.cleanStore.debugItemDelayMilliseconds = launchOptions.cleanProgressDelayMS
+        self.cleanStore.debugForceReduceMotion = launchOptions.forceReduceMotion
+        #endif
         self.analyzeStore = AnalyzeStore(runner: runner)
         #if DEBUG
         let uninstallAllowlist: UninstallPathAllowlist
@@ -223,6 +227,10 @@ final class AppState {
             }
         case .clean:
             #if DEBUG
+            if launchOptions.showMockMoleCleanProgress {
+                cleanStore.loadDebugMockMoleCleanMidProgress()
+                break
+            }
             if launchOptions.showCleanResultFixture {
                 presentSyntheticCleanResultFixtureForDebug()
                 break
@@ -788,12 +796,16 @@ final class AppState {
     }
 
     /// DEBUG-only fixture execution hook: strictly refuses unless the active fixture directory is
-    /// inside `~/Scratch/` and named `molegui-clean-fixture-*`, AND every selected item basename
-    /// carries the `molegui-clean-fixture` or `molegui-clean-test` marker.
+    /// inside `~/Scratch/` and named `molegui-clean-fixture-*` or `molegui-p8-fixture-*`, AND every
+    /// selected item basename carries an explicit MoleGUI fixture safety marker.
     /// Never runs against real user home files.
     private func executeDebugCleanFixtureIfSafe(fixtureDir: String) async {
-        guard let validated = DebugHookConfig.validatedExtraWatchDirectory(fixtureDir),
-              URL(fileURLWithPath: validated).lastPathComponent.hasPrefix("molegui-clean-fixture-"),
+        guard let validated = DebugHookConfig.validatedExtraWatchDirectory(fixtureDir) else {
+            return
+        }
+        let dirBase = URL(fileURLWithPath: validated).lastPathComponent
+        let dirSafe = dirBase.hasPrefix("molegui-clean-fixture-") || dirBase.hasPrefix("molegui-p8-fixture-")
+        guard dirSafe,
               cleanStore.activeFixtureHomeDirectory == validated,
               let model = cleanStore.selectionModel,
               model.selectedCount > 0
@@ -802,7 +814,9 @@ final class AppState {
         }
         let allSafeFixtureItems = model.selectedItems.allSatisfy { item in
             let base = URL(fileURLWithPath: item.path).lastPathComponent
-            let hasMarker = base.contains("molegui-clean-fixture") || base.contains("molegui-clean-test")
+            let hasMarker = base.contains("molegui-clean-fixture")
+                || base.contains("molegui-clean-test")
+                || base.contains("molegui-p8-fixture")
             return item.path.hasPrefix(validated + "/") && hasMarker
         }
         guard allSafeFixtureItems else { return }

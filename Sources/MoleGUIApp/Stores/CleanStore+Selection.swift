@@ -287,12 +287,17 @@ extension CleanStore {
 
         cancel()
         isExecuting = true
+        isExecutingFullMoleClean = false
+        isCancellingExecution = false
+        executionMode = mode
         errorMessage = nil
         executionResult = nil
         selectionResult = nil
         restoreResult = nil
+        completionTransition = nil
 
         let itemsToClean = model.selectedItems
+        let totalEstimatedBytes = itemsToClean.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes ?? 0) }
         let snapshotPaths = currentSnapshot.snapshotPathSet
         let homeDir = activeFixtureHomeDirectory ?? NSHomeDirectory()
         let wlURL = CleanSnapshotLoader.defaultWhitelistURL(homeDirectory: homeDir)
@@ -303,39 +308,138 @@ extension CleanStore {
             userCacheVarFolderPrefix: varPrefix,
             whitelistPatterns: wlPatterns
         )
+        // Snapshot running bundle IDs once on MainActor so the background IO worker never touches NSWorkspace.
         let runningApps: RunningAppsProviding = activeFixtureHomeDirectory == nil
-            ? LiveRunningAppsProvider()
+            ? StaticRunningAppsProvider(LiveRunningAppsProvider().runningBundleIdentifiers())
             : StaticRunningAppsProvider([])
         let executor = self.selectionExecutor
 
-        liveLog = "# 逐项清理（\(mode.displayName)）· 共 \(itemsToClean.count) 项\n"
+        let itemDelayMS: Int = {
+            #if DEBUG
+            return activeFixtureHomeDirectory != nil ? max(0, debugItemDelayMilliseconds) : 0
+            #else
+            return 0
+            #endif
+        }()
+
+        liveLog = "# 逐项清理（\(mode.displayName)）· 共 \(itemsToClean.count) 项（预计 \(ByteSizeParser.formatDecimal(totalEstimatedBytes))）\n"
+        let phaseLabel = mode == .moveToTrash ? "正在移至废纸篓（可恢复）" : "正在永久删除（不可撤销）"
         executionProgress = CleanExecutionProgress(
             completed: 0,
             total: itemsToClean.count,
+            processedBytes: 0,
+            totalBytes: totalEstimatedBytes,
             currentPath: itemsToClean.first?.displayPath ?? "",
-            currentDisplayName: itemsToClean.first?.name ?? ""
+            currentDisplayName: itemsToClean.first?.name ?? "",
+            currentItemBytes: itemsToClean.first?.sizeBytes,
+            currentSection: itemsToClean.first.map { MoleMessageLocalizer.localizeSectionTitle($0.section) },
+            phaseLabel: phaseLabel,
+            elapsed: 0,
+            currentItemStartedAt: Date(),
+            isHeartbeat: false,
+            isIndeterminate: false,
+            recentCompletedPaths: []
         )
 
-        activeTask = Task { [weak self] in
-            let result = await executor.execute(
-                items: itemsToClean,
-                mode: mode,
-                snapshotPaths: snapshotPaths,
-                validator: validator,
-                runningApps: runningApps
-            ) { [weak self] progress in
-                Task { @MainActor [weak self] in
-                    self?.executionProgress = progress
+        let handle = executor.startExecution(
+            items: itemsToClean,
+            mode: mode,
+            snapshotPaths: snapshotPaths,
+            validator: validator,
+            runningApps: runningApps,
+            itemDelayMilliseconds: itemDelayMS,
+            heartbeatIntervalMilliseconds: 200
+        )
+        activeExecutionHandle = handle
+
+        // Single MainActor consumer task — never nests unbounded Tasks per item.
+        progressConsumerTask = Task { [weak self] in
+            var lastAppliedAt = Date.distantPast
+            var pending: CleanExecutionProgress?
+            var hasAppliedFirst = false
+
+            for await progress in handle.progressStream {
+                guard let store = self else { break }
+                let now = Date()
+                let isMilestone = !hasAppliedFirst || progress.isHeartbeat || progress.completed == progress.total
+                if isMilestone || now.timeIntervalSince(lastAppliedAt) >= 0.04 {
+                    store.executionProgress = progress
+                    lastAppliedAt = now
+                    hasAppliedFirst = true
+                    pending = nil
+                } else {
+                    pending = progress
                 }
             }
+            if let store = self, let pending {
+                store.executionProgress = pending
+            }
+        }
 
+        activeTask = Task { [weak self] in
+            let result = await handle.resultTask.value
             guard let store = self else { return }
+            await store.progressConsumerTask?.value
+            store.progressConsumerTask = nil
+            store.activeExecutionHandle = nil
+
+            let prevBytes = store.executionProgress?.processedBytes ?? 0
+            let finalTotal = store.executionProgress?.total ?? itemsToClean.count
+            let finalTotalBytes = store.executionProgress?.totalBytes ?? totalEstimatedBytes
+            let finalElapsed = store.executionProgress?.elapsed ?? 0
+            let finalRecent = store.executionProgress?.recentCompletedPaths ?? []
+
+            store.executionProgress = CleanExecutionProgress(
+                completed: result.wasCancelled ? result.movedCount : finalTotal,
+                total: finalTotal,
+                processedBytes: result.movedBytes,
+                totalBytes: finalTotalBytes,
+                currentPath: "",
+                currentDisplayName: result.wasCancelled ? "已安全停止" : "已完成",
+                phaseLabel: result.wasCancelled ? "已取消 · 已处理 \(result.movedCount) 项" : "处理完成",
+                elapsed: finalElapsed,
+                isHeartbeat: false,
+                isIndeterminate: false,
+                recentCompletedPaths: finalRecent
+            )
+
+            // Play short animated completion motion (ring -> 100%, checkmark, count-up) unless Reduce Motion is enabled.
+            if !store.shouldSkipCompletionMotion {
+                let style: OperationDeletionStyle = result.mode == .moveToTrash ? .trash : .permanent
+                let headline: String = {
+                    if result.wasCancelled {
+                        return "已取消 · 已处理 \(result.movedCount) 项"
+                    }
+                    return result.mode == .moveToTrash ? "已移入废纸篓" : "清理完成"
+                }()
+                let sub: String = {
+                    if result.mode == .moveToTrash {
+                        return "已处理 \(result.movedCount) 项 · 可随时从废纸篓撤销还原"
+                    }
+                    return "永久删除 · 已释放 \(result.movedBytesText)"
+                }()
+                store.completionTransition = OperationCompletionSummary(
+                    targetBytes: result.movedBytes,
+                    startBytes: min(prevBytes, result.movedBytes),
+                    itemCount: result.movedCount,
+                    wasCancelled: result.wasCancelled,
+                    hasFailures: !result.failed.isEmpty,
+                    style: style,
+                    title: headline,
+                    subtitle: sub
+                )
+                try? await Task.sleep(for: .milliseconds(750))
+            }
+
+            store.completionTransition = nil
             store.isExecuting = false
+            store.isCancellingExecution = false
             store.executionProgress = nil
             store.selectionResult = result
 
             // Append summary to terminal log card
-            store.liveLog += "✓ 完成：已处理 \(result.movedCount) 项（\(result.movedBytesText)），跳过 \(result.skipped.count) 项，失败 \(result.failed.count) 项\n"
+            let statusWord = result.wasCancelled ? "已取消" : "完成"
+            store.liveLog += "✓ \(statusWord)：已处理 \(result.movedCount) 项（\(result.movedBytesText)），跳过 \(result.skipped.count) 项，失败 \(result.failed.count) 项\n"
             for skip in result.skipped.prefix(20) {
                 store.liveLog += "◎ 跳过：\(skip.displayPath)（\(skip.reason)）\n"
             }
@@ -491,6 +595,39 @@ extension CleanStore {
         self.isScanning = false
         self.liveLog = "# DEBUG Fixture Snapshot loaded from \(validatedDir)\n"
         return true
+    }
+
+    /// DEBUG-only mocked `mo clean` streaming log hook (never launches `mo clean` or deletes any file).
+    func loadDebugMockMoleCleanMidProgress() {
+        cancel()
+        isExecuting = true
+        isExecutingFullMoleClean = true
+        isCancellingExecution = false
+        executionMode = .permanentDelete
+        errorMessage = nil
+        executionResult = nil
+        selectionResult = nil
+        completionTransition = nil
+
+        let mockStream = """
+        $ mo clean
+        ⚙ Apple Silicon | Free space: 184.20GB
+        ➤ User essentials
+          ✓ User app cache · 76 items, 1.42GB
+          ✓ User app logs · 123 items, 618.4MB
+        ➤ Browsers
+          ✓ Safari & WebKit caches · 42 items, 486.2MB
+        ➤ Developer tools
+          ✓ Xcode DerivedData · 18 items, 6.85GB
+          ✓ SwiftPM & Homebrew downloads · 34 items, 1.14GB
+        """
+        liveLog = mockStream
+        executionProgress = CleanDryRunTextParser.parseLiveExecutionProgress(
+            mockStream,
+            estimatedTotalBytes: 14_800_000_000,
+            estimatedTotalCategories: 8,
+            elapsed: 19.0
+        )
     }
     #endif
 }

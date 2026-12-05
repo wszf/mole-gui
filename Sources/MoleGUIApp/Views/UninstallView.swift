@@ -12,7 +12,13 @@ struct UninstallView: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.moleForceReduceMotion) private var forceReduceMotion
     @Bindable var appState: AppState
+
+    private var reduceMotion: Bool {
+        systemReduceMotion || forceReduceMotion
+    }
 
     @State private var searchText = ""
     @State private var sortMode: SortMode = .sizeDesc
@@ -312,8 +318,27 @@ struct UninstallView: View {
         // or missing-bundle card) so window chrome and `.hiddenTitleBar` safe area stay invariant.
         GlassCard(padding: 0, cornerRadius: 18) {
             Group {
-                if store.showsFullPostTrashResultCard, let post = store.postTrashState {
+                if store.showsTrashProgressStage, let progress = store.trashProgress {
+                    MoleScrollContainer {
+                        OperationProgressStage(
+                            title: "正在将「\(store.inspectedApp?.name ?? "所选应用")」移至废纸篓",
+                            subtitle: "所有已选项目均仅移至系统废纸篓（可恢复），完成后支持一键撤销",
+                            style: .trash,
+                            progress: progress,
+                            completion: store.trashCompletionTransition,
+                            isCancelling: store.isCancellingTrash,
+                            compact: true,
+                            itemUnitLabel: "项",
+                            onCancel: store.trashCompletionTransition == nil ? {
+                                store.requestCancelTrash()
+                            } : nil
+                        )
+                        .padding(18)
+                    }
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.985)))
+                } else if store.showsFullPostTrashResultCard, let post = store.postTrashState {
                     fullPostTrashResultCard(post: post, palette: palette)
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)))
                 } else if let notice = store.missingAppNotice {
                     missingAppStateCard(notice: notice, palette: palette)
                 } else if let app = store.inspectedApp {
@@ -324,6 +349,8 @@ struct UninstallView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: store.showsTrashProgressStage)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: store.showsFullPostTrashResultCard)
         }
     }
 

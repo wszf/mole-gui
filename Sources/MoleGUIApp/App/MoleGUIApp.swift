@@ -44,6 +44,7 @@ struct MoleGUIApp: App {
         WindowGroup("Mole 清理") {
             MainWindowView(appState: appState)
                 .preferredColorScheme(appState.appearance.colorScheme)
+                .environment(\.moleForceReduceMotion, appState.launchOptions.forceReduceMotion)
                 .frame(minWidth: 1000, minHeight: 660)
                 .task {
                     let state = appState
@@ -58,7 +59,9 @@ struct MoleGUIApp: App {
                     }
                     await appState.bootstrap()
                     #if DEBUG
-                    if let batchDir = appState.launchOptions.cleanBatchScreenshotDir {
+                    if let p8Dir = appState.launchOptions.cleanProgressBatchDir {
+                        await captureCleanProgressBatchSnapshots(toDirectory: p8Dir, appState: appState)
+                    } else if let batchDir = appState.launchOptions.cleanBatchScreenshotDir {
                         await captureCleanSelectBatchSnapshots(toDirectory: batchDir, appState: appState)
                     } else if let outputPath = appState.launchOptions.screenshotPath {
                         await captureDebugWindowSnapshot(
@@ -112,6 +115,7 @@ struct MoleGUIApp: App {
 private struct DebugSnapshotCanvas: View {
     let appState: AppState
     let colorScheme: ColorScheme
+    var forceReduceMotion: Bool = false
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
@@ -169,13 +173,23 @@ private struct DebugSnapshotCanvas: View {
         .frame(width: 1180, height: 760)
         .environment(\.colorScheme, colorScheme)
         .environment(\.moleStaticSnapshotMode, true)
+        .environment(\.moleForceReduceMotion, forceReduceMotion)
         .preferredColorScheme(colorScheme)
     }
 }
 
 @MainActor
-private func renderDebugSnapshot(appState: AppState, colorScheme: ColorScheme, to path: String) {
-    let snapshotView = DebugSnapshotCanvas(appState: appState, colorScheme: colorScheme)
+private func renderDebugSnapshot(
+    appState: AppState,
+    colorScheme: ColorScheme,
+    forceReduceMotion: Bool = false,
+    to path: String
+) {
+    let snapshotView = DebugSnapshotCanvas(
+        appState: appState,
+        colorScheme: colorScheme,
+        forceReduceMotion: forceReduceMotion
+    )
     let renderer = ImageRenderer(content: snapshotView)
     renderer.scale = 2.0
     renderer.proposedSize = ProposedViewSize(width: 1180, height: 760)
@@ -188,6 +202,72 @@ private func renderDebugSnapshot(appState: AppState, colorScheme: ColorScheme, t
             try? png.write(to: url)
         }
     }
+}
+
+/// Captures Stage p8 progress, reduce-motion, completion transition/result, and mocked full `mo clean`
+/// screenshots from a single isolated dummy fixture run (never touches real user caches).
+@MainActor
+private func captureCleanProgressBatchSnapshots(toDirectory dirPath: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let startDeadline = Date().addingTimeInterval(20.0)
+    var capturedMidProgress = false
+
+    // Wait for fixture execution to reach ~40%-55% progress so the ring, bar, ticker, and ETA are populated.
+    while Date() < startDeadline {
+        if appState.cleanStore.isExecuting,
+           let prog = appState.cleanStore.executionProgress,
+           prog.total > 0,
+           prog.completed >= max(4, prog.total * 45 / 100) {
+            renderDebugSnapshot(
+                appState: appState,
+                colorScheme: .dark,
+                to: dirURL.appendingPathComponent("p8_progress_dark.png").path
+            )
+            renderDebugSnapshot(
+                appState: appState,
+                colorScheme: .light,
+                to: dirURL.appendingPathComponent("p8_progress_light.png").path
+            )
+            renderDebugSnapshot(
+                appState: appState,
+                colorScheme: .dark,
+                forceReduceMotion: true,
+                to: dirURL.appendingPathComponent("p8_progress_reduce_motion.png").path
+            )
+            capturedMidProgress = true
+            break
+        }
+        try? await Task.sleep(for: .milliseconds(60))
+    }
+
+    // Wait for the fixture batch to finish and capture the completion transition / result state.
+    let finishDeadline = Date().addingTimeInterval(35.0)
+    while Date() < finishDeadline {
+        if !appState.cleanStore.isExecuting && appState.cleanStore.selectionResult != nil {
+            try? await Task.sleep(for: .milliseconds(250))
+            renderDebugSnapshot(
+                appState: appState,
+                colorScheme: .dark,
+                to: dirURL.appendingPathComponent("p8_progress_complete_dark.png").path
+            )
+            break
+        }
+        try? await Task.sleep(for: .milliseconds(80))
+    }
+
+    // Capture mocked full `mo clean` streaming progress (strictly synthetic log, never runs `mo clean`).
+    appState.cleanStore.loadDebugMockMoleCleanMidProgress()
+    try? await Task.sleep(for: .milliseconds(200))
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        to: dirURL.appendingPathComponent("p8_progress_moclean_dark.png").path
+    )
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(capturedMidProgress ? 0 : 2)
 }
 
 /// Captures all 4 Clean selection screenshots (collapsed dark, expanded partial dark, expanded partial light,
