@@ -3,37 +3,71 @@ import Foundation
 
 // MARK: - Result & Handle Models
 
+public enum AnalyzeRemovalMode: String, Sendable, Equatable {
+    case moveToTrash
+    case permanentDelete
+}
+
+public struct AnalyzeDeletedItemRecord: Identifiable, Sendable, Equatable {
+    public var id: String { originalPath }
+    public let originalPath: String
+    public let name: String
+    public let sizeBytes: Int64
+    public let isDir: Bool
+
+    public init(originalPath: String, name: String? = nil, sizeBytes: Int64, isDir: Bool) {
+        self.originalPath = originalPath
+        self.name = name ?? URL(fileURLWithPath: originalPath).lastPathComponent
+        self.sizeBytes = max(0, sizeBytes)
+        self.isDir = isDir
+    }
+
+    public var sizeDisplay: String {
+        ByteSizeParser.formatDecimal(sizeBytes)
+    }
+}
+
 public struct AnalyzeRemovalResult: Identifiable, Sendable, Equatable {
     public let id: UUID
+    public let mode: AnalyzeRemovalMode
     public let movedCount: Int
     public let movedBytes: Int64
     public let skipped: [CleanSkippedEntry]
     public let failed: [CleanFailedEntry]
     public let trashRecords: [TrashedItemRecord]
+    public let deletedItems: [AnalyzeDeletedItemRecord]
     public let processedPaths: Set<String>
     public let wasCancelled: Bool
     public let completedAt: Date
 
     public init(
         id: UUID = UUID(),
+        mode: AnalyzeRemovalMode = .moveToTrash,
         movedCount: Int,
         movedBytes: Int64,
         skipped: [CleanSkippedEntry] = [],
         failed: [CleanFailedEntry] = [],
         trashRecords: [TrashedItemRecord] = [],
+        deletedItems: [AnalyzeDeletedItemRecord] = [],
         processedPaths: Set<String> = [],
         wasCancelled: Bool = false,
         completedAt: Date = Date()
     ) {
         self.id = id
+        self.mode = mode
         self.movedCount = max(0, movedCount)
         self.movedBytes = max(0, movedBytes)
         self.skipped = skipped
         self.failed = failed
-        self.trashRecords = trashRecords
+        self.trashRecords = mode == .moveToTrash ? trashRecords : []
+        self.deletedItems = deletedItems
         self.processedPaths = processedPaths
         self.wasCancelled = wasCancelled
         self.completedAt = completedAt
+    }
+
+    public var isPermanentDelete: Bool {
+        mode == .permanentDelete
     }
 
     public var movedBytesText: String {
@@ -41,15 +75,16 @@ public struct AnalyzeRemovalResult: Identifiable, Sendable, Equatable {
     }
 
     public var trashURLs: [URL] {
-        trashRecords.compactMap(\.trashURL)
+        guard mode == .moveToTrash else { return [] }
+        return trashRecords.compactMap(\.trashURL)
     }
 
     public var canRevealInTrash: Bool {
-        !trashURLs.isEmpty
+        mode == .moveToTrash && !trashURLs.isEmpty
     }
 
     public var canUndo: Bool {
-        !trashURLs.isEmpty
+        mode == .moveToTrash && !trashURLs.isEmpty
     }
 
     public var hasWarningsOrFailures: Bool {
@@ -108,6 +143,31 @@ public protocol AnalyzeTrashRestoring: Sendable {
         records: [TrashedItemRecord],
         validator: AnalyzePathValidator
     ) async -> TrashRestoreResult
+}
+
+/// Protocol for user-confirmed permanent deletion of validated Disk Analysis marked items (Stage p13).
+/// Uses `FileManager.removeItem` strictly on validated marked paths — NEVER on Trash contents in bulk.
+public protocol AnalyzePermanentDeleting: Sendable {
+    func startPermanentDelete(
+        items: [MarkedDiskItem],
+        validator: AnalyzePathValidator,
+        itemDelayMilliseconds: Int,
+        heartbeatIntervalMilliseconds: Int
+    ) -> AnalyzeRemovalHandle
+}
+
+public extension AnalyzePermanentDeleting {
+    func startPermanentDelete(
+        items: [MarkedDiskItem],
+        validator: AnalyzePathValidator
+    ) -> AnalyzeRemovalHandle {
+        startPermanentDelete(
+            items: items,
+            validator: validator,
+            itemDelayMilliseconds: 0,
+            heartbeatIntervalMilliseconds: 200
+        )
+    }
 }
 
 // MARK: - Thread-safe Progress State
@@ -203,7 +263,7 @@ private final class LockedAnalyzeRemovalProgress: @unchecked Sendable {
 /// - Re-validates every item against `AnalyzePathValidator` right before `FileManager.trashItem`.
 /// - Records exact `resultingItemURL` for each trashed item to enable safe Undo and Reveal in Trash.
 /// - Streams start/finish events plus a 5 Hz elapsed heartbeat for `OperationProgressStage`.
-public struct LiveAnalyzeTrashExecutor: AnalyzeTrashExecuting {
+public struct LiveAnalyzeTrashExecutor: AnalyzeTrashExecuting, AnalyzePermanentDeleting {
     public init() {}
 
     public func startMoveToTrash(
@@ -212,19 +272,55 @@ public struct LiveAnalyzeTrashExecutor: AnalyzeTrashExecuting {
         itemDelayMilliseconds: Int = 0,
         heartbeatIntervalMilliseconds: Int = 200
     ) -> AnalyzeRemovalHandle {
+        startBatch(
+            mode: .moveToTrash,
+            items: items,
+            validator: validator,
+            itemDelayMilliseconds: itemDelayMilliseconds,
+            heartbeatIntervalMilliseconds: heartbeatIntervalMilliseconds
+        )
+    }
+
+    /// Permanently removes ONLY validated marked items using `FileManager.removeItem` (Stage p13).
+    /// - Re-validates every item against `AnalyzePathValidator` AND explicitly refuses `~/.Trash` paths.
+    /// - Never runs Shell `rm -rf`, never follows leaf symlinks, never touches `/Volumes` or system dirs.
+    public func startPermanentDelete(
+        items: [MarkedDiskItem],
+        validator: AnalyzePathValidator,
+        itemDelayMilliseconds: Int = 0,
+        heartbeatIntervalMilliseconds: Int = 200
+    ) -> AnalyzeRemovalHandle {
+        startBatch(
+            mode: .permanentDelete,
+            items: items,
+            validator: validator,
+            itemDelayMilliseconds: itemDelayMilliseconds,
+            heartbeatIntervalMilliseconds: heartbeatIntervalMilliseconds
+        )
+    }
+
+    private func startBatch(
+        mode: AnalyzeRemovalMode,
+        items: [MarkedDiskItem],
+        validator: AnalyzePathValidator,
+        itemDelayMilliseconds: Int,
+        heartbeatIntervalMilliseconds: Int
+    ) -> AnalyzeRemovalHandle {
         let (stream, continuation) = AsyncStream<CleanExecutionProgress>.makeStream(bufferingPolicy: .unbounded)
-        let state = LockedAnalyzeRemovalProgress(startedAt: Date(), phaseLabel: "正在移至废纸篓（可恢复）")
+        let phaseLabel = mode == .permanentDelete ? "正在永久删除（不可恢复）" : "正在移至废纸篓（可恢复）"
+        let state = LockedAnalyzeRemovalProgress(startedAt: Date(), phaseLabel: phaseLabel)
         let clampedDelayMS = max(0, itemDelayMilliseconds)
         let clampedHeartbeatMS = max(0, heartbeatIntervalMilliseconds)
 
         let task = Task.detached(priority: .userInitiated) {
             await withCheckedContinuation { (resultContinuation: CheckedContinuation<AnalyzeRemovalResult, Never>) in
                 let workerQueue = DispatchQueue(
-                    label: "com.wszf.MoleGUI.AnalyzeTrashWorker.\(UUID().uuidString)",
+                    label: "com.wszf.MoleGUI.AnalyzeRemovalWorker.\(UUID().uuidString)",
                     qos: .userInitiated
                 )
                 workerQueue.async {
                     let result = Self.runBatchOnWorkerQueue(
+                        mode: mode,
                         items: items,
                         validator: validator,
                         state: state,
@@ -261,7 +357,19 @@ public struct LiveAnalyzeTrashExecutor: AnalyzeTrashExecuting {
         }
     }
 
+    private static func isInsideTrashDirectory(_ rawPath: String, homeDirectory: String) -> Bool {
+        let normPath = CleanPathValidator.standardizeAbsolute(rawPath) ?? rawPath
+        let normHome = CleanPathValidator.standardizeAbsolute(homeDirectory) ?? homeDirectory
+        let trashPath = CleanPathValidator.standardizeAbsolute((normHome as NSString).appendingPathComponent(".Trash")) ?? (normHome + "/.Trash")
+        if normPath == trashPath || normPath.hasPrefix(trashPath + "/") {
+            return true
+        }
+        let realHomeTrash = CleanPathValidator.standardizeAbsolute((NSHomeDirectory() as NSString).appendingPathComponent(".Trash")) ?? (NSHomeDirectory() + "/.Trash")
+        return normPath == realHomeTrash || normPath.hasPrefix(realHomeTrash + "/")
+    }
+
     private static func runBatchOnWorkerQueue(
+        mode: AnalyzeRemovalMode,
         items: [MarkedDiskItem],
         validator: AnalyzePathValidator,
         state: LockedAnalyzeRemovalProgress,
@@ -303,6 +411,7 @@ public struct LiveAnalyzeTrashExecutor: AnalyzeTrashExecuting {
         var skipped: [CleanSkippedEntry] = []
         var failed: [CleanFailedEntry] = []
         var trashRecords: [TrashedItemRecord] = []
+        var deletedItems: [AnalyzeDeletedItemRecord] = []
         var processedPaths = Set<String>()
         var wasCancelled = false
 
@@ -344,11 +453,35 @@ public struct LiveAnalyzeTrashExecutor: AnalyzeTrashExecuting {
                 continue
             }
 
+            // 1b. Belt-and-suspenders guard: permanent delete must NEVER touch Trash contents.
+            if mode == .permanentDelete && isInsideTrashDirectory(item.path, homeDirectory: validator.homeDirectory) {
+                skipped.append(
+                    CleanSkippedEntry(
+                        path: item.path,
+                        displayPath: displayPath,
+                        reason: "废纸篓目录受保护，永久删除不操作废纸篓内容"
+                    )
+                )
+                yieldProgress(state.finishItem(
+                    completedCount: index + 1,
+                    addedBytes: item.sizeBytes,
+                    completedDisplayPath: displayPath,
+                    now: Date()
+                ))
+                continue
+            }
+
             // 2. Check existence via lstat (does not follow leaf symlinks).
             var st = stat()
             if lstat(item.path, &st) != 0 {
                 if errno == ENOENT {
-                    skipped.append(CleanSkippedEntry(path: item.path, displayPath: displayPath, reason: "文件已不存在，无需移除"))
+                    skipped.append(
+                        CleanSkippedEntry(
+                            path: item.path,
+                            displayPath: displayPath,
+                            reason: mode == .permanentDelete ? "文件已不存在，无需删除" : "文件已不存在，无需移除"
+                        )
+                    )
                     processedPaths.insert(item.path)
                 } else {
                     let msg = String(cString: strerror(errno))
@@ -363,32 +496,59 @@ public struct LiveAnalyzeTrashExecutor: AnalyzeTrashExecuting {
                 continue
             }
 
-            // 3. Move to system Trash only (`FileManager.trashItem`) and record exact resulting URL.
+            // 3. Execute Trash move or validated permanent delete (`FileManager.removeItem`).
             let targetURL = URL(fileURLWithPath: item.path)
-            do {
-                var resultingURL: NSURL?
-                try fm.trashItem(at: targetURL, resultingItemURL: &resultingURL)
-                movedCount += 1
-                movedBytes += item.sizeBytes
-                processedPaths.insert(item.path)
-                trashRecords.append(
-                    TrashedItemRecord(
-                        originalPath: item.path,
-                        trashPath: resultingURL?.path,
-                        name: item.name,
-                        sizeBytes: item.sizeBytes,
-                        category: .applicationSupport,
-                        needsAdmin: false
+            switch mode {
+            case .moveToTrash:
+                do {
+                    var resultingURL: NSURL?
+                    try fm.trashItem(at: targetURL, resultingItemURL: &resultingURL)
+                    movedCount += 1
+                    movedBytes += item.sizeBytes
+                    processedPaths.insert(item.path)
+                    trashRecords.append(
+                        TrashedItemRecord(
+                            originalPath: item.path,
+                            trashPath: resultingURL?.path,
+                            name: item.name,
+                            sizeBytes: item.sizeBytes,
+                            category: .applicationSupport,
+                            needsAdmin: false
+                        )
                     )
-                )
-            } catch {
-                failed.append(
-                    CleanFailedEntry(
-                        path: item.path,
-                        displayPath: displayPath,
-                        error: "移至废纸篓失败：\(error.localizedDescription)"
+                } catch {
+                    failed.append(
+                        CleanFailedEntry(
+                            path: item.path,
+                            displayPath: displayPath,
+                            error: "移至废纸篓失败：\(error.localizedDescription)"
+                        )
                     )
-                )
+                }
+
+            case .permanentDelete:
+                do {
+                    try fm.removeItem(atPath: item.path)
+                    movedCount += 1
+                    movedBytes += item.sizeBytes
+                    processedPaths.insert(item.path)
+                    deletedItems.append(
+                        AnalyzeDeletedItemRecord(
+                            originalPath: item.path,
+                            name: item.name,
+                            sizeBytes: item.sizeBytes,
+                            isDir: item.isDir
+                        )
+                    )
+                } catch {
+                    failed.append(
+                        CleanFailedEntry(
+                            path: item.path,
+                            displayPath: displayPath,
+                            error: "永久删除失败：\(error.localizedDescription)"
+                        )
+                    )
+                }
             }
 
             if postDelayMS > 0 && !state.isCancelled {
@@ -404,11 +564,13 @@ public struct LiveAnalyzeTrashExecutor: AnalyzeTrashExecuting {
         }
 
         return AnalyzeRemovalResult(
+            mode: mode,
             movedCount: movedCount,
             movedBytes: movedBytes,
             skipped: skipped,
             failed: failed,
             trashRecords: trashRecords,
+            deletedItems: deletedItems,
             processedPaths: processedPaths,
             wasCancelled: wasCancelled,
             completedAt: Date()
