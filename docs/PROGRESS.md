@@ -666,3 +666,64 @@ open build/Release/MoleGUI.app
 - **安全与环境确认**：
   - 全程未执行任何清理、移至废纸篓或永久删除操作，未触碰用户真实 `~/.Trash` 或任何真实用户文件；验证结束后仅删除了临时假夹具目录 `~/Scratch/molegui-p16-fixture/` 与临时审计输出目录 `build/p16-audit/`。
   - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束后无残留 Debug `MoleGUI` 或 `mo` 子进程。
+
+
+---
+
+## 18. Stage p17 持久化 SQLite 磁盘索引、增量重扫、整盘启动卷扫描与索引管理
+
+### 18.1 紧凑型 SQLite 持久化索引与有界内存查询（`MoleCore`）
+1. **零第三方依赖的系统 `libsqlite3` 引擎（`project.yml`、`DiskIndexModels.swift`、`DiskIndexDatabase.swift`）**：
+   - `MoleCore` 链接系统 `libsqlite3.tbd`（无第三方包），按扫描根目录与卷 UUID/fsid 哈希（`DiskIndexVolumeIdentity`）在 `~/Library/Application Support/MoleGUI/index/` 下生成独立 `.sqlite`（WAL 模式、`PRAGMA mmap_size = 0`、`PRAGMA cache_size = -8192`、`PRAGMA temp_store = FILE`），严格控制常驻内存上限。
+   - 使用 `PRAGMA user_version = 1` 管理表结构版本；遇到版本不匹配或数据库损坏时自动安全清除并重建，不留脏数据。
+   - **近满盘空间压缩策略（`DiskIndexCompactionPolicy`）**：所有目录完整入库（`nodes` 表存整型 `id/parent`、位压缩 `flags`（含 `isDir/scanStatus/category/isHardLink`）与相对名称，不存重复全路径，仅建必要索引 `idx_nodes_parent_name`）；普通文件仅保留大于阈值（标准目录 `>= 512 KiB` 或每目录前 10 个较大文件；整盘 `/` 模式 `>= 1 MiB` 或每目录前 6 个）的个体行，其余小文件按目录与 p16 12 类 `DiskItemCategory` 聚合写入 `dir_aggregates WITHOUT ROWID` 表。这样在显著压缩 DB 体积的同时，确保三种统计口径（实际占用 / 文件大小 / 文件个数）、树图/列表「其他 N 项」聚合桶与 p16 分类汇总全部 **100% 精确**。
+   - 内置自定义 SQLite 标量函数 `mole_contains_fold`，支持不区分大小写与音调符号的跨页全目录名称筛选；UI 仅通过 `DiskIndexQuerySession`（16 目录小容量 LRU 缓存）直接从 SQLite 查询有界矩形树图快照、80 项列表分页及分类统计，扫描器与 UI 均不再在内存中保留整棵目录树。
+2. **有界并发写入、增量重扫与删除/撤销同步（`IndexedDiskScanner.swift`、`FSEventsHistoryReader.swift`）**：
+   - 扫描采用 4 并发 `getattrlistbulk` 工作线程 + 容量 128 的有界背压通道 + 单一 SQLite 批量事务写入线程（每批 256 目录、每目录包裹 `autoreleasepool` 释放临时对象），结束后在 SQLite 内按 `id DESC` 分批 512 目录完成零整树内存的自底向上归约，并执行 `PRAGMA wal_checkpoint(TRUNCATE)` 与按需 `VACUUM` 回收空闲页。
+   - **双层增量更新**：优先读取 `FSEventsCopyUUIDForDevice` 与持久化的 `fsEventsLastEventID`，通过 `FSEventStreamCreate(..., sinceWhen:, kFSEventStreamCreateFlagNone)` 回放历史变更目录并仅重扫受影响目录（遇到新增深层目录仅刷新最近已存在可读祖先的直接项并递归新子目录，避免误重扫未变更兄弟树；在 `/` 上自动将 `/System/Volumes/Data/...` 与 `/var` / `/tmp` / `/etc` 归一化为真实目录路径）；当卷 UUID 变化、事件回绕或历史不可用时自动降级为按目录 `(dev, ino, mtime_sec, mtime_nsec)` 比对的增量遍历（未变更目录直接复用其直接文件与聚合桶，同时仍对子目录 `lstat` 捕获孙级变更）。
+   - **操作后索引闭环**：在磁盘分析执行「移至废纸篓」「永久删除」或「撤销还原」后，后台直接调用 `applyRemovedPaths` / `applyRestoredPaths` 删除失效子树、重扫受影响父目录并向上重新归约祖先节点，无需全量重扫即可即时刷新视图。
+3. **整个启动卷（`/`）APFS 固件链接处理与安全索引管理（`WholeVolumeScanPolicy`、`DiskIndexManager.swift`）**：
+   - 扫描 `/`（Macintosh HD）时通过 `WholeVolumeScanPolicy` 自动跳过 `/System/Volumes/Data`（防止 `/Users`、`/Applications`、`/Library`、`/private`、`/opt` 等 APFS 固件链接被重复统计）、`/Volumes` 及所有其他挂载设备（`st_dev != rootDevice`）、`/dev`、`/.vol`、`/.nofollow`、`/.resolve`、`/home` 与系统辅助卷；`/private/var/vm` 仅只读计入并受删除保护；跳过 `SF_DATALESS` 云端占位不触发下载；收集不可读路径并展示「完全磁盘访问权限」设置入口。
+   - `DiskIndexManager` 在执行任何索引删除前均通过 `validateIndexFileForDeletion` 严格规范化并校验路径：仅允许删除 `~/Library/Application Support/MoleGUI/index/`（或单测注入临时目录）内的常规 `.sqlite` / `.sqlite-wal` / `.sqlite-shm` 文件，硬性拒绝符号链接、目录及任何外部路径；自动清理 30 天未访问的索引，并按 2 GB 总容量上限以最旧优先淘汰。
+   - 已在 `THIRD_PARTY_NOTICES.md` 与 `DESIGN.md` 中补充对 DiskTree `index.rs` 有界 SQLite 索引思路的致谢。
+
+### 18.2 磁盘分析与偏好设置界面升级（`MoleGUIApp`）
+- **`AnalyzeStore` + `AnalyzeView.swift`**：
+  - 全盘概览页顶部新增醒目玻璃卡片入口「**扫描整个磁盘**」，面包屑快捷区同步增加「整个磁盘（`/`）」按钮；扫描全盘时展示 APFS 固件链接去重与只读范围说明，不可读横幅补充一键打开「完全磁盘访问」设置按钮。
+  - 加载已落盘 SQLite 索引时绝不静默展示旧数据，自动呈现「**使用 `<yyyy-MM-dd HH:mm>` 的缓存索引**」横幅（标注索引范围、DB 体积与 FSEvents 支持状态），提供主操作「**更新**」（增量重扫）与「**完整重新扫描**」（强制重建）；扫描进度条同步显示阶段文案与增量复用目录数。
+- **`SettingsView.swift` + `AppState.swift` → 索引管理**：
+  - 在偏好设置页新增「**索引管理**」卡片：展示索引总数、磁盘总占用（含 `-wal`/`-shm`）与 30 天 / 2 GB 自动整理策略；逐项列出根目录（含全盘/FSEvents 徽标）、上次扫描时间、文件/目录数（千位分隔）、单库大小与单项删除按钮，并提供「自动整理」与「清除索引」按钮。
+
+### 18.3 诚实只读基准测试（Release `-O`，Apple Silicon arm64，`/usr/bin/time -l`）
+在 Release `-O` 下编译独立基准程序直连 `build/DerivedData/Build/Products/Release/MoleCore.framework`（4 工作线程、`getattrlistbulk`），全部为只读遍历（`~/Scratch` 变更测试仅触碰自建假夹具 `~/Scratch/molegui-p17-fixture`）；测试全程监控 `/System/Volumes/Data` 可用空间保持在 **85 GiB**（远高于 60 GB 安全红线），并在记录数据后删除了全部基准专用索引文件。
+
+| 场景与方案 | Run 1 | Run 2 | Run 3 | 中位耗时 | 峰值 RSS（Peak RSS） | 索引磁盘大小 | 字节/节点（存储 / 逻辑） | 统计规模与复用情况 |
+|---|---|---|---|---|---|---|---|---|
+| **对照**：p14 内存原生扫描 `~/Projects`（无持久化） | 2.03s | 2.06s | 2.03s | **2.03s** | **259–261 MB** | 0（纯内存） | — | 792,711 文件 / 111,092 目录 |
+| **对照**：`mo analyze --json ~/Projects`（命中磁盘缓存） | 0.65s | 0.50s | 0.50s | **0.50s** | **19.8–20.3 MB** | 外置缓存 | — | 414,173 文件（仅顶层） |
+| **p17 SQLite 首次全量索引 `~/Projects`**（标准压缩） | 10.50s（冷VFS） | 6.86s | 6.93s | **6.93s** | **83.8–86.7 MB**（足迹 76–79 MB） | **41.9 MB** | **99.4 B** / **47.3 B** | 779,453 文件 + 107,804 目录（421,719 存储节点，465,538 小文件聚合，6,636 硬链接去重，0 不可读） |
+| **p17 无变更增量重扫 `~/Projects`（FSEvents）** | 0.011s | 0.014s | 0.012s | **0.012s** | **8.6 MB**（足迹 2.6 MB） | **41.9 MB** | **99.4 B** / **47.2 B** | 复用 **107,804 / 107,804** 目录（0 重扫） |
+| **p17 无变更增量重扫 `~/Projects`（mtime 回退）** | 1.632s | 1.663s | 1.645s | **1.645s** | **62.1–62.3 MB**（足迹 56.2 MB） | **41.9 MB** | **99.4 B** / **47.2 B** | 复用 **107,804 / 107,804** 目录（0 重扫） |
+| **p17 `~/Scratch` 首次全量索引**（含 p17 假夹具） | 9.53s | — | — | 9.53s | **95.0 MB**（足迹 80.2 MB） | **26.1 MB** | **104.1 B** / **34.2 B** | 636,524 文件 + 125,792 目录（250,644 存储节点，511,672 聚合） |
+| **p17 `~/Scratch` 修改假夹具后增量（FSEvents）** | 0.013s | — | — | **0.013s** | **17.9 MB**（足迹 11.6 MB） | **26.1 MB** | **104.0 B** / **34.2 B** | 复用 **125,791** 目录，仅重扫 **1** 变更目录（精确 `+128 KiB`） |
+| **p17 `~/Scratch` 修改假夹具后增量（mtime 回退）** | 2.180s | — | — | **2.180s** | **79.0 MB**（足迹 72.9 MB） | **26.1 MB** | **104.0 B** / **34.2 B** | 复用 **125,791** 目录，仅重扫 **1** 变更目录（精确 `+256 KiB`） |
+| **p17 整盘启动卷 `/` 首次全量索引**（未授 FDA，整盘压缩） | 111.40s | — | — | **111.40s** | **191.6 MB**（足迹 149.7 MB） | **345.6 MB**（329 MiB） | **96.7 B** / **41.6 B** | **6,926,798** 文件 + **1,381,253** 目录（831 万项，699.9 GB，50,140 硬链接去重，995 处未授 FDA 不可读） |
+| **p17 整盘启动卷 `/` 增量重扫（FSEvents）** | 5.21s（5分钟系统活动） | 0.073s（16 活跃目录） | 0.016s（1 活跃目录） | **0.073s** | **17.9–54.4 MB** | **345.2 MB** | **96.6 B** / **41.6 B** | 复用 **1,381,037–1,381,267** 目录（仅重扫 1–231 活跃目录） |
+
+**客观结论与权衡**：
+1. **内存与空间大幅受控**：`~/Projects` 全量建库峰值 RSS 从 p14 内存版的 `260 MB` 降至 **`84–87 MB`**（降幅 ~67%）；即便扫描包含 **831 万项（700 GB）** 的整个启动卷 `/`，峰值 RSS 仅 **`191.6 MB`**（低于旧版仅扫 `~/Projects` 的内存），且紧凑型 SQLite 索引仅占 **`345.6 MB`**（平均 `96.7 B/存储节点`、`41.6 B/逻辑项`）。
+2. **首次建库 vs 增量重扫权衡**：首次建立持久化 SQLite 索引因需实时分类、事务落盘与库内归约，耗时（`~/Projects` 温缓存 `6.93s`）慢于纯内存 p14（`2.03s`）；但建库完成后，日常无变更或局部变更的 **FSEvents 增量更新仅需 `11–16 ms`**（比温缓存 `mo analyze` 的 `0.50s` 快 ~40 倍，比整盘全扫快上千倍），即便在无 FSEvents 时降级至 mtime 目录比对也只需 `1.65s` / `62 MB RSS`。
+3. **基准专用清理**：上述基准在临时目录生成的索引库（最大为整盘 `/` 的 `345.6 MB`）已于测量完成后全部删除，`/System/Volumes/Data` 剩余空间保持 `85 GiB`。
+
+### 18.4 构建、单元测试、实机布局审计与安全复核
+- **构建与单测**：`./Scripts/test.sh` 全部 **117/117** 单元测试通过（`DiskIndexTests` 新增 **8** 项隔离临时目录/临时库测试，覆盖建库与 `PRAGMA user_version` 版本不匹配自动重建、80 项有界分页与名称/类型筛选、小文件聚合桶精确性与分类汇总、与 p14 内存扫描器三口径/硬链接/符号链接/稀疏文件/不可读目录逐项等价校验、mtime 回退与 FSEvents 增量更新及未变更子树复用计数断言、删除与撤销后祖先更新、索引目录前缀安全校验/符号链接逃逸拦截/30 天过期淘汰与清除，以及整盘 APFS 固件链接跳过策略）；`./Scripts/build.sh Debug` 与 `./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**。
+- **实机布局与红绿灯审计及验收截图（隔离目录 `~/Scratch/molegui-p17-fixture/`，零触碰真实索引与 `~/.Trash`）**：
+  - 使用 Debug 构建执行 `-MoleGUIP17AuditDir` + `-MoleGUIP17IndexDir` 在真实 `NSWindow`（`1180×760` 与 `1100×640`）依次检验整盘 `/` 视角、缓存索引横幅、FSEvents 增量更新、设置页「索引管理」（深/浅双模）与原生红绿灯命中，全部通过：**`P17_AUDIT_PASSED (0 layout/traffic-light violations across whole-disk/cached-banner/incremental/settings-index dark+light states)`**。
+  - 已保存并逐张人工核验 4 张 2x Retina 验收截图至 `docs/screenshots/`：
+    - `docs/screenshots/p17_whole_disk_dark.png`（深色：整盘启动卷 `/` 真实索引结果，APFS 固件链接去重提示、已统计 `700 GB+`、不可读路径与「完全磁盘访问」入口、分类着色矩形树图）
+    - `docs/screenshots/p17_cached_banner_dark.png`（深色：「使用 2026-12-06 22:46 的缓存索引」横幅、`支持 FSEvents 增量更新` 徽标、「更新」与「完整重新扫描」按钮及下方分类树图）
+    - `docs/screenshots/p17_settings_index_dark.png`（深色：设置 → 「索引管理」卡片，列出全盘 `Macintosh HD (/)` 与工作区索引、体积、扫描时间、文件/目录数、自动整理与「清除索引」）
+    - `docs/screenshots/p17_settings_index_light.png`（浅色模式对比验收）
+- **安全与环境确认**：
+  - 全程未触碰用户真实 `~/.Trash`、未执行任何真实清理或删除用户文件、未修改 `~/Library/Application Support/MoleGUI/index/`；验证结束后已彻底清理 `~/Scratch/molegui-p17-fixture/` 与 `build/p17-audit/`。
+  - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `9536` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
