@@ -302,7 +302,8 @@ final class AppState {
             if launchOptions.p12AnalyzeAuditDir != nil
                 || launchOptions.p13AuditDir != nil
                 || launchOptions.p14AuditDir != nil
-                || launchOptions.p15AuditDir != nil {
+                || launchOptions.p15AuditDir != nil
+                || launchOptions.p16AuditDir != nil {
                 break
             }
             #endif

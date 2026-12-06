@@ -1,3 +1,4 @@
+import MoleCore
 import SwiftUI
 
 public enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
@@ -147,6 +148,42 @@ public struct MolePalette {
     public func chartColor(at index: Int) -> Color {
         let palette = chartColors
         return palette[abs(index) % palette.count]
+    }
+
+    /// Distinct, DESIGN.md-harmonious colors for all 12 disk classification categories
+    /// with calibrated contrast for both dark (`#07031A`) and light (`#F4F6FB`) modes.
+    public func categoryColor(for category: DiskItemCategory) -> Color {
+        if isDark {
+            switch category {
+            case .codeRepo:       return Color(hex: 0x4773F2) // cobalt indigo
+            case .gitObjects:     return Color(hex: 0xE34C7C) // crimson rose
+            case .cache:          return Color(hex: 0xD99A1E) // warm gold
+            case .buildArtifacts: return Color(hex: 0x1FB37A) // emerald mint
+            case .dependencies:   return Color(hex: 0xE3623B) // coral orange
+            case .toolchains:     return Color(hex: 0x76B526) // chartreuse lime
+            case .media:          return Color(hex: 0x8A63F2) // vivid violet
+            case .archives:       return Color(hex: 0x1DB4CC) // sky cyan
+            case .documents:      return Color(hex: 0x4E8FD1) // steel azure
+            case .applications:   return Color(hex: 0xC256DB) // orchid purple
+            case .system:         return Color(hex: 0x7A82A8) // cool silver-indigo
+            case .other:          return Color(hex: 0x626882) // neutral slate
+            }
+        } else {
+            switch category {
+            case .codeRepo:       return Color(hex: 0x3358CC)
+            case .gitObjects:     return Color(hex: 0xC2275A)
+            case .cache:          return Color(hex: 0xB37608)
+            case .buildArtifacts: return Color(hex: 0x118D5C)
+            case .dependencies:   return Color(hex: 0xC74620)
+            case .toolchains:     return Color(hex: 0x568712)
+            case .media:          return Color(hex: 0x6A42D6)
+            case .archives:       return Color(hex: 0x0E8499)
+            case .documents:      return Color(hex: 0x2C6CA6)
+            case .applications:   return Color(hex: 0x9733B0)
+            case .system:         return Color(hex: 0x545C80)
+            case .other:          return Color(hex: 0x666C85)
+            }
+        }
     }
 }
 

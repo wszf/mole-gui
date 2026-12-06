@@ -99,6 +99,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p13AuditDir != nil
             || state.launchOptions.p14AuditDir != nil
             || state.launchOptions.p15AuditDir != nil
+            || state.launchOptions.p16AuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -137,7 +138,10 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p15Dir = appState.launchOptions.p15AuditDir,
+    if let p16Dir = appState.launchOptions.p16AuditDir,
+       let fixtureDir = appState.launchOptions.p16FixtureDir {
+        await runP16ClassificationAudit(toDirectory: p16Dir, fixtureDir: fixtureDir, appState: appState)
+    } else if let p15Dir = appState.launchOptions.p15AuditDir,
        let fixtureDir = appState.launchOptions.p15FixtureDir {
         await runP15NavigationPolishAudit(toDirectory: p15Dir, fixtureDir: fixtureDir, appState: appState)
     } else if let p14Dir = appState.launchOptions.p14AuditDir,
@@ -1493,6 +1497,159 @@ private func runP15NavigationPolishAudit(toDirectory dirPath: String, fixtureDir
         : "P15_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
     let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
     try? report.write(to: dirURL.appendingPathComponent("p15-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
+/// Stage p16 live classification audit (read-only against isolated dummy fixture `~/Scratch/molegui-p16-fixture`).
+/// Verifies p10/p11 layout & traffic-light invariants across category-colored treemap (dark + light),
+/// rank-color toggle, active category filter (tile dimming + filtered list), list-only legend view,
+/// and captures `p16_classification_dark.png`, `p16_classification_light.png`, and `p16_filter_dark.png`.
+@MainActor
+private func runP16ClassificationAudit(toDirectory dirPath: String, fixtureDir: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let shotsDir = dirURL.appendingPathComponent("screenshots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    func check(_ label: String) {
+        let v = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: v)
+        logLines.append(v.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(v.joined(separator: "; "))")
+    }
+
+    // 1. Scan isolated p16 fixture root (read-only, zero mutations)
+    appState.selectedPage = .analyze
+    appState.analyzeStore.displayMode = .treemap
+    appState.analyzeStore.colorByCategory = true
+    appState.analyzeStore.setCategoryFilter(nil)
+    appState.analyzeStore.jumpToRoot(fixtureDir)
+
+    let scanDeadline = Date().addingTimeInterval(15.0)
+    while (appState.analyzeStore.isScanning || appState.analyzeStore.snapshot == nil) && Date() < scanDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+
+    guard let rootSnap = appState.analyzeStore.snapshot, rootSnap.isNativeScan, !rootSnap.entries.isEmpty else {
+        logLines.append("ERROR: p16 fixture scan failed (err=\(appState.analyzeStore.errorMessage ?? "nil"))")
+        try? logLines.joined(separator: "\n").write(to: dirURL.appendingPathComponent("p16-audit.log"), atomically: true, encoding: .utf8)
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    let breakdowns = appState.analyzeStore.currentCategoryBreakdowns
+    let foundCategories = Set(breakdowns.map(\.category))
+    logLines.append("CATEGORIES_FOUND (\(breakdowns.count)): \(breakdowns.map { "\($0.category.displayName)(\($0.itemCount))" }.joined(separator: ", "))")
+    if breakdowns.count < 8 {
+        allViolations.append("Expected >= 8 distinct categories in p16 fixture, found \(breakdowns.count)")
+    }
+    if !foundCategories.contains(.codeRepo) {
+        allViolations.append("Expected .codeRepo via .git direct-child hint in p16 fixture")
+    }
+
+    // Select the codeRepo item so the inspector strip clearly displays the 代码仓库 badge
+    appState.analyzeStore.selectedEntry = rootSnap.entries.first(where: { $0.resolvedCategory == .codeRepo }) ?? rootSnap.entries.first
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P16_CLASSIFICATION_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p16_classification_dark.png").path
+    )
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p16_classification_light.png").path
+    )
+
+    // Verify compact 1100x640 invariants with legend + treemap
+    if let window {
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(300))
+        check("P16_CLASSIFICATION_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    // 2. Toggle color-by-category off and back on, verifying invariants
+    appState.analyzeStore.colorByCategory = false
+    try? await Task.sleep(for: .milliseconds(200))
+    check("P16_COLOR_TOGGLE_OFF_1180x760")
+    appState.analyzeStore.colorByCategory = true
+    try? await Task.sleep(for: .milliseconds(200))
+
+    // 3. Activate category filter (buildArtifacts), verify dimmed non-matching tiles + filtered list, capture p16_filter_dark.png
+    let filterTarget: DiskItemCategory = foundCategories.contains(.buildArtifacts) ? .buildArtifacts : (breakdowns.first?.category ?? .other)
+    appState.analyzeStore.setCategoryFilter(filterTarget)
+    appState.analyzeStore.selectedEntry = appState.analyzeStore.currentListPage.entries.first
+    try? await Task.sleep(for: .milliseconds(300))
+
+    let filteredPage = appState.analyzeStore.currentListPage
+    logLines.append("CATEGORY_FILTER: target=\(filterTarget.displayName) matched=\(filteredPage.totalMatchingCount) unfiltered=\(filteredPage.totalUnfilteredCount)")
+    if filteredPage.totalMatchingCount == 0 || !filteredPage.entries.allSatisfy({ $0.resolvedCategory == filterTarget }) {
+        allViolations.append("Category filter did not restrict list strictly to \(filterTarget.displayName)")
+    }
+    check("P16_FILTER_TREEMAP_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p16_filter_dark.png").path
+    )
+
+    // 4. Switch to List-only mode with filter active, verify legend card + filtered list invariants
+    appState.analyzeStore.displayMode = .list
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P16_FILTER_LIST_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p16_list_filter_dark.png").path
+    )
+
+    // 5. Clear filter and verify clean return
+    appState.analyzeStore.setCategoryFilter(nil)
+    appState.analyzeStore.displayMode = .treemap
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P16_FILTER_CLEARED_1180x760")
+
+    if let window {
+        _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p16_live_theme_dark.png").path)
+    }
+
+    let summary = allViolations.isEmpty
+        ? "P16_AUDIT_PASSED (0 layout/traffic-light violations across classification/light/filter/toggle/list states)"
+        : "P16_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p16-audit.log"), atomically: true, encoding: .utf8)
 
     appState.cancelAllTasks()
     MoleProcessRegistry.shared.terminateAllSynchronously()

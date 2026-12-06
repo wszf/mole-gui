@@ -274,6 +274,22 @@ struct AnalyzeView: View {
 
                         if store.displayMode == .treemap {
                             Button {
+                                store.colorByCategory.toggle()
+                            } label: {
+                                Label(
+                                    store.colorByCategory ? "关闭「按类别着色」" : "开启「按类别着色」",
+                                    systemImage: "paintpalette"
+                                )
+                            }
+                            if store.selectedCategoryFilter != nil {
+                                Button {
+                                    store.setCategoryFilter(nil)
+                                } label: {
+                                    Label("清除类型筛选", systemImage: "line.3.horizontal.decrease.circle")
+                                }
+                            }
+                            Divider()
+                            Button {
                                 zoomTreemapIn()
                             } label: {
                                 Label("放大矩形树图 (⌘+)", systemImage: "plus.magnifyingglass")
@@ -605,14 +621,34 @@ struct AnalyzeView: View {
                         } else if let snapshot {
                             let activeTotal = snapshot.totalMetricValue(for: effectiveMode)
                             let transitionKey = "\(store.currentPath ?? "__overview__")|\(store.navigationEpoch)|\(effectiveMode.rawValue)"
+                            let categoryBreakdowns = store.currentCategoryBreakdowns
 
                             if store.displayMode == .treemap {
-                                // Main Treemap Card with pinch zoom, drag pan, Cmd+/-/0, and animated directory transitions
+                                // Main Treemap Card with classification legend/filter bar, color-by-category toggle,
+                                // pinch zoom, drag pan, Cmd+/-/0, and animated directory transitions
                                 GlassCard(padding: 14, cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 11) {
+                                        if !categoryBreakdowns.isEmpty {
+                                            AnalyzeClassificationLegendBar(
+                                                breakdowns: categoryBreakdowns,
+                                                totalItemCount: listPage.totalUnfilteredCount,
+                                                measureMode: effectiveMode,
+                                                colorByCategory: Binding(
+                                                    get: { store.colorByCategory },
+                                                    set: { store.colorByCategory = $0 }
+                                                ),
+                                                selectedCategory: store.selectedCategoryFilter,
+                                                onSelectCategory: { category in
+                                                    store.setCategoryFilter(category)
+                                                }
+                                            )
+                                        }
+
                                         TreemapCanvasView(
                                             entries: snapshot.entries,
                                             measureMode: effectiveMode,
+                                            colorByCategory: store.colorByCategory,
+                                            highlightedCategory: store.selectedCategoryFilter,
                                             transitionKey: transitionKey,
                                             navigationDirection: store.navigationDirection,
                                             camera: Binding(
@@ -649,7 +685,7 @@ struct AnalyzeView: View {
                                                 appState.showToast(reason)
                                             }
                                         )
-                                        .frame(height: 360)
+                                        .frame(height: 315)
 
                                         // Interactive Tooltip / Inspector Strip
                                         inspectorStrip(
@@ -659,6 +695,23 @@ struct AnalyzeView: View {
                                             palette: palette
                                         )
                                     }
+                                }
+                            } else if !categoryBreakdowns.isEmpty {
+                                // Classification Legend & Filter Bar in List-only mode
+                                GlassCard(padding: 12, cornerRadius: 16) {
+                                    AnalyzeClassificationLegendBar(
+                                        breakdowns: categoryBreakdowns,
+                                        totalItemCount: listPage.totalUnfilteredCount,
+                                        measureMode: effectiveMode,
+                                        colorByCategory: Binding(
+                                            get: { store.colorByCategory },
+                                            set: { store.colorByCategory = $0 }
+                                        ),
+                                        selectedCategory: store.selectedCategoryFilter,
+                                        onSelectCategory: { category in
+                                            store.setCategoryFilter(category)
+                                        }
+                                    )
                                 }
                             }
 
@@ -796,7 +849,15 @@ struct AnalyzeView: View {
                         let summaryLine: String = {
                             let totalText = "\(measureMode.rawValue) \(measureMode.format(activeTotal, includePlus: snapshot.hasIncompleteTotal))"
                             if listPage.isFiltered {
-                                return "筛选匹配 \(listPage.totalMatchingCount) 项（全目录共 \(listPage.totalUnfilteredCount) 项） · 目录总计 \(totalText)"
+                                var filterParts: [String] = []
+                                if let cat = listPage.categoryFilter {
+                                    filterParts.append("类型「\(cat.displayName)」")
+                                }
+                                if !listPage.filterQuery.isEmpty {
+                                    filterParts.append("名称「\(listPage.filterQuery)」")
+                                }
+                                let filterLabel = filterParts.joined(separator: " + ")
+                                return "\(filterLabel) 匹配 \(listPage.totalMatchingCount) 项（全目录共 \(listPage.totalUnfilteredCount) 项） · 目录总计 \(totalText)"
                             }
                             if listPage.totalPages > 1 {
                                 return "显示第 \(listPage.displayRangeText) 项 / 共 \(listPage.totalMatchingCount) 项 · \(totalText)"
@@ -876,12 +937,25 @@ struct AnalyzeView: View {
                         Image(systemName: listPage.isFiltered ? "line.3.horizontal.decrease.circle" : "folder")
                             .font(.system(size: 24))
                             .foregroundStyle(palette.textMuted)
-                        Text(listPage.isFiltered ? "当前目录中未找到包含「\(listPage.filterQuery)」的项目" : "当前目录为空")
+                        let emptyMessage: String = {
+                            if let cat = listPage.categoryFilter, !listPage.filterQuery.isEmpty {
+                                return "当前目录中未找到类型为「\(cat.displayName)」且包含「\(listPage.filterQuery)」的项目"
+                            }
+                            if let cat = listPage.categoryFilter {
+                                return "当前目录中未找到类型为「\(cat.displayName)」的项目"
+                            }
+                            if !listPage.filterQuery.isEmpty {
+                                return "当前目录中未找到包含「\(listPage.filterQuery)」的项目"
+                            }
+                            return "当前目录为空"
+                        }()
+                        Text(emptyMessage)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.textSecondary)
                         if listPage.isFiltered {
                             Button("清除筛选") {
                                 store.setListFilterQuery("")
+                                store.setCategoryFilter(nil)
                             }
                             .buttonStyle(SecondaryGlassButtonStyle())
                         }
@@ -1292,11 +1366,15 @@ struct AnalyzeView: View {
                     .foregroundStyle(markState.isMarked ? palette.review : palette.accentCyan)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Text(entry.name)
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
+
+                        if !entry.isAggregate {
+                            DiskCategoryBadgeView(category: entry.resolvedCategory, compact: false)
+                        }
 
                         if isSelectedDir {
                             Text("再点或按 ⏎ 进入")
@@ -1466,9 +1544,12 @@ struct AnalyzeView: View {
         let isHovered = hoveredEntry?.id == entry.id
         let entryMetric = entry.metricValue(for: measureMode)
         let share = (total > 0 && entryMetric > 0) ? Double(entryMetric) / Double(total) : 0
+        let entryCategory = entry.resolvedCategory
         let barColor: Color = isMarked
             ? palette.review
-            : (entry.scanStatus == .unavailable ? Color.gray : palette.chartColor(at: index))
+            : (entry.scanStatus == .unavailable
+                ? Color.gray
+                : (store.colorByCategory ? palette.categoryColor(for: entryCategory) : palette.chartColor(at: index)))
 
         return HStack(spacing: 12) {
             // Mark / lock indicator button
@@ -1522,6 +1603,10 @@ struct AnalyzeView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
+
+                    if !entry.isAggregate {
+                        DiskCategoryBadgeView(category: entryCategory, compact: true)
+                    }
 
                     if markState == .markedDirectly {
                         Text("待删除")

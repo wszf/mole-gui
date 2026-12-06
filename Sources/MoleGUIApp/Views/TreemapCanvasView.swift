@@ -8,6 +8,8 @@ struct TreemapCanvasView: View {
 
     let entries: [AnalyzeEntry]
     var measureMode: DiskMeasureMode = .allocated
+    var colorByCategory: Bool = true
+    var highlightedCategory: DiskItemCategory? = nil
     var transitionKey: String = ""
     var navigationDirection: AnalyzeNavigationDirection = .none
     @Binding var camera: TreemapCameraState
@@ -290,6 +292,10 @@ struct TreemapCanvasView: View {
         let amberTop = colorScheme == .dark ? Color(hex: 0xF59E0B) : Color(hex: 0xD97706)
         let amberBottom = colorScheme == .dark ? Color(hex: 0xB45309) : Color(hex: 0xB45309)
         let amberBorder = Color(hex: 0xFCD34D)
+        let entryCategory = tile.entry.resolvedCategory
+        let isFilterActive = highlightedCategory != nil
+        let matchesCategoryFilter = !isFilterActive || (!tile.entry.isAggregate && entryCategory == highlightedCategory)
+        let isDimmedByFilter = isFilterActive && !matchesCategoryFilter
 
         let baseColor: Color = {
             if isMarked {
@@ -297,6 +303,9 @@ struct TreemapCanvasView: View {
             }
             if tile.entry.isAggregate || tile.entry.scanStatus == .unavailable {
                 return colorScheme == .dark ? Color(hex: 0x5B5E78) : Color(hex: 0x696D88)
+            }
+            if colorByCategory {
+                return palette.categoryColor(for: entryCategory)
             }
             return palette.chartColor(at: tile.colorIndex)
         }()
@@ -324,8 +333,8 @@ struct TreemapCanvasView: View {
                     .fill(
                         LinearGradient(
                             colors: [
-                                baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.50 : 0.72) : (isHovered || isSelected ? 0.96 : 0.84)),
-                                baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.34 : 0.56) : (isHovered || isSelected ? 0.78 : 0.62)),
+                                baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.50 : 0.72) : (isHovered || isSelected || (isFilterActive && matchesCategoryFilter) ? 0.96 : 0.86)),
+                                baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.34 : 0.56) : (isHovered || isSelected || (isFilterActive && matchesCategoryFilter) ? 0.80 : 0.66)),
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -343,17 +352,18 @@ struct TreemapCanvasView: View {
                 .clipShape(shape)
             }
 
-            // Inner glass / amber / selection border
+            // Inner glass / amber / category-filter / selection border
             if w >= 4 && h >= 4 {
+                let borderColor: Color = {
+                    if isSelected { return palette.accentCyan }
+                    if isMarked { return isHovered ? Color.white.opacity(0.95) : amberBorder.opacity(0.92) }
+                    if isFilterActive && matchesCategoryFilter { return Color.white.opacity(0.92) }
+                    if isHovered { return Color.white.opacity(0.88) }
+                    return Color.white.opacity(0.22)
+                }()
+                let borderWidth: CGFloat = isSelected ? 2.5 : ((isMarked || isHovered || (isFilterActive && matchesCategoryFilter)) ? 2 : 1)
                 shape
-                    .strokeBorder(
-                        isSelected
-                            ? palette.accentCyan
-                            : (isMarked
-                                ? (isHovered ? Color.white.opacity(0.95) : amberBorder.opacity(0.92))
-                                : (isHovered ? Color.white.opacity(0.88) : Color.white.opacity(0.22))),
-                        lineWidth: isSelected ? 2.5 : ((isMarked || isHovered) ? 2 : 1)
-                    )
+                    .strokeBorder(borderColor, lineWidth: borderWidth)
             }
 
             // Label content scaled gracefully to visible tile region (stays crisp & legible when zoomed/panned)
@@ -416,7 +426,7 @@ struct TreemapCanvasView: View {
                         }
                     }
 
-                    if visH > 82 {
+                    if visH > 78 {
                         if isMarked {
                             HStack(spacing: 4) {
                                 Image(systemName: "checkmark.circle.fill")
@@ -437,14 +447,30 @@ struct TreemapCanvasView: View {
                                 .padding(.vertical, 2)
                                 .background(Capsule(style: .continuous).fill(Color.black.opacity(0.28)))
                                 .padding(.top, 2)
-                        } else if tile.entry.cleanable && !tile.entry.isExternalVolume {
-                            Text("可清理洞察")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(.white)
+                        } else if visW > 96 {
+                            HStack(spacing: 4) {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: entryCategory.symbolName)
+                                        .font(.system(size: 8.5, weight: .bold))
+                                    Text(visW > 150 ? entryCategory.displayName : entryCategory.shortLabel)
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(.white.opacity(0.95))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Capsule(style: .continuous).fill(Color.black.opacity(0.28)))
-                                .padding(.top, 2)
+
+                                if tile.entry.cleanable && !tile.entry.isExternalVolume && visW > 185 {
+                                    Text("可清理")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule(style: .continuous).fill(Color.black.opacity(0.28)))
+                                }
+                            }
+                            .padding(.top, 2)
                         }
                     }
                 }
@@ -475,18 +501,25 @@ struct TreemapCanvasView: View {
             }
         }
         .frame(width: w, height: h)
+        .opacity(isDimmedByFilter ? (isHovered ? 0.50 : 0.22) : 1.0)
+        .saturation(isDimmedByFilter ? 0.35 : 1.0)
         .shadow(
-            color: isSelected
-                ? palette.accentCyan.opacity(0.55)
-                : (isMarked ? amberTop.opacity(isHovered ? 0.55 : 0.35) : (isHovered ? baseColor.opacity(0.45) : .clear)),
-            radius: (isHovered || isSelected) ? 10 : 6,
+            color: isDimmedByFilter
+                ? .clear
+                : (isSelected
+                    ? palette.accentCyan.opacity(0.55)
+                    : (isMarked
+                        ? amberTop.opacity(isHovered ? 0.55 : 0.35)
+                        : ((isHovered || (isFilterActive && matchesCategoryFilter)) ? baseColor.opacity(0.45) : .clear))),
+            radius: (isHovered || isSelected || (isFilterActive && matchesCategoryFilter)) ? 10 : 6,
             x: 0,
             y: 4
         )
         .scaleEffect(isHovered && !reduceMotion && !camera.isZoomed ? 1.012 : 1.0)
-        .zIndex(isHovered ? 12 : (isSelected ? 8 : (isMarked ? 5 : 1)))
+        .zIndex(isHovered ? 12 : (isSelected ? 8 : ((isFilterActive && matchesCategoryFilter) ? 6 : (isMarked ? 5 : 1))))
         .position(x: insetRect.midX, y: insetRect.midY)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: highlightedCategory)
         .onHover { hovering in
             if hovering {
                 hoveredEntry = tile.entry
@@ -568,16 +601,17 @@ struct TreemapCanvasView: View {
         if entry.isAggregate {
             return "\(entry.name) — \(refusalReason ?? "聚合项无法直接标记删除")"
         }
+        let categoryTag = "[\(entry.resolvedCategory.displayName)]"
         let enterHint = (entry.isDir && isSelected) ? " · 再次点击或按回车进入" : (entry.isDir ? " · 点击选中/双击进入" : "")
         if markState == .markedDirectly {
-            return "\(entry.name)（已标记删除 · 按空格取消\(enterHint)）\n\(entry.path)"
+            return "\(entry.name) \(categoryTag)（已标记删除 · 按空格取消\(enterHint)）\n\(entry.path)"
         }
         if case .coveredByAncestor = markState {
-            return "\(entry.name)（上级目录已标记删除\(enterHint)）\n\(entry.path)"
+            return "\(entry.name) \(categoryTag)（上级目录已标记删除\(enterHint)）\n\(entry.path)"
         }
         if let reason = refusalReason {
-            return "\(entry.name)（不可标记：\(reason)\(enterHint)）\n\(entry.path)"
+            return "\(entry.name) \(categoryTag)（不可标记：\(reason)\(enterHint)）\n\(entry.path)"
         }
-        return "\(entry.name)（按空格标记删除\(enterHint)）\n\(entry.path)"
+        return "\(entry.name) \(categoryTag)（按空格标记删除\(enterHint)）\n\(entry.path)"
     }
 }

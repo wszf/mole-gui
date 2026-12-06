@@ -486,6 +486,10 @@ final class AnalyzeStore {
     var hasPerformedInitialOpenScan: Bool = false
     var persistsLastDirectory: Bool = true
 
+    // Stage p16: Display-only classification (category coloring toggle + legend filter)
+    var colorByCategory: Bool = true
+    var selectedCategoryFilter: DiskItemCategory? = nil
+
     // Stage p12 + p13: Mark for removal + Review + Move to Trash / Permanent Delete state
     var markSession: AnalyzeMarkSession = AnalyzeMarkSession()
     var selectedEntry: AnalyzeEntry?
@@ -549,8 +553,29 @@ final class AnalyzeStore {
             entries: source,
             filterQuery: listFilterQuery,
             pageIndex: listPageIndex,
-            pageSize: AnalyzeListPagination.defaultPageSize
+            pageSize: AnalyzeListPagination.defaultPageSize,
+            categoryFilter: selectedCategoryFilter
         )
+    }
+
+    var currentCategoryBreakdowns: [DiskCategoryBreakdown] {
+        let source = allCurrentEntries.isEmpty ? (snapshot?.entries ?? []) : allCurrentEntries
+        return DiskItemClassifier.summarize(entries: source, measureMode: effectiveMeasureMode)
+    }
+
+    func toggleCategoryFilter(_ category: DiskItemCategory) {
+        if selectedCategoryFilter == category {
+            selectedCategoryFilter = nil
+        } else {
+            selectedCategoryFilter = category
+        }
+        listPageIndex = 0
+    }
+
+    func setCategoryFilter(_ category: DiskItemCategory?) {
+        guard selectedCategoryFilter != category else { return }
+        selectedCategoryFilter = category
+        listPageIndex = 0
     }
 
     var effectiveMeasureMode: DiskMeasureMode {
@@ -873,6 +898,7 @@ final class AnalyzeStore {
         navigationDirection = resolvedDirection
         navigationEpoch += 1
         listFilterQuery = ""
+        selectedCategoryFilter = nil
         listPageIndex = 0
         camera.reset()
         selectedEntry = nil
