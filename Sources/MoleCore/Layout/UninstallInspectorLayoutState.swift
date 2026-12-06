@@ -109,4 +109,14 @@ public enum OperationPageScrollToken: Sendable {
         if isScanning { return "purge:scanning" }
         return "purge:preview:\(reportItemCount)"
     }
+
+    public static func analyze(
+        showsProgress: Bool,
+        removalResultID: UUID?,
+        currentPath: String?
+    ) -> String {
+        if showsProgress { return "analyze:progress" }
+        if let removalResultID { return "analyze:result:\(removalResultID.uuidString)" }
+        return "analyze:browse:\(currentPath ?? "__overview__")"
+    }
 }

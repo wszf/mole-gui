@@ -45,6 +45,7 @@ public enum DebugHookConfig: Sendable {
             || name.contains("MoleGUI-p6-fixtures")
             || name.contains("molegui-p8-fixture")
             || name.contains("molegui-p10-fixture")
+            || name.contains("molegui-p12-fixture")
     }
 
     /// Validates `-MoleGUISmartDeleteExtraWatchDir <dir>`:
@@ -83,6 +84,7 @@ public enum DebugHookConfig: Sendable {
             UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/MoleGUI-p5-fixtures")),
             UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/MoleGUI-p6-fixtures")),
             UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/molegui-p10-fixture")),
+            UninstallPathAllowlist.normalize((normHome as NSString).appendingPathComponent("Scratch/molegui-p12-fixture")),
         ]
         return paths.allSatisfy { raw in
             let norm = UninstallPathAllowlist.normalize(raw)
@@ -97,6 +99,7 @@ public enum DebugHookConfig: Sendable {
                 || base.contains("Dummy P6")
                 || lowerBase.contains("com.wszf.dummy.molegui-p10")
                 || lowerBase.contains("molegui-p10-fixture")
+                || lowerBase.contains("molegui-p12-fixture")
         }
     }
 }

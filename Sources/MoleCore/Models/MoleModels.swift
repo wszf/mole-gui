@@ -640,7 +640,7 @@ public enum ScanStatus: String, Sendable, Codable, Equatable {
 }
 
 public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
-    public var id: String { "\(path)|\(name)" }
+    public var id: String { isAggregate ? "__aggregate__|\(name)" : "\(path)|\(name)" }
     public let scanStatus: ScanStatus
     public let name: String
     public let path: String
@@ -648,6 +648,7 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
     public let isDir: Bool
     public let insight: Bool
     public let cleanable: Bool
+    public let isAggregate: Bool
 
     public var isExternalVolume: Bool {
         PathSafety.isExternalVolume(path)
@@ -658,9 +659,19 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         case name, path, size
         case isDir = "is_dir"
         case insight, cleanable
+        case isAggregate = "is_aggregate"
     }
 
-    public init(scanStatus: ScanStatus, name: String, path: String, size: Int64, isDir: Bool, insight: Bool = false, cleanable: Bool = false) {
+    public init(
+        scanStatus: ScanStatus,
+        name: String,
+        path: String,
+        size: Int64,
+        isDir: Bool,
+        insight: Bool = false,
+        cleanable: Bool = false,
+        isAggregate: Bool = false
+    ) {
         self.scanStatus = scanStatus
         self.name = name
         self.path = path
@@ -668,6 +679,7 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         self.isDir = isDir
         self.insight = insight
         self.cleanable = cleanable
+        self.isAggregate = isAggregate
     }
 
     public init(from decoder: Decoder) throws {
@@ -680,6 +692,7 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         isDir = try c.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
         insight = try c.decodeIfPresent(Bool.self, forKey: .insight) ?? false
         cleanable = try c.decodeIfPresent(Bool.self, forKey: .cleanable) ?? false
+        isAggregate = try c.decodeIfPresent(Bool.self, forKey: .isAggregate) ?? false
     }
 }
 

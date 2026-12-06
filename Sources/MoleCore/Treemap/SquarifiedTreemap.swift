@@ -73,9 +73,33 @@ public enum SquarifiedTreemap {
         }
 
         var items: [WeightedItem] = []
-        let limitedMeasured = Array(measured.prefix(max(1, maxTiles - min(unavailable.count, 6))))
-        for (idx, e) in limitedMeasured.enumerated() {
-            items.append(WeightedItem(entry: e, weight: Double(e.size), colorIndex: idx % 8))
+        let availableMeasuredSlots = max(1, maxTiles - min(unavailable.count, 6))
+        if measured.count > availableMeasuredSlots, availableMeasuredSlots >= 2 {
+            let directCount = availableMeasuredSlots - 1
+            let directMeasured = Array(measured.prefix(directCount))
+            let overflow = Array(measured.dropFirst(directCount))
+            for (idx, e) in directMeasured.enumerated() {
+                items.append(WeightedItem(entry: e, weight: Double(e.size), colorIndex: idx % 8))
+            }
+            let overflowBytes = overflow.reduce(Int64(0)) { $0 + max(0, $1.size) }
+            if overflowBytes > 0 {
+                let aggregateEntry = AnalyzeEntry(
+                    scanStatus: overflow.contains(where: { $0.scanStatus != .complete }) ? .partial : .complete,
+                    name: "其他 \(overflow.count) 项",
+                    path: "",
+                    size: overflowBytes,
+                    isDir: false,
+                    insight: false,
+                    cleanable: false,
+                    isAggregate: true
+                )
+                items.append(WeightedItem(entry: aggregateEntry, weight: Double(overflowBytes), colorIndex: 7))
+            }
+        } else {
+            let limitedMeasured = Array(measured.prefix(availableMeasuredSlots))
+            for (idx, e) in limitedMeasured.enumerated() {
+                items.append(WeightedItem(entry: e, weight: Double(e.size), colorIndex: idx % 8))
+            }
         }
         for e in unavailable.prefix(6) {
             items.append(WeightedItem(entry: e, weight: floorWeight, colorIndex: 7))
