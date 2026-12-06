@@ -19,9 +19,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -47,6 +47,21 @@
     <string>MoleGUI 仅在你明确确认移至废纸篓且项目需要管理员授权时，请求访达（Finder）将已勾选的应用或系统残留移入废纸篓，不会自动删除任何文件。</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>SUFeedURL</key>
+    <string>https://github.com/wszf/mole-gui/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>wDrBfgMRdHN4GhoZ9kfevsyGfGuu3pLY/66Gy+INfW4=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>NSSupportsAutomaticTermination</key>
     <true/>
     <key>NSSupportsSuddenTermination</key>

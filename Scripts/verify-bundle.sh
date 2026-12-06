@@ -24,6 +24,14 @@ grep -q "GNU GENERAL PUBLIC LICENSE" "$M/LICENSE" || fail "Mole LICENSE is not G
 grep -q "tree/$MOLE_TAG" "$M/SOURCE.txt" || fail "SOURCE.txt does not link the exact tag"
 [[ -f "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md" ]] || fail "THIRD_PARTY_NOTICES.md not bundled"
 
+PLIST="$APP/Contents/Info.plist"
+pb() { /usr/libexec/PlistBuddy -c "Print :$1" "$PLIST" 2>/dev/null || true; }
+[[ -d "$APP/Contents/Frameworks/Sparkle.framework" ]] || fail "Sparkle.framework is not embedded"
+[[ -n "$(pb SUPublicEDKey)" ]] || fail "SUPublicEDKey missing in Info.plist"
+[[ "$(pb SUFeedURL)" == https://* ]] || fail "SUFeedURL missing or not https"
+[[ "$(pb CFBundleVersion)" =~ ^[0-9]+$ ]] || fail "CFBundleVersion is not a plain integer: $(pb CFBundleVersion)"
+echo "verify-bundle: version $(pb CFBundleShortVersionString) build $(pb CFBundleVersion)"
+
 codesign --verify --deep --strict "$APP"
 for h in analyze-go status-go; do
   file "$M/bin/$h" | grep -q "Mach-O 64-bit executable arm64" || fail "$h is not an arm64 executable"

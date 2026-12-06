@@ -30,6 +30,11 @@ fi
 echo "==> Generating MoleGUI.xcodeproj with XcodeGen..."
 xcodegen generate --spec "$ROOT_DIR/project.yml"
 
+# CFBundleVersion must increase monotonically for Sparkle: default to the git commit count
+# (needs full history; CI checks out with fetch-depth: 0). Override with BUILD_NUMBER.
+BUILD_NUMBER="${BUILD_NUMBER:-$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
+echo "==> Build number (CFBundleVersion): $BUILD_NUMBER"
+
 DERIVED_DATA="$ROOT_DIR/build/DerivedData"
 echo "==> Building MoleGUI ($CONFIG)..."
 xcodebuild \
@@ -40,6 +45,7 @@ xcodebuild \
   -derivedDataPath "$DERIVED_DATA" \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=NO \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   build
 
 APP_SRC="$DERIVED_DATA/Build/Products/$CONFIG/MoleGUI.app"

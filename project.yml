@@ -7,8 +7,14 @@ options:
   generateEmptyDirectories: true
   createIntermediateGroups: true
 
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
+
 settings:
   base:
+    CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     ARCHS: arm64
@@ -47,6 +53,7 @@ targets:
           - "Resources/Info.plist"
     dependencies:
       - target: MoleCore
+      - package: Sparkle
     settings:
       base:
         PRODUCT_NAME: MoleGUI

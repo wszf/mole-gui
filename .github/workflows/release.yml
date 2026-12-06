@@ -59,6 +59,8 @@ jobs:
           xcodebuild -version
 
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Cache Homebrew downloads
         uses: actions/cache@v6
@@ -113,9 +115,53 @@ jobs:
           SUM="${ZIP}.sha256"
           ditto -c -k --keepParent "${APP}" "${ZIP}"
           shasum -a 256 "${ZIP}" | tee "${SUM}"
-          ls -lh "${ZIP}" "${SUM}"
+          ls -lh "${ZIP}" "${SUM}" appcast.xml
           echo "ZIP=${ZIP}" >> "${GITHUB_ENV}"
           echo "SUM=${SUM}" >> "${GITHUB_ENV}"
+
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="${GITHUB_REF_NAME}" \
+            -f target_commitish="${GITHUB_SHA}" \
+            --jq .body > generated-notes.md
+
+      - name: Sign update and generate Sparkle appcast
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SPARKLE_PRIVATE_KEY}" ]]; then
+            echo "Secret SPARKLE_PRIVATE_KEY is not set; refusing to publish an unsigned update." >&2
+            exit 1
+          fi
+          TOOLS="build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
+          test -x "${TOOLS}/generate_appcast"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' build/Release/MoleGUI.app/Contents/Info.plist)"
+          echo "CFBundleVersion=${BUILD}"
+          rm -rf appcast-work && mkdir appcast-work
+          cp "${ZIP}" appcast-work/
+          {
+            echo "## MoleGUI ${VERSION}"
+            echo
+            if [[ -s generated-notes.md ]]; then cat generated-notes.md; else echo "详见 GitHub 发布页。"; fi
+          } > "appcast-work/${ZIP%.zip}.md"
+          # The private key is read from stdin only; it is never written to disk or printed.
+          printf '%s' "${SPARKLE_PRIVATE_KEY}" | "${TOOLS}/generate_appcast" \
+            --ed-key-file - \
+            --download-url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/" \
+            --embed-release-notes \
+            --full-release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}" \
+            --link "https://github.com/${GITHUB_REPOSITORY}" \
+            appcast-work
+          test -s appcast-work/appcast.xml
+          grep -q "sparkle:edSignature" appcast-work/appcast.xml
+          grep -q "sparkle:version>${BUILD}<" appcast-work/appcast.xml
+          cp appcast-work/appcast.xml appcast.xml
+          cat appcast.xml
 
       - name: Create GitHub Release
         env:
@@ -123,11 +169,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-            -f tag_name="${TAG}" \
-            -f target_commitish="${GITHUB_SHA}" \
-            --jq .body > generated-notes.md
-
           # shellcheck source=/dev/null
           source Scripts/mole-runtime.env
           {
@@ -166,4 +207,4 @@ jobs:
             --title "MoleGUI ${VERSION}" \
             --notes-file release-notes.md \
             --verify-tag \
-            "${ZIP}" "${SUM}"
+            "${ZIP}" "${SUM}" appcast.xml
