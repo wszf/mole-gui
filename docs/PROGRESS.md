@@ -113,3 +113,40 @@
 - **布局与红绿灯审计及截图**：
   - 执行 `./build/Debug/MoleGUI.app/Contents/MacOS/MoleGUI --no-system-mole -MoleGUIP18AuditDir ~/Scratch/mole-gui-shots`，`P18_AUDIT_PASSED`（含新增「软件更新」卡片、`1180×760` 与 `1100×640`、开启与关闭「自动检查更新」状态，0 布局/红绿灯违规），且已验证 `-MoleGUIFeedURL http://127.0.0.1:18999/appcast.xml` 成功覆盖 `updater.feedURL`。
   - 深色、浅色与自动检查关闭态验收截图保存并人工核验于 `~/Scratch/mole-gui-shots/p19_settings_*.png`。
+
+---
+
+## Stage p20：仅使用内置 Mole 引擎（彻底移除引擎选项与系统/自定义回退）
+
+### 1. 背景与决策
+
+用户明确决定 MoleGUI 始终使用应用包内预置的 Mole 运行时（`MoleGUI.app/Contents/Resources/mole`），不再保留自动/内置/Homebrew·系统/自定义等无意义的引擎切换选项、系统探测逻辑与 Homebrew 安装引导。保留 `BundledMoleRuntime` 的隔离属性（`com.apple.quarantine`）就地清除与只读/AppTranslocation 场景下的 `Application Support` 副本回退机制。
+
+### 2. 移除内容与重构详情
+
+- **解析器与执行器精简（`Sources/MoleCore/Runner/MoleBinaryLocator.swift`、`MoleRunner.swift`）**：
+  - 删除 `MoleRuntimePreference`、`MoleRuntimeSource`、`MoleRuntimeResolution`、`MoleBinaryInfo`、系统候选路径列表、`PATH` 查找、自定义路径解析、`fellBackFrom` 回退机制、`probeVersion`、`--no-system-mole` / `-MoleGUINoSystemMole` 启动参数以及 `AppState` 中的多候选探测与 `installMoleViaHomebrew()` / `brewInstallLog` / `isInstallingViaBrew` 流程。
+  - `MoleBinaryLocator.resolveBundledBinary(bundledDirectory:fileManager:)` 成为唯一解析入口：校验必需脚本与辅助程序存在且可执行后返回 `<preparedBundledDirectory>/mo`，否则返回 `nil`。
+  - `LiveMoleRunner` 仅绑定内置目录，并无条件拦截 `update`、`remove`、`touchid` 子命令（`MoleRunnerError.blockedForBundledRuntime`）；`MoleRunnerError.binaryNotFound` 错误文案改为提示内置组件损坏并重新下载 MoleGUI（移除所有 Homebrew 提示）。
+  - **仅测试可见的注入点**：在 `LiveMoleRunner` 中保留 `internal init(testExecutableURL:)` 与 `internal init(testBinaryResolver:)`，仅可通过单元测试的 `@testable import MoleCore` 注入假脚本；对 `MoleGUIApp` 目标、界面、UserDefaults、环境变量与 Release 启动参数均不可见且不可达。
+- **废弃配置键自动清理**：
+  - 新增 `MoleBinaryLocator.clearLegacyRuntimeDefaults(in:)`，并在 `AppState.init` 启动时静默移除 `MoleGUI.customMolePath` 与 `MoleGUI.moleRuntimePreference`（无迁移界面，键不存在时安全无操作）。
+- **界面简化（`SettingsView.swift`、`Components.swift`、`MainWindowView.swift`、`MoleMissingView.swift`）**：
+  - **设置页**：移除页面右上角「重新检测 Mole」按钮与整张「Mole CLI 配置」卡片（分段选择器、自定义路径输入框、回退警告、多来源可用性表），替换为精简只读「Mole 引擎」信息卡片：展示 `内置 Mole <version> · GPL-3.0`、「随 MoleGUI 一起更新」，以及「许可证」（打开 `Resources/mole/LICENSE`）和「源码（V<VERSION>）」（打开精确上游标签）两个按钮。
+  - **侧栏底部**：简化为 `Mole <version>`，去掉多余的「内置」徽标。
+  - **内置组件异常页（`MoleMissingView`）**：改写为纯错误恢复页「App 内置组件损坏，请重新下载 MoleGUI」，提供「重新下载 MoleGUI」（打开 `https://github.com/wszf/mole-gui/releases/latest`）与「重试」（重新执行 `BundledMoleRuntime.prepare(forceRefresh: true)`），并将 `BundledMolePreparationResult.unavailableReason` 收纳在默认折叠的「诊断信息」区域，彻底移除 Homebrew 安装命令与按钮。
+- **文档更新**：更新 `README.md`，移除所有 `brew install mole` / Homebrew 版 / 自定义路径说明，明确内置 Mole 1.75.0 开箱即用且始终使用，保留 GPL-3.0 许可证与精确源码标签说明；`THIRD_PARTY_NOTICES.md` 已仅描述内置 Mole，无需修改。
+
+### 3. 测试、构建与实机审计验收
+
+- **单元测试（`./Scripts/test.sh`）**：全部 **133/133** 通过（0 Swift 警告），`BundledMoleRuntimeTests` 已转为纯内置语义，覆盖：
+  - 内置目录完整且可执行 ⇒ 解析成功；目录缺失 / `mo` 不可执行 / 缺少或不可执行辅助二进制 / 缺少核心脚本 ⇒ 返回 `nil`；
+  - `clearLegacyRuntimeDefaults` 清理 `MoleGUI.customMolePath` 与 `MoleGUI.moleRuntimePreference` 且保留其他偏好；
+  - `BundledMoleRuntime.prepare` 隔离属性就地清除、幂等缓存、`Application Support` 副本回退与 `CFBundleVersion` 变更重建；
+  - `LiveMoleRunner` 拦截 `update` / `remove` / `touchid`、`binaryNotFound` 无 Homebrew 提示、以及 `internal` 测试注入点执行假脚本。
+- **Debug 构建与包校验（仅 Debug，未触碰或终止用户运行的 Release `MoleGUI`）**：
+  - `./Scripts/build.sh Debug` 0 Swift 警告 / 0 错误，输出 `build/Debug/MoleGUI.app`（`CFBundleVersion=89`）。
+  - `./Scripts/verify-bundle.sh build/Debug/MoleGUI.app` 通过（隔离 `PATH` 下内置 Mole 1.75.0 运行正常）。
+- **布局审计与截图**：
+  - 执行 `./build/Debug/MoleGUI.app/Contents/MacOS/MoleGUI -MoleGUIP20AuditDir ~/Scratch/mole-gui-shots`，`P20_AUDIT_PASSED`（`1180×760` 与 `1100×640` 窗口下 0 布局/红绿灯/运行时违规）。
+  - 深色与浅色设置页截图已保存并人工核验于 `~/Scratch/mole-gui-shots/p20_settings_dark.png` 与 `~/Scratch/mole-gui-shots/p20_settings_light.png`。

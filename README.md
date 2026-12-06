@@ -6,9 +6,9 @@
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-lightgrey)
 ![Swift 6](https://img.shields.io/badge/Swift-6-orange)
 
-**MoleGUI** 是 [Mole](https://github.com/tw93/mole)（开源命令行 Mac 清理工具）的原生图形界面，使用 **Swift 6 + SwiftUI** 编写。**内置 Mole 1.75.0，开箱即用；也可使用 Homebrew 版或自定义路径。**它把 `mo` 命令的扫描结果做成可以逐项勾选的界面：先预览、再确认，默认移到废纸篓，可以撤销。
+**MoleGUI** 是 [Mole](https://github.com/tw93/mole)（开源命令行 Mac 清理工具）的原生图形界面，使用 **Swift 6 + SwiftUI** 编写。**内置 Mole 1.75.0，开箱即用，始终运行内置引擎，无需安装 Homebrew。**它把 `mo` 命令的扫描结果做成可以逐项勾选的界面：先预览、再确认，默认移到废纸篓，可以撤销。
 
-> **English summary:** MoleGUI is a native SwiftUI front-end for the [Mole](https://github.com/tw93/mole) CLI, with Mole 1.75.0 bundled unmodified out of the box (Homebrew and custom `mo` paths remain selectable in Settings). It adds per-item and per-category selection for cleaning, an AppCleaner-style uninstaller, a disk-usage treemap with a persistent SQLite index (inspired by [disktree](https://github.com/huacnlee/disktree)), project purge, installer cleanup, system optimization, live status and history. Everything is preview-first, moves files to the Trash by default and asks for confirmation before any destructive step. Requires macOS 14+ on Apple silicon (no Homebrew required). MoleGUI is MIT licensed; the bundled Mole CLI remains GPL-3.0.
+> **English summary:** MoleGUI is a native SwiftUI front-end for the [Mole](https://github.com/tw93/mole) CLI, with Mole 1.75.0 bundled unmodified out of the box and always used as the built-in engine. It adds per-item and per-category selection for cleaning, an AppCleaner-style uninstaller, a disk-usage treemap with a persistent SQLite index (inspired by [disktree](https://github.com/huacnlee/disktree)), project purge, installer cleanup, system optimization, live status and history. Everything is preview-first, moves files to the Trash by default and asks for confirmation before any destructive step. Requires macOS 14+ on Apple silicon (no Homebrew required). MoleGUI is MIT licensed; the bundled Mole CLI remains GPL-3.0.
 
 ![概览](docs/images/overview.png)
 
@@ -39,7 +39,7 @@
 
 ## 下载
 
-从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载最新的 `MoleGUI-*-macos-arm64.zip`，解压后即可使用——**内置 Mole 1.75.0，开箱即用，无需安装 Homebrew**；如已通过 Homebrew 安装 `mole`，也可在「偏好设置 → Mole CLI 配置」中切换为 Homebrew 版或自定义路径。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+ 与 Apple silicon。
+从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载最新的 `MoleGUI-*-macos-arm64.zip`，解压后即可使用——**内置 Mole 1.75.0 并始终运行内置引擎，开箱即用，无需安装 Homebrew**。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+ 与 Apple silicon。
 
 ## 自动更新
 
@@ -53,13 +53,13 @@
 
 ### 直接使用
 - macOS 14.0 及以上，Apple silicon（`arm64`）
-- 无需 Homebrew：应用包内已内置 Mole 1.75.0（GPL-3.0，随 MoleGUI 一同更新）；也可按需切换为系统 Homebrew 版（`brew install mole`）或自定义 `mo` 路径
+- 无需 Homebrew：应用包内已内置 Mole 1.75.0（GPL-3.0）并始终作为唯一内置引擎使用，随 MoleGUI 一同更新
 
 ### 从源码构建
 - macOS 14.0 及以上，Apple silicon（`arm64`）
 - Xcode 16+（Swift 6）
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)：`brew install xcodegen`
-- 构建脚本会自动下载并校验固定版本的 Mole 运行时（`Scripts/fetch-mole.sh`，SHA-256 校验）；若以 `SKIP_MOLE_RUNTIME=1` 跳过内置且未装 `mo`，App 会显示引导页。
+- 构建脚本会自动下载并校验固定版本的 Mole 运行时（`Scripts/fetch-mole.sh`，SHA-256 校验）并打入应用包；应用仅运行内置组件，若缺失或损坏会提示重新下载。
 
 ## 构建与测试
 
