@@ -39,9 +39,12 @@ final class AppState {
 
     let loginItemService: LoginItemService
     let updaterService: UpdaterService
+    let fullDiskAccessState: FullDiskAccessState
     let smartDeletePanelController = SmartDeletePanelController()
     private let smartDeleteWatcher: SmartDeleteWatcherEngine
     private var smartDeleteLifecycleTask: Task<Void, Never>?
+    @ObservationIgnored
+    nonisolated(unsafe) private var didBecomeActiveObserver: NSObjectProtocol?
 
     var moleBinaryPath: String?
     var moleVersion: String?
@@ -106,6 +109,15 @@ final class AppState {
         self.smartDeleteIgnoredBundleIDs = ignoredSet
         self.loginItemService = LoginItemService()
         self.updaterService = UpdaterService(launchOptions: launchOptions)
+        #if DEBUG
+        self.fullDiskAccessState = FullDiskAccessState(
+            persistChanges: !launchOptions.isAutomatedDebugRun,
+            forcedStatus: launchOptions.fdaForcedStatus,
+            forcedLastGrantedBuild: launchOptions.fdaForcedLastGrantedBuild
+        )
+        #else
+        self.fullDiskAccessState = FullDiskAccessState()
+        #endif
 
         var watchDirs = [
             "/Applications",
@@ -206,11 +218,26 @@ final class AppState {
         self.analyzeStore.persistsLastDirectory = !launchOptions.isAutomatedDebugRun
         #endif
         applyWindowAppearance()
+        self.didBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.fullDiskAccessState.refresh()
+            }
+        }
         if !launchOptions.isAutomatedDebugRun {
             let manager = self.analyzeStore.indexManager
             Task.detached(priority: .utility) {
                 _ = manager.pruneIfNeeded()
             }
+        }
+    }
+
+    deinit {
+        if let observer = didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -270,6 +297,7 @@ final class AppState {
         applyWindowAppearance()
         loginItemService.refreshStatus()
         updaterService.refreshStatus()
+        fullDiskAccessState.refresh()
         #if DEBUG
         updaterService.scheduleDebugLaunchUpdateCheckIfNeeded(launchOptions: launchOptions)
         #endif
@@ -543,9 +571,37 @@ final class AppState {
     }
 
     func openFullDiskAccessSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-            NSWorkspace.shared.open(url)
+        let opened = FullDiskAccessSettingsTargets.open { url in
+            if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+                return false
+            }
+            return NSWorkspace.shared.open(url)
         }
+        if opened == nil {
+            showToast("无法自动打开系统设置，请手动前往「隐私与安全性 → 完全磁盘访问权限」")
+        }
+    }
+
+    func revealAppInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
+    func recheckFullDiskAccess(showFeedback: Bool = false) {
+        let status = fullDiskAccessState.refresh()
+        if showFeedback {
+            switch status {
+            case .granted:
+                showToast("完全磁盘访问权限：已授权")
+            case .denied:
+                showToast("完全磁盘访问权限：未授权")
+            case .unknown:
+                showToast("完全磁盘访问权限：状态未知")
+            }
+        }
+    }
+
+    func dismissFullDiskAccessBanner() {
+        fullDiskAccessState.dismissBanner()
     }
 
     // MARK: - Stage p17: Settings Disk Index Management

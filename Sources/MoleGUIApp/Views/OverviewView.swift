@@ -42,6 +42,11 @@ struct OverviewView: View {
                     .disabled(appState.cleanStore.isScanning)
                 }
 
+                // MARK: - Stage p21: Non-blocking Full Disk Access Onboarding Banner
+                if appState.fullDiskAccessState.shouldShowOverviewBanner {
+                    fullDiskAccessBanner(palette: palette)
+                }
+
                 // MARK: - Hero Section (DESIGN.md 4.1)
                 HStack(alignment: .top, spacing: 18) {
                     // Left: Big Gradient Disk Ring Card
@@ -437,5 +442,115 @@ struct OverviewView: View {
             return "点击右上角「重新扫描」获取最新磁盘与健康评估。"
         }
         return MoleMessageLocalizer.localizeHealthMessage(raw)
+    }
+
+    // MARK: - Stage p21: Full Disk Access Banner
+
+    private func fullDiskAccessBanner(palette: MolePalette) -> some View {
+        let fda = appState.fullDiskAccessState
+        let orangeColor = colorScheme == .dark ? Color(hex: 0xFF9838) : Color(hex: 0xD96B12)
+
+        return GlassCard(padding: 18, cornerRadius: 18, accentTint: orangeColor) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 14) {
+                    SquircleIcon(
+                        symbol: "lock.shield.fill",
+                        colors: [Color(hex: 0xEB7C24), Color(hex: 0xFFB020)],
+                        size: 36,
+                        iconScale: 0.48
+                    )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("授予完全磁盘访问权限，扫描更完整")
+                                .font(.system(size: 14.5, weight: .bold))
+                                .foregroundStyle(palette.textPrimary)
+
+                            Text(fda.needsReauthorizationHint ? "需重新授权" : "未授权")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(orangeColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(orangeColor.opacity(0.16)))
+                                .fixedSize()
+                        }
+
+                        Text("没有权限时 Mole 扫描 ~/Library 里受保护的目录会漏掉一部分，清理预估偏小")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        appState.dismissFullDiskAccessBanner()
+                    } label: {
+                        Text("稍后")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(palette.bgSubtleSurface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(palette.cardBorder, lineWidth: 1)
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                }
+
+                if fda.needsReauthorizationHint {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(orangeColor)
+                            .padding(.top, 1)
+                        Text("更新后需要重新授权：系统按应用签名记录授权，应用更新后可能失效。请在列表里关闭再重新打开 MoleGUI（或删除后重新添加）")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(orangeColor.opacity(colorScheme == .dark ? 0.13 : 0.10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(orangeColor.opacity(0.32), lineWidth: 1)
+                            )
+                    )
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        appState.openFullDiskAccessSettings()
+                    } label: {
+                        Label("打开“完全磁盘访问权限”设置", systemImage: "gearshape.fill")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .buttonStyle(PrimaryGradientButtonStyle())
+                    .fixedSize()
+
+                    Button {
+                        appState.revealAppInFinder()
+                    } label: {
+                        Label("在访达中显示 App", systemImage: "folder")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }

@@ -100,6 +100,70 @@ public enum DebugHookConfig: Sendable {
         )
     }
 
+    /// Parsed DEBUG-only Full Disk Access probe & screenshot override arguments.
+    /// Always empty/disabled when `isDebugBuild` is `false` (Release builds).
+    public struct FDADebugHookOptions: Sendable, Equatable {
+        public let runProbe: Bool
+        public let forcedStatus: FullDiskAccessStatus?
+        public let forcedLastGrantedBuild: String?
+
+        public init(
+            runProbe: Bool = false,
+            forcedStatus: FullDiskAccessStatus? = nil,
+            forcedLastGrantedBuild: String? = nil
+        ) {
+            self.runProbe = runProbe
+            self.forcedStatus = forcedStatus
+            self.forcedLastGrantedBuild = forcedLastGrantedBuild
+        }
+    }
+
+    /// Parses DEBUG-only Full Disk Access launch arguments:
+    /// - `-MoleGUIFDAProbe`
+    /// - `-MoleGUIFDAForceStatus granted|denied|unknown`
+    /// - `-MoleGUIFDAForceLastGrantedBuild <n>`
+    ///
+    /// When `isDebugBuild` is `false` (Release), all arguments are ignored unconditionally.
+    public static func parseFDADebugHooks(
+        arguments: [String],
+        isDebugBuild: Bool
+    ) -> FDADebugHookOptions {
+        guard isDebugBuild else {
+            return FDADebugHookOptions()
+        }
+        var runProbe = false
+        var forcedStatus: FullDiskAccessStatus?
+        var forcedLastGrantedBuild: String?
+
+        var idx = 0
+        while idx < arguments.count {
+            let arg = arguments[idx]
+            if arg == "-MoleGUIFDAProbe" {
+                runProbe = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUIFDAForceStatus", idx + 1 < arguments.count {
+                forcedStatus = FullDiskAccessStatus(rawValue: arguments[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIFDAForceLastGrantedBuild", idx + 1 < arguments.count {
+                let raw = arguments[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                forcedLastGrantedBuild = raw.isEmpty ? nil : raw
+                idx += 2
+                continue
+            }
+            idx += 1
+        }
+
+        return FDADebugHookOptions(
+            runProbe: runProbe,
+            forcedStatus: forcedStatus,
+            forcedLastGrantedBuild: forcedLastGrantedBuild
+        )
+    }
+
     /// Validates a DEBUG feed URL override string (allows `http`, `https`, and `file` schemes).
     public static func validatedFeedURLOverride(_ raw: String?) -> String? {
         guard let raw else { return nil }

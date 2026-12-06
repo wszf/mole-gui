@@ -109,6 +109,10 @@ struct LaunchOptions: Sendable {
     let p17FixtureDir: String?
     let p17IndexDir: String?
     let p20AuditDir: String?
+    let p21AuditDir: String?
+    let fdaProbe: Bool
+    let fdaForcedStatus: FullDiskAccessStatus?
+    let fdaForcedLastGrantedBuild: String?
     let updateFeedURLOverride: String?
     let checkForUpdatesOnLaunch: Bool
     let checkForUpdatesInBackgroundOnLaunch: Bool
@@ -159,6 +163,8 @@ struct LaunchOptions: Sendable {
         var p17FixtureDir: String?
         var p17IndexDir: String?
         var p20AuditDir: String?
+        var p21AuditDir: String?
+        let fdaDebugHooks = DebugHookConfig.parseFDADebugHooks(arguments: arguments, isDebugBuild: true)
         let updateDebugHooks = DebugHookConfig.parseUpdateDebugHooks(arguments: arguments, isDebugBuild: true)
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
@@ -381,6 +387,11 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIP21AuditDir", idx + 1 < arguments.count {
+                p21AuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
                 if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
                     snapshotWidth = w
@@ -434,6 +445,10 @@ struct LaunchOptions: Sendable {
             p17FixtureDir: p17FixtureDir,
             p17IndexDir: p17IndexDir,
             p20AuditDir: p20AuditDir,
+            p21AuditDir: p21AuditDir,
+            fdaProbe: fdaDebugHooks.runProbe,
+            fdaForcedStatus: fdaDebugHooks.forcedStatus,
+            fdaForcedLastGrantedBuild: fdaDebugHooks.forcedLastGrantedBuild,
             updateFeedURLOverride: updateDebugHooks.feedURLOverride,
             checkForUpdatesOnLaunch: updateDebugHooks.checkForUpdatesOnLaunch,
             checkForUpdatesInBackgroundOnLaunch: updateDebugHooks.checkForUpdatesInBackgroundOnLaunch,
@@ -484,6 +499,10 @@ struct LaunchOptions: Sendable {
             p17FixtureDir: nil,
             p17IndexDir: nil,
             p20AuditDir: nil,
+            p21AuditDir: nil,
+            fdaProbe: false,
+            fdaForcedStatus: nil,
+            fdaForcedLastGrantedBuild: nil,
             updateFeedURLOverride: nil,
             checkForUpdatesOnLaunch: false,
             checkForUpdatesInBackgroundOnLaunch: false,
@@ -518,6 +537,10 @@ struct LaunchOptions: Sendable {
             || p16AuditDir != nil
             || p17AuditDir != nil
             || p20AuditDir != nil
+            || p21AuditDir != nil
+            || fdaProbe
+            || fdaForcedStatus != nil
+            || fdaForcedLastGrantedBuild != nil
         #else
         return false
         #endif

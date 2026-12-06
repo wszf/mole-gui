@@ -116,6 +116,8 @@ struct MoleGUIApp: App {
             || state.launchOptions.p16AuditDir != nil
             || state.launchOptions.p17AuditDir != nil
             || state.launchOptions.p20AuditDir != nil
+            || state.launchOptions.p21AuditDir != nil
+            || state.launchOptions.fdaProbe
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -151,10 +153,19 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
         appState?.smartDeleteEnabled ?? false
     }
 
+    #if DEBUG
+    if appState.launchOptions.fdaProbe {
+        await runDebugFDAProbeAndExit(appState: appState)
+        return
+    }
+    #endif
+
     await appState.bootstrap()
 
     #if DEBUG
-    if let p20Dir = appState.launchOptions.p20AuditDir {
+    if let p21Dir = appState.launchOptions.p21AuditDir {
+        await runP21FullDiskAccessAudit(toDirectory: p21Dir, appState: appState)
+    } else if let p20Dir = appState.launchOptions.p20AuditDir {
         await runP20BundledOnlyAudit(toDirectory: p20Dir, appState: appState)
     } else if let p17Dir = appState.launchOptions.p17AuditDir,
        let fixtureDir = appState.launchOptions.p17FixtureDir,
@@ -1948,6 +1959,193 @@ private func runP20BundledOnlyAudit(toDirectory dirPath: String, appState: AppSt
         : "P20_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
     let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
     try? report.write(to: dirURL.appendingPathComponent("p20-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
+/// DEBUG-only CLI probe (`-MoleGUIFDAProbe`):
+/// Prints in-process FDA status and child-process (`/usr/bin/head -c 1` via `ProcessGroupExecutor`)
+/// FDA status to stdout so we can verify child processes inherit the app's TCC attribution.
+@MainActor
+private func runDebugFDAProbeAndExit(appState: AppState) async {
+    let checker = FullDiskAccessChecker()
+    let inProc = checker.probeReport()
+    let child = await FullDiskAccessChecker.probeViaChildProcess(candidates: checker.candidates)
+    let inProcCandidate = inProc.matchedCandidatePath ?? "none"
+    let childCandidate = child.matchedCandidatePath ?? "none"
+    let childExitText = child.exitCode.map(String.init) ?? "none"
+    let matches = inProc.status == child.status
+
+    print("FDA_PROBE in_process=\(inProc.status.rawValue) candidate=\(inProcCandidate)")
+    print("FDA_PROBE child_process=\(child.status.rawValue) exit_code=\(childExitText) candidate=\(childCandidate) match=\(matches)")
+    fflush(stdout)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    exit(0)
+}
+
+/// Stage p21 live layout & traffic-light audit for Full Disk Access onboarding:
+/// Overview banner (denied, reauth hint, light mode) & Settings “权限” card (denied, reauth, granted),
+/// verifying p10/p11 window/traffic-light invariants across 1180x760 and 1100x640.
+@MainActor
+private func runP21FullDiskAccessAudit(toDirectory dirPath: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+    try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+
+    func check(_ label: String) {
+        let issues = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: issues)
+        logLines.append(issues.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(issues.joined(separator: "; "))")
+        logLines.append(dumpLiveWindowGeometry(label: label, window: window))
+    }
+
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // Wait briefly for initial read-only status snapshot so Overview disk ring is populated.
+    let statusDeadline = Date().addingTimeInterval(10.0)
+    while appState.statusStore.snapshot == nil && Date() < statusDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+
+    // 1. Overview with FDA denied banner (no reauth hint) — dark & light + 1100x640
+    appState.selectedPage = .overview
+    appState.appearance = .dark
+    appState.fullDiskAccessState.applyDebugState(status: .denied, lastGrantedBuild: nil, dismissedBuild: nil)
+    try? await Task.sleep(for: .milliseconds(300))
+
+    if !appState.fullDiskAccessState.shouldShowOverviewBanner {
+        allViolations.append("[P21_OVERVIEW_BANNER_DENIED] Expected shouldShowOverviewBanner == true")
+    }
+    if appState.fullDiskAccessState.needsReauthorizationHint {
+        allViolations.append("[P21_OVERVIEW_BANNER_DENIED] Expected needsReauthorizationHint == false")
+    }
+    check("P21_OVERVIEW_BANNER_DENIED_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p19_fda_overview_denied_dark.png").path
+    )
+
+    // Light mode on Overview with banner
+    appState.appearance = .light
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P21_OVERVIEW_BANNER_DENIED_LIGHT_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p19_fda_overview_denied_light.png").path
+    )
+    appState.appearance = .dark
+    try? await Task.sleep(for: .milliseconds(200))
+
+    if let window {
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(250))
+        check("P21_OVERVIEW_BANNER_DENIED_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    // 2. Overview with FDA denied banner + reauthorization hint
+    appState.fullDiskAccessState.applyDebugState(status: .denied, lastGrantedBuild: "88", dismissedBuild: nil)
+    try? await Task.sleep(for: .milliseconds(250))
+    if !appState.fullDiskAccessState.shouldShowOverviewBanner || !appState.fullDiskAccessState.needsReauthorizationHint {
+        allViolations.append("[P21_OVERVIEW_BANNER_REAUTH] Expected banner + reauth hint both true")
+    }
+    check("P21_OVERVIEW_BANNER_REAUTH_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p19_fda_overview_reauth_dark.png").path
+    )
+
+    // 3. Settings card — denied (dark & light) + 1100x640
+    appState.selectedPage = .settings
+    appState.fullDiskAccessState.applyDebugState(status: .denied, lastGrantedBuild: nil, dismissedBuild: nil)
+    try? await Task.sleep(for: .milliseconds(300))
+    check("P21_SETTINGS_FDA_DENIED_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p19_fda_settings_denied_dark.png").path
+    )
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p19_fda_settings_denied_light.png").path
+    )
+    if let window {
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(250))
+        check("P21_SETTINGS_FDA_DENIED_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    // 4. Settings card — denied with reauth hint
+    appState.fullDiskAccessState.applyDebugState(status: .denied, lastGrantedBuild: "88", dismissedBuild: nil)
+    try? await Task.sleep(for: .milliseconds(200))
+    check("P21_SETTINGS_FDA_REAUTH_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p19_fda_settings_reauth_dark.png").path
+    )
+
+    // 5. Settings card — granted (calm confirmation, steps hidden)
+    appState.fullDiskAccessState.applyDebugState(
+        status: .granted,
+        lastGrantedBuild: appState.fullDiskAccessState.currentBuild,
+        dismissedBuild: nil
+    )
+    try? await Task.sleep(for: .milliseconds(250))
+    if appState.fullDiskAccessState.shouldShowOverviewBanner || appState.fullDiskAccessState.needsReauthorizationHint {
+        allViolations.append("[P21_SETTINGS_FDA_GRANTED] Expected banner & reauth hint false when granted")
+    }
+    check("P21_SETTINGS_FDA_GRANTED_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p19_fda_settings_granted_dark.png").path
+    )
+
+    let summary = allViolations.isEmpty
+        ? "P21_AUDIT_PASSED (0 layout/traffic-light/FDA-state violations across Overview banner & Settings card dark+light & 1180x760/1100x640)"
+        : "P21_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p21-audit.log"), atomically: true, encoding: .utf8)
 
     appState.cancelAllTasks()
     MoleProcessRegistry.shared.terminateAllSynchronously()
