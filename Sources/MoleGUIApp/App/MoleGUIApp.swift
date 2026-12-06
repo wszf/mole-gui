@@ -36,6 +36,17 @@ final class MoleAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private struct CheckForUpdatesCommandView: View {
+    let updaterService: UpdaterService
+
+    var body: some View {
+        Button("检查更新…") {
+            updaterService.checkForUpdates()
+        }
+        .disabled(!updaterService.canCheckForUpdates)
+    }
+}
+
 @main
 struct MoleGUIApp: App {
     @NSApplicationDelegateAdaptor(MoleAppDelegate.self) private var appDelegate
@@ -54,6 +65,9 @@ struct MoleGUIApp: App {
         .defaultSize(width: 1180, height: 760)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesCommandView(updaterService: appState.updaterService)
+            }
             CommandGroup(replacing: .newItem) {}
         }
 
@@ -1883,7 +1897,9 @@ private func runP18BundledRuntimeAudit(toDirectory dirPath: String, appState: Ap
     try? await Task.sleep(for: .milliseconds(350))
 
     let res = appState.moleResolution
+    let updater = appState.updaterService
     logLines.append("P18_INITIAL: noSystemMole=\(appState.launchOptions.noSystemMole) source=\(res?.source.rawValue ?? "nil") path=\(res?.path ?? "nil") version=\(appState.moleVersion ?? "nil") fellBack=\(res?.fellBackFrom?.rawValue ?? "nil") bundledVer=\(appState.bundledCandidateStatus.version ?? "nil") systemAvail=\(appState.systemCandidateStatus.isAvailable) systemVer=\(appState.systemCandidateStatus.version ?? "nil") license=\(appState.bundledLicenseFileURL?.path ?? "nil") tag=\(appState.bundledSourceTagURL?.absoluteString ?? "nil")")
+    logLines.append("P19_UPDATER: version=\(updater.formattedVersion) canCheck=\(updater.canCheckForUpdates) autoCheck=\(updater.automaticallyChecksForUpdates) autoDownload=\(updater.automaticallyDownloadsUpdates) lastCheck=\(updater.formattedLastCheckDate) feed=\(updater.effectiveFeedURLString ?? "nil")")
 
     if res?.source != .bundled {
         allViolations.append("Expected automatic preference to resolve bundled Mole, got \(res?.source.rawValue ?? "nil")")
@@ -1897,6 +1913,15 @@ private func runP18BundledRuntimeAudit(toDirectory dirPath: String, appState: Ap
     if appState.bundledLicenseFileURL == nil || appState.bundledSourceTagURL == nil {
         allViolations.append("Expected bundled LICENSE and SOURCE.txt tag URL to be resolved")
     }
+    if updater.currentVersion.isEmpty || updater.buildNumber.isEmpty {
+        allViolations.append("Expected UpdaterService currentVersion and buildNumber to be non-empty")
+    }
+    if !updater.canCheckForUpdates {
+        allViolations.append("Expected UpdaterService.canCheckForUpdates == true in idle Settings audit")
+    }
+    if updater.effectiveFeedURLString?.isEmpty ?? true {
+        allViolations.append("Expected UpdaterService feedURL to be configured")
+    }
 
     check("P18_SETTINGS_BUNDLED_1180x760")
 
@@ -1905,15 +1930,35 @@ private func runP18BundledRuntimeAudit(toDirectory dirPath: String, appState: Ap
         colorScheme: .dark,
         width: 1180,
         height: 760,
-        to: dirURL.appendingPathComponent("p18_settings_bundled_dark.png").path
+        to: dirURL.appendingPathComponent("p19_settings_dark.png").path
     )
     renderDebugSnapshot(
         appState: appState,
         colorScheme: .light,
         width: 1180,
         height: 760,
-        to: dirURL.appendingPathComponent("p18_settings_bundled_light.png").path
+        to: dirURL.appendingPathComponent("p19_settings_light.png").path
     )
+
+    // Verify toggling auto-check off disables the auto-download toggle cleanly without shifting layout,
+    // then restore original Sparkle preference cleanly.
+    let hadAutoCheckDefault = UserDefaults.standard.object(forKey: "SUEnableAutomaticChecks") != nil
+    let originalAutoCheck = updater.automaticallyChecksForUpdates
+    updater.automaticallyChecksForUpdates = false
+    try? await Task.sleep(for: .milliseconds(200))
+    check("P19_SETTINGS_AUTOCHECK_OFF_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p19_settings_autocheck_off_dark.png").path
+    )
+    updater.automaticallyChecksForUpdates = originalAutoCheck
+    if !hadAutoCheckDefault {
+        UserDefaults.standard.removeObject(forKey: "SUEnableAutomaticChecks")
+    }
+    try? await Task.sleep(for: .milliseconds(150))
 
     // Verify fallback warning when requesting system under --no-system-mole (or custom with bogus path)
     if appState.launchOptions.noSystemMole {

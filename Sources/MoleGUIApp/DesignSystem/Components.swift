@@ -182,6 +182,7 @@ struct MoleTextField: View {
 struct MoleSwitch: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
     @Binding var isOn: Bool
 
     var body: some View {
@@ -214,6 +215,7 @@ struct MoleSwitch: View {
                     .frame(width: 18, height: 18)
                     .padding(3)
             }
+            .opacity(isEnabled ? 1.0 : 0.42)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("开关")

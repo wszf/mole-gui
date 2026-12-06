@@ -110,6 +110,9 @@ struct LaunchOptions: Sendable {
     let p17IndexDir: String?
     let p18AuditDir: String?
     let noSystemMole: Bool
+    let updateFeedURLOverride: String?
+    let checkForUpdatesOnLaunch: Bool
+    let checkForUpdatesInBackgroundOnLaunch: Bool
     let snapshotWidth: Double
     let snapshotHeight: Double
 
@@ -158,6 +161,7 @@ struct LaunchOptions: Sendable {
         var p17FixtureDir: String?
         var p17IndexDir: String?
         var p18AuditDir: String?
+        let updateDebugHooks = DebugHookConfig.parseUpdateDebugHooks(arguments: arguments, isDebugBuild: true)
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
 
@@ -433,6 +437,9 @@ struct LaunchOptions: Sendable {
             p17IndexDir: p17IndexDir,
             p18AuditDir: p18AuditDir,
             noSystemMole: noSystemMole,
+            updateFeedURLOverride: updateDebugHooks.feedURLOverride,
+            checkForUpdatesOnLaunch: updateDebugHooks.checkForUpdatesOnLaunch,
+            checkForUpdatesInBackgroundOnLaunch: updateDebugHooks.checkForUpdatesInBackgroundOnLaunch,
             snapshotWidth: snapshotWidth,
             snapshotHeight: snapshotHeight
         )
@@ -481,6 +488,9 @@ struct LaunchOptions: Sendable {
             p17IndexDir: nil,
             p18AuditDir: nil,
             noSystemMole: noSystemMole,
+            updateFeedURLOverride: nil,
+            checkForUpdatesOnLaunch: false,
+            checkForUpdatesInBackgroundOnLaunch: false,
             snapshotWidth: 1180,
             snapshotHeight: 760
         )

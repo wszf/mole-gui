@@ -12,7 +12,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 PageHeaderView(
                     title: "偏好设置",
-                    subtitle: "自定义外观主题、Mole 运行时来源与安全保护策略说明"
+                    subtitle: "自定义外观主题、软件更新、Mole 运行时来源与安全保护策略说明"
                 ) {
                     Button {
                         Task { await appState.refreshBinaryInfo(forceReprepare: true) }
@@ -40,6 +40,9 @@ struct SettingsView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+
+                // Stage p19: Software Update Card (Sparkle 2)
+                softwareUpdateCard(palette: palette)
 
                 // Stage p18: Mole CLI Runtime Configuration Card
                 moleRuntimeConfigCard(palette: palette)
@@ -199,6 +202,155 @@ struct SettingsView: View {
         }
         .onAppear {
             appState.refreshDiskIndexes()
+            appState.updaterService.refreshStatus()
+        }
+    }
+
+    // MARK: - Stage p19: Software Update Card (Sparkle 2)
+
+    private func softwareUpdateCard(palette: MolePalette) -> some View {
+        let updater = appState.updaterService
+        let autoCheckEnabled = updater.automaticallyChecksForUpdates
+
+        return GlassCard(padding: 20, cornerRadius: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                // Header: Title + Check Now Button
+                HStack(alignment: .center, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(palette.accentCyan)
+                        Text("软件更新")
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+
+                    Text(autoCheckEnabled ? "每日自动检查" : "仅手动检查")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(autoCheckEnabled ? palette.safe : palette.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule().fill(autoCheckEnabled ? palette.safe.opacity(0.15) : palette.bgSubtleSurface)
+                        )
+                        .fixedSize()
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        updater.checkForUpdates()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if updater.isCheckingForUpdates {
+                                MoleSpinner(size: 11)
+                                Text("正在检查…")
+                            } else {
+                                Image(systemName: "arrow.down.circle")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                Text("立即检查更新")
+                            }
+                        }
+                    }
+                    .buttonStyle(PrimaryGradientButtonStyle())
+                    .disabled(updater.isCheckButtonDisabled)
+                    .fixedSize()
+                }
+
+                // Current version + Last check timestamp strip
+                HStack(spacing: 16) {
+                    HStack(spacing: 6) {
+                        Text("当前版本")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        Text(updater.formattedVersion)
+                            .font(.system(size: 12, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textPrimary)
+                            .textSelection(.enabled)
+                    }
+
+                    Rectangle()
+                        .fill(palette.cardBorder)
+                        .frame(width: 1, height: 14)
+
+                    HStack(spacing: 6) {
+                        Text("上次检查时间")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        Text(updater.formattedLastCheckDate)
+                            .font(.system(size: 12, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textPrimary)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(palette.bgSubtleSurface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(palette.cardBorder, lineWidth: 1)
+                        )
+                )
+
+                // Toggle 1: Automatic checks
+                HStack(alignment: .center, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("自动检查更新")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text("每天自动检查一次新版本，发现更新时提示下载安装。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    MoleSwitch(
+                        isOn: Binding(
+                            get: { updater.automaticallyChecksForUpdates },
+                            set: { updater.automaticallyChecksForUpdates = $0 }
+                        )
+                    )
+                }
+
+                Divider().overlay(palette.cardBorder)
+
+                // Toggle 2: Automatic download & install (disabled while Toggle 1 is off)
+                HStack(alignment: .center, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("自动下载并安装更新")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(autoCheckEnabled ? palette.textPrimary : palette.textMuted)
+                        Text("在后台自动下载新版本并在退出或重启 MoleGUI 时完成更新。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(autoCheckEnabled ? palette.textSecondary : palette.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    MoleSwitch(
+                        isOn: Binding(
+                            get: { updater.automaticallyDownloadsUpdates },
+                            set: { updater.automaticallyDownloadsUpdates = $0 }
+                        )
+                    )
+                    .disabled(!autoCheckEnabled)
+                }
+
+                // Verification note
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.safe)
+                    Text("更新通过 EdDSA 签名校验，来源 GitHub Releases")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textMuted)
+                }
+                .padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

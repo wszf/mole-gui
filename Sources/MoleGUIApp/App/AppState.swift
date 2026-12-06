@@ -64,6 +64,7 @@ final class AppState {
     var smartDeleteLastCandidate: SmartDeleteCandidate?
 
     let loginItemService: LoginItemService
+    let updaterService: UpdaterService
     let smartDeletePanelController = SmartDeletePanelController()
     private let smartDeleteWatcher: SmartDeleteWatcherEngine
     private var smartDeleteLifecycleTask: Task<Void, Never>?
@@ -145,6 +146,7 @@ final class AppState {
         let ignoredSet = Set(savedIgnored.map { $0.lowercased() })
         self.smartDeleteIgnoredBundleIDs = ignoredSet
         self.loginItemService = LoginItemService()
+        self.updaterService = UpdaterService(launchOptions: launchOptions)
 
         var watchDirs = [
             "/Applications",
@@ -243,6 +245,9 @@ final class AppState {
         self.analyzeStore.onIndexStorageChanged = { [weak self] in
             self?.refreshDiskIndexes()
         }
+        self.updaterService.onWillRelaunch = { [weak self] in
+            self?.cancelAllTasks()
+        }
         #if DEBUG
         self.analyzeStore.debugForceReduceMotion = launchOptions.forceReduceMotion
         self.analyzeStore.persistsLastDirectory = !launchOptions.isAutomatedDebugRun
@@ -257,6 +262,9 @@ final class AppState {
     }
 
     func cancelAllTasks() {
+        #if DEBUG
+        updaterService.cancelDebugLaunchUpdateCheck()
+        #endif
         candidateProbeTask?.cancel()
         candidateProbeTask = nil
         diskIndexRefreshTask?.cancel()
@@ -298,13 +306,22 @@ final class AppState {
             ? NSColor(calibratedRed: 7.0 / 255.0, green: 3.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0)
             : NSColor(calibratedRed: 244.0 / 255.0, green: 246.0 / 255.0, blue: 251.0 / 255.0, alpha: 1.0)
         for window in NSApp?.windows ?? [] {
-            window.backgroundColor = bg
+            if window is NSPanel { continue }
+            let className = String(describing: type(of: window))
+            if className.hasPrefix("SU") || className.hasPrefix("SPU") { continue }
+            if window.titleVisibility == .hidden {
+                window.backgroundColor = bg
+            }
         }
     }
 
     func bootstrap() async {
         applyWindowAppearance()
         loginItemService.refreshStatus()
+        updaterService.refreshStatus()
+        #if DEBUG
+        updaterService.scheduleDebugLaunchUpdateCheckIfNeeded(launchOptions: launchOptions)
+        #endif
 
         await configureSmartDeleteWatcherHandlers()
         if smartDeleteEnabled {

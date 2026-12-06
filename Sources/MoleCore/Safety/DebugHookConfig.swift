@@ -37,6 +37,85 @@ public enum DebugHookConfig: Sendable {
         return 0
     }
 
+    /// Parsed DEBUG-only Sparkle e2e hook arguments.
+    /// Always empty/disabled when `isDebugBuild` is `false` (Release builds).
+    public struct UpdateDebugHookOptions: Sendable, Equatable {
+        public let feedURLOverride: String?
+        public let checkForUpdatesOnLaunch: Bool
+        public let checkForUpdatesInBackgroundOnLaunch: Bool
+
+        public init(
+            feedURLOverride: String? = nil,
+            checkForUpdatesOnLaunch: Bool = false,
+            checkForUpdatesInBackgroundOnLaunch: Bool = false
+        ) {
+            self.feedURLOverride = feedURLOverride
+            self.checkForUpdatesOnLaunch = checkForUpdatesOnLaunch
+            self.checkForUpdatesInBackgroundOnLaunch = checkForUpdatesInBackgroundOnLaunch
+        }
+    }
+
+    /// Parses DEBUG-only Sparkle e2e launch arguments:
+    /// - `-MoleGUIFeedURL <url>` (only `http`, `https`, or `file` URLs)
+    /// - `-MoleGUICheckForUpdatesOnLaunch`
+    /// - `-MoleGUICheckForUpdatesInBackgroundOnLaunch`
+    ///
+    /// When `isDebugBuild` is `false` (Release), all arguments are ignored unconditionally.
+    public static func parseUpdateDebugHooks(
+        arguments: [String],
+        isDebugBuild: Bool
+    ) -> UpdateDebugHookOptions {
+        guard isDebugBuild else {
+            return UpdateDebugHookOptions()
+        }
+        var feedURLOverride: String?
+        var checkOnLaunch = false
+        var checkInBackgroundOnLaunch = false
+
+        var idx = 0
+        while idx < arguments.count {
+            let arg = arguments[idx]
+            if arg == "-MoleGUIFeedURL", idx + 1 < arguments.count {
+                feedURLOverride = validatedFeedURLOverride(arguments[idx + 1])
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUICheckForUpdatesOnLaunch" {
+                checkOnLaunch = true
+                idx += 1
+                continue
+            }
+            if arg == "-MoleGUICheckForUpdatesInBackgroundOnLaunch" {
+                checkInBackgroundOnLaunch = true
+                idx += 1
+                continue
+            }
+            idx += 1
+        }
+
+        return UpdateDebugHookOptions(
+            feedURLOverride: feedURLOverride,
+            checkForUpdatesOnLaunch: checkOnLaunch,
+            checkForUpdatesInBackgroundOnLaunch: checkInBackgroundOnLaunch
+        )
+    }
+
+    /// Validates a DEBUG feed URL override string (allows `http`, `https`, and `file` schemes).
+    public static func validatedFeedURLOverride(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" || scheme == "file" else {
+            return nil
+        }
+        if (scheme == "http" || scheme == "https"), (url.host ?? "").isEmpty {
+            return nil
+        }
+        return trimmed
+    }
+
     /// Returns true if a fixture directory or filename carries an explicit MoleGUI fixture safety marker.
     public static func hasFixtureSafetyMarker(_ name: String) -> Bool {
         name.contains("molegui-clean-fixture")
