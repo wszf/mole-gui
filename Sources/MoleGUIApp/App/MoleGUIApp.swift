@@ -97,6 +97,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p11TrafficAuditDir != nil
             || state.launchOptions.p12AnalyzeAuditDir != nil
             || state.launchOptions.p13AuditDir != nil
+            || state.launchOptions.p14AuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -135,7 +136,10 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p13Dir = appState.launchOptions.p13AuditDir,
+    if let p14Dir = appState.launchOptions.p14AuditDir,
+       let fixtureDir = appState.launchOptions.p14FixtureDir {
+        await runP14NativeScannerAudit(toDirectory: p14Dir, fixtureDir: fixtureDir, appState: appState)
+    } else if let p13Dir = appState.launchOptions.p13AuditDir,
        let fixtureDir = appState.launchOptions.p13FixtureDir {
         await runP13DestructiveConfirmAudit(toDirectory: p13Dir, fixtureDir: fixtureDir, appState: appState)
     } else if let p12Dir = appState.launchOptions.p12AnalyzeAuditDir,
@@ -1184,6 +1188,141 @@ private func runP13DestructiveConfirmAudit(
     exit(allViolations.isEmpty ? 0 : 3)
 }
 
+/// Stage p14 DEBUG-only live layout-invariant verification & screenshot capture
+/// for the Native Swift Disk Scanner (strictly read-only against ~/Scratch/molegui-p14-fixture).
+@MainActor
+private func runP14NativeScannerAudit(
+    toDirectory dirPath: String,
+    fixtureDir: String,
+    appState: AppState
+) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let shotsDir = dirURL.appendingPathComponent("screenshots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    func check(_ label: String) {
+        let v = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: v)
+        logLines.append(v.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(v.joined(separator: "; "))")
+    }
+
+    // 1. Scan isolated dummy fixture directory via real Native Swift Scanner (read-only)
+    appState.selectedPage = .analyze
+    appState.analyzeStore.jumpToRoot(fixtureDir)
+    let scanDeadline = Date().addingTimeInterval(15.0)
+    while (appState.analyzeStore.isScanning || appState.analyzeStore.snapshot == nil) && Date() < scanDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P14_ALLOCATED_1180x760")
+
+    guard let allocSnap = appState.analyzeStore.snapshot, allocSnap.isNativeScan, !allocSnap.entries.isEmpty else {
+        logLines.append("ERROR: Native fixture scan failed or empty (err=\(appState.analyzeStore.errorMessage ?? "nil"))")
+        try? logLines.joined(separator: "\n").write(to: dirURL.appendingPathComponent("p14-audit.log"), atomically: true, encoding: .utf8)
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    logLines.append(
+        "NATIVE_SCAN: entries=\(allocSnap.entries.count) alloc=\(allocSnap.totalSize) apparent=\(allocSnap.totalApparentSize ?? -1) files=\(allocSnap.totalFileCount ?? -1) unreadable=\(allocSnap.totalUnreadableCount) status=\(allocSnap.scanStatus.rawValue)"
+    )
+
+    // Select top entry for informative inspector strip
+    appState.analyzeStore.selectedEntry = allocSnap.entries.first
+    try? await Task.sleep(for: .milliseconds(250))
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p14_measure_allocated_dark.png").path
+    )
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p14_measure_allocated_light.png").path
+    )
+
+    // Check compact 1100x640 window layout invariants
+    if let window {
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(300))
+        check("P14_ALLOCATED_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    // 2. Switch to File Count mode (instantaneous, zero re-scan)
+    appState.analyzeStore.setMeasureMode(.fileCount)
+    appState.analyzeStore.selectedEntry = appState.analyzeStore.snapshot?.entries.first
+    try? await Task.sleep(for: .milliseconds(300))
+    check("P14_FILE_COUNT_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p14_measure_count_dark.png").path
+    )
+
+    // 3. Switch to Apparent Size mode (verify sparse file ranking)
+    appState.analyzeStore.setMeasureMode(.apparent)
+    if let topApparent = appState.analyzeStore.snapshot?.entries.first {
+        logLines.append("APPARENT_TOP: \(topApparent.name) apparent=\(topApparent.apparentSize ?? -1) alloc=\(topApparent.size)")
+    }
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P14_APPARENT_1180x760")
+
+    // 4. Open Unreadable Paths Sheet (reproducing incomplete totals + unreadable list)
+    appState.analyzeStore.setMeasureMode(.allocated)
+    appState.analyzeStore.showingUnreadablePathsSheet = true
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P14_INCOMPLETE_SHEET_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p14_incomplete_dark.png").path
+    )
+    appState.analyzeStore.showingUnreadablePathsSheet = false
+    try? await Task.sleep(for: .milliseconds(200))
+    check("P14_AFTER_SHEET_CLOSE_1180x760")
+
+    if let window {
+        _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p14_live_theme_dark.png").path)
+    }
+
+    let summary = allViolations.isEmpty
+        ? "P14_AUDIT_PASSED (0 layout/traffic-light violations across allocated/apparent/count/incomplete states)"
+        : "P14_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p14-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
 /// Renders the exact live SwiftUI MainWindowView hierarchy (sidebar + detail + optional confirmation sheet)
 /// at 2x Retina using ImageRenderer so screenshots work even when macOS Screen Recording blocks `screencapture`.
 private struct DebugSnapshotCanvas: View {
@@ -1269,6 +1408,22 @@ private struct DebugSnapshotCanvas: View {
                     homeDirectory: appState.analyzeStore.pathValidator.homeDirectory,
                     onCancel: {},
                     onConfirmPermanentDelete: {}
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.5), radius: 30, x: 0, y: 14)
+            } else if appState.analyzeStore.showingUnreadablePathsSheet {
+                Color.black.opacity(0.42)
+                UnreadablePathsSheet(
+                    rootPath: appState.analyzeStore.snapshot?.path ?? appState.analyzeStore.currentPath ?? "/",
+                    unreadablePaths: appState.analyzeStore.snapshot?.unreadablePaths ?? [],
+                    totalUnreadableCount: appState.analyzeStore.snapshot?.totalUnreadableCount ?? 0,
+                    skippedCloudCount: appState.analyzeStore.snapshot?.skippedCloudCount ?? 0,
+                    onOpenFullDiskAccessSettings: {},
+                    onClose: {}
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(

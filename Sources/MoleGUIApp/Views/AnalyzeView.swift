@@ -98,6 +98,7 @@ struct AnalyzeView: View {
         let palette = MolePalette(colorScheme: colorScheme)
         let store = appState.analyzeStore
         let snapshot = store.snapshot
+        let effectiveMode = store.effectiveMeasureMode
         let scrollResetToken = OperationPageScrollToken.analyze(
             showsProgress: store.showsOperationProgressStage,
             removalResultID: store.removalResult?.id,
@@ -108,7 +109,7 @@ struct AnalyzeView: View {
             // Pinned Page Header (p10 invariant: never scrolls out of viewport)
             PageHeaderView(
                 title: "磁盘空间分析",
-                subtitle: "双击目录深入分析；悬停或选中项目按空格键（或右键）标记待删除"
+                subtitle: "原生并发引擎扫描目录空间；双击目录深入分析，空格键或右键标记待删除"
             ) {
                 if store.markedCount > 0 && !store.showsOperationProgressStage {
                     Button {
@@ -141,14 +142,11 @@ struct AnalyzeView: View {
                     .fixedSize()
                 }
 
-                MoleSegmentedPicker(options: DisplayMode.allCases, selection: $displayMode)
-                    .fixedSize()
-
                 if store.isScanning {
                     Button {
                         store.cancelScanOnly()
                     } label: {
-                        Label("取消", systemImage: "xmark")
+                        Label("取消扫描", systemImage: "xmark")
                     }
                     .buttonStyle(SecondaryGlassButtonStyle())
                     .fixedSize()
@@ -197,6 +195,15 @@ struct AnalyzeView: View {
                             Divider()
                         }
 
+                        if let snapshot, !snapshot.unreadablePaths.isEmpty {
+                            Button {
+                                store.showingUnreadablePathsSheet = true
+                            } label: {
+                                Label("查看不可读路径（\(snapshot.totalUnreadableCount) 处）", systemImage: "exclamationmark.shield")
+                            }
+                            Divider()
+                        }
+
                         Button {
                             appState.openTrashInFinder()
                         } label: {
@@ -220,7 +227,100 @@ struct AnalyzeView: View {
             }
             .padding(.horizontal, 26)
             .padding(.top, 22)
-            .padding(.bottom, 14)
+            .padding(.bottom, 10)
+
+            // Pinned Measure-Mode & View-Mode Control Strip (Stage p14)
+            HStack(spacing: 12) {
+                MoleSegmentedPicker(
+                    options: DiskMeasureMode.allCases,
+                    selection: Binding(
+                        get: { store.measureMode },
+                        set: { store.setMeasureMode($0) }
+                    )
+                )
+                .fixedSize()
+                .help(store.measureMode.shortDescription)
+
+                if let snapshot, snapshot.hasIncompleteTotal {
+                    Button {
+                        if !snapshot.unreadablePaths.isEmpty {
+                            store.showingUnreadablePathsSheet = true
+                        } else {
+                            appState.showToast("部分系统目录受权限保护，无法完整统计")
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            if snapshot.totalUnreadableCount > 0 {
+                                Text("不完整 · \(snapshot.totalUnreadableCount) 处不可读")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            } else {
+                                Text("部分测量")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .lineLimit(1)
+                            }
+                            if !snapshot.unreadablePaths.isEmpty {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9.5, weight: .bold))
+                            }
+                        }
+                        .foregroundStyle(palette.review)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.review.opacity(0.16))
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(palette.review.opacity(0.36), lineWidth: 1)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("点击查看全部无法读取或跳过的路径")
+                } else if let snapshot, snapshot.isNativeScan {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(palette.accentCyan)
+                        if let duration = store.lastNativeScanDuration {
+                            Text(String(format: "原生扫描 · %.2fs", duration))
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        } else {
+                            Text("原生扫描")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(palette.bgSubtleSurface)
+                    )
+                    .fixedSize()
+                } else if let snapshot, snapshot.overview, store.measureMode != .allocated {
+                    Text("全盘概览仅提供实际占用 · 进入目录可切换")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                MoleSegmentedPicker(options: DisplayMode.allCases, selection: $displayMode)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 26)
+            .padding(.bottom, 12)
 
             MoleScrollContainer(resetID: scrollResetToken) {
                 VStack(alignment: .leading, spacing: 16) {
@@ -299,22 +399,46 @@ struct AnalyzeView: View {
                             )
                         }
 
-                        // Partial Scan Honesty Banner
-                        if let snapshot, snapshot.scanStatus != .complete {
+                        // Compact live native scan banner when refreshing over an existing snapshot
+                        if store.isScanning, snapshot != nil, let scanProgress = store.scanProgress {
+                            nativeScanCompactBanner(progress: scanProgress, store: store, palette: palette)
+                        }
+
+                        // Partial / Incomplete Scan Honesty Banner
+                        if let snapshot, snapshot.hasIncompleteTotal {
+                            let totalVal = snapshot.totalMetricValue(for: effectiveMode)
                             HStack(spacing: 10) {
                                 DiagonalStripePattern(stripeColor: palette.textSecondary.opacity(0.5), spacing: 6, lineWidth: 2)
                                     .frame(width: 24, height: 16)
                                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                Text("灰色斜纹块表示因权限或系统保护导致的「部分测量 / 无法测量」目录，其真实占用可能大于已统计值，绝不伪造为 0。")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(
+                                        snapshot.totalUnreadableCount > 0
+                                            ? "统计不完整：有 \(snapshot.totalUnreadableCount) 处路径无法读取或为云端占位（已跳过），真实占用可能大于已统计值。"
+                                            : "灰色斜纹块表示因权限或系统保护导致的「部分测量 / 无法测量」目录，其真实占用可能大于已统计值，绝不伪造为 0。"
+                                    )
                                     .font(.system(size: 12))
                                     .foregroundStyle(palette.textSecondary)
                                     .lineLimit(2)
-                                Spacer()
-                                Text("已统计：\(ByteSizeParser.formatDecimal(snapshot.totalSize))")
+                                }
+                                Spacer(minLength: 8)
+
+                                Text("已统计：\(effectiveMode.format(totalVal, includePlus: true))")
                                     .font(.system(size: 12.5, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(palette.textPrimary)
                                     .fixedSize()
+
+                                if !snapshot.unreadablePaths.isEmpty {
+                                    Button {
+                                        store.showingUnreadablePathsSheet = true
+                                    } label: {
+                                        Label("查看不可读路径 (\(snapshot.totalUnreadableCount))", systemImage: "list.bullet.rectangle")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                    }
+                                    .buttonStyle(SecondaryGlassButtonStyle())
+                                    .fixedSize()
+                                }
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -323,7 +447,7 @@ struct AnalyzeView: View {
                                     .fill(palette.bgCard)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(palette.cardBorder, lineWidth: 1)
+                                            .strokeBorder(palette.review.opacity(0.32), lineWidth: 1)
                                     )
                             )
                         }
@@ -337,24 +461,37 @@ struct AnalyzeView: View {
                         }
 
                         if store.isScanning && snapshot == nil {
-                            GlassCard(padding: 36, cornerRadius: 18) {
-                                VStack(spacing: 14) {
-                                    MoleSpinner(size: 28)
-                                    Text("正在通过 mo analyze --json 扫描目录空间…")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                    FlowingProgressBar()
-                                        .frame(maxWidth: 320)
+                            if let scanProgress = store.scanProgress {
+                                nativeScanHeroProgressCard(progress: scanProgress, store: store, palette: palette)
+                            } else {
+                                GlassCard(padding: 36, cornerRadius: 18) {
+                                    VStack(spacing: 14) {
+                                        MoleSpinner(size: 28)
+                                        Text("正在通过 mo analyze --json 获取全盘概览…")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        FlowingProgressBar()
+                                            .frame(maxWidth: 320)
+                                        Button {
+                                            store.cancelScanOnly()
+                                        } label: {
+                                            Label("取消扫描", systemImage: "xmark")
+                                        }
+                                        .buttonStyle(SecondaryGlassButtonStyle())
+                                        .padding(.top, 4)
+                                    }
+                                    .frame(maxWidth: .infinity)
                                 }
-                                .frame(maxWidth: .infinity)
                             }
                         } else if let snapshot {
+                            let activeTotal = snapshot.totalMetricValue(for: effectiveMode)
                             if displayMode == .treemap {
                                 // Main Treemap Card
                                 GlassCard(padding: 14, cornerRadius: 20) {
                                     VStack(alignment: .leading, spacing: 12) {
                                         TreemapCanvasView(
                                             entries: snapshot.entries,
+                                            measureMode: effectiveMode,
                                             hoveredEntry: $hoveredEntry,
                                             selectedEntry: Binding(
                                                 get: { store.selectedEntry },
@@ -382,12 +519,13 @@ struct AnalyzeView: View {
                                                 appState.showToast(reason)
                                             }
                                         )
-                                        .frame(height: 376)
+                                        .frame(height: 360)
 
                                         // Interactive Tooltip / Inspector Strip
                                         inspectorStrip(
                                             entry: hoveredEntry ?? store.selectedEntry ?? snapshot.entries.first,
-                                            total: snapshot.totalSize,
+                                            total: activeTotal,
+                                            measureMode: effectiveMode,
                                             palette: palette
                                         )
                                     }
@@ -402,7 +540,7 @@ struct AnalyzeView: View {
                                             .font(.system(size: 15, weight: .bold))
                                             .foregroundStyle(palette.textPrimary)
                                         Spacer()
-                                        Text("共 \(snapshot.entries.count) 项 · 已统计 \(ByteSizeParser.formatDecimal(snapshot.totalSize))")
+                                        Text("共 \(snapshot.entries.count) 项 · \(effectiveMode.rawValue) \(effectiveMode.format(activeTotal, includePlus: snapshot.hasIncompleteTotal))")
                                             .font(.system(size: 12))
                                             .monospacedDigit()
                                             .foregroundStyle(palette.textSecondary)
@@ -412,7 +550,13 @@ struct AnalyzeView: View {
 
                                     VStack(spacing: 7) {
                                         ForEach(Array(snapshot.entries.enumerated()), id: \.element.id) { idx, entry in
-                                            analyzeRow(entry: entry, index: idx, total: snapshot.totalSize, palette: palette)
+                                            analyzeRow(
+                                                entry: entry,
+                                                index: idx,
+                                                total: activeTotal,
+                                                measureMode: effectiveMode,
+                                                palette: palette
+                                            )
                                         }
                                     }
                                 }
@@ -431,6 +575,7 @@ struct AnalyzeView: View {
                     isEnabled: appState.selectedPage == .analyze
                         && !store.showingReviewSheet
                         && !store.showingPermanentDeleteSheet
+                        && !store.showingUnreadablePathsSheet
                         && !store.showsOperationProgressStage
                         && appState.pendingConfirmation == nil
                         && !appState.showingEmptyTrashSheet
@@ -497,6 +642,166 @@ struct AnalyzeView: View {
             )
             .preferredColorScheme(appState.appearance.colorScheme)
         }
+        .sheet(
+            isPresented: Binding(
+                get: { !staticSnapshotMode && appState.launchOptions.screenshotPath == nil && store.showingUnreadablePathsSheet },
+                set: { store.showingUnreadablePathsSheet = $0 }
+            )
+        ) {
+            UnreadablePathsSheet(
+                rootPath: store.snapshot?.path ?? store.currentPath ?? "/",
+                unreadablePaths: store.snapshot?.unreadablePaths ?? [],
+                totalUnreadableCount: store.snapshot?.totalUnreadableCount ?? 0,
+                skippedCloudCount: store.snapshot?.skippedCloudCount ?? 0,
+                onOpenFullDiskAccessSettings: {
+                    appState.openFullDiskAccessSettings()
+                },
+                onClose: {
+                    store.showingUnreadablePathsSheet = false
+                }
+            )
+            .preferredColorScheme(appState.appearance.colorScheme)
+        }
+    }
+
+    // MARK: - Native Scan Progress Cards (Stage p14)
+
+    private func nativeScanHeroProgressCard(
+        progress: NativeDiskScanProgress,
+        store: AnalyzeStore,
+        palette: MolePalette
+    ) -> some View {
+        GlassCard(padding: 28, cornerRadius: 20, accentTint: palette.accentCyan) {
+            VStack(spacing: 16) {
+                HStack(spacing: 12) {
+                    MoleSpinner(size: 26)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("正在使用原生并发引擎扫描目录…")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+                        Text(progress.displayCurrentDirectory())
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Text("已用时 \(progress.formattedElapsed)")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textSecondary)
+                }
+
+                FlowingProgressBar()
+
+                HStack(spacing: 12) {
+                    scanStatChip(
+                        title: "已扫描文件",
+                        value: "\(DiskMeasureMode.formatCount(progress.scannedFiles)) 个",
+                        color: palette.accentCyan,
+                        palette: palette
+                    )
+                    scanStatChip(
+                        title: "已扫描目录",
+                        value: "\(DiskMeasureMode.formatCount(progress.scannedDirectories)) 个",
+                        color: palette.accentEnd,
+                        palette: palette
+                    )
+                    scanStatChip(
+                        title: "已统计实际占用",
+                        value: ByteSizeParser.formatDecimal(progress.scannedAllocatedBytes),
+                        color: palette.safe,
+                        palette: palette
+                    )
+                    if progress.unreadableCount > 0 {
+                        scanStatChip(
+                            title: "不可读路径",
+                            value: "\(progress.unreadableCount) 处",
+                            color: palette.review,
+                            palette: palette
+                        )
+                    }
+                }
+
+                HStack {
+                    Text("使用 macOS getattrlistbulk 批量读取 · 自动去重硬链接、跳过云端占位与跨卷边界")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        store.cancelScanOnly()
+                    } label: {
+                        Label("取消扫描", systemImage: "xmark.circle")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .fixedSize()
+                }
+            }
+        }
+    }
+
+    private func nativeScanCompactBanner(
+        progress: NativeDiskScanProgress,
+        store: AnalyzeStore,
+        palette: MolePalette
+    ) -> some View {
+        HStack(spacing: 12) {
+            MoleSpinner(size: 16)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("正在刷新目录扫描 · \(DiskMeasureMode.formatCount(progress.scannedFiles)) 个文件 · \(ByteSizeParser.formatDecimal(progress.scannedAllocatedBytes)) · \(progress.formattedElapsed)")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text(progress.displayCurrentDirectory())
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            Button {
+                store.cancelScanOnly()
+            } label: {
+                Label("取消", systemImage: "xmark")
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            .buttonStyle(SecondaryGlassButtonStyle())
+            .fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.bgCard)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(palette.accentCyan.opacity(0.35), lineWidth: 1)
+                )
+        )
+    }
+
+    private func scanStatChip(title: String, value: String, color: Color, palette: MolePalette) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(palette.bgSubtleSurface)
+        )
     }
 
     // MARK: - Breadcrumbs Bar
@@ -545,13 +850,19 @@ struct AnalyzeView: View {
 
     // MARK: - Inspector Strip
 
-    private func inspectorStrip(entry: AnalyzeEntry?, total: Int64, palette: MolePalette) -> some View {
+    private func inspectorStrip(
+        entry: AnalyzeEntry?,
+        total: Int64,
+        measureMode: DiskMeasureMode,
+        palette: MolePalette
+    ) -> some View {
         let store = appState.analyzeStore
 
         return HStack(spacing: 12) {
             if let entry {
                 let markState = store.markState(for: entry)
                 let refusal = markState.isMarked ? nil : store.refusalReason(for: entry)
+                let entryMetric = entry.metricValue(for: measureMode)
 
                 Image(systemName: entry.isAggregate ? "square.stack.3d.down.right.fill" : (entry.isDir ? "folder.fill" : "doc.fill"))
                     .foregroundStyle(markState.isMarked ? palette.review : palette.accentCyan)
@@ -597,22 +908,30 @@ struct AnalyzeView: View {
                         }
                     }
 
-                    Text(entry.isAggregate ? (refusal ?? "多个较小项目的汇总块，不可直接标记删除") : entry.path)
-                        .font(.system(size: 11.5, design: entry.isAggregate ? .default : .monospaced))
-                        .foregroundStyle(palette.textMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    if let apparent = entry.apparentSize, let files = entry.fileCount {
+                        Text("实际占用 \(ByteSizeParser.formatDecimal(entry.size)) · 文件大小 \(ByteSizeParser.formatDecimal(apparent)) · \(DiskMeasureMode.formatCount(files)) 个文件")
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    } else {
+                        Text(entry.isAggregate ? (refusal ?? "多个较小项目的汇总块，不可直接标记删除") : entry.path)
+                            .font(.system(size: 11.5, design: entry.isAggregate ? .default : .monospaced))
+                            .foregroundStyle(palette.textMuted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
 
                 Spacer(minLength: 8)
 
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(entry.scanStatus == .unavailable ? "无法测量" : ByteSizeParser.formatDecimal(entry.size))
+                    Text(entry.scanStatus == .unavailable ? "无法测量" : measureMode.format(entryMetric))
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(palette.textPrimary)
-                    if total > 0 && entry.size > 0 {
-                        let pct = Double(entry.size) / Double(total) * 100
+                    if total > 0 && entryMetric > 0 {
+                        let pct = Double(entryMetric) / Double(total) * 100
                         Text(String(format: "占比 %.1f%%", pct))
                             .font(.system(size: 11))
                             .monospacedDigit()
@@ -699,14 +1018,21 @@ struct AnalyzeView: View {
 
     // MARK: - List Row
 
-    private func analyzeRow(entry: AnalyzeEntry, index: Int, total: Int64, palette: MolePalette) -> some View {
+    private func analyzeRow(
+        entry: AnalyzeEntry,
+        index: Int,
+        total: Int64,
+        measureMode: DiskMeasureMode,
+        palette: MolePalette
+    ) -> some View {
         let store = appState.analyzeStore
         let markState = store.markState(for: entry)
         let isMarked = markState.isMarked
         let refusal = isMarked ? nil : store.refusalReason(for: entry)
         let isSelected = store.selectedEntry?.id == entry.id
         let isHovered = hoveredEntry?.id == entry.id
-        let share = (total > 0 && entry.size > 0) ? Double(entry.size) / Double(total) : 0
+        let entryMetric = entry.metricValue(for: measureMode)
+        let share = (total > 0 && entryMetric > 0) ? Double(entryMetric) / Double(total) : 0
         let barColor: Color = isMarked
             ? palette.review
             : (entry.scanStatus == .unavailable ? Color.gray : palette.chartColor(at: index))
@@ -820,11 +1146,11 @@ struct AnalyzeView: View {
                 .frame(width: 90, height: 6)
             }
 
-            Text(entry.scanStatus == .unavailable ? "无法测量" : ByteSizeParser.formatDecimal(entry.size))
+            Text(entry.scanStatus == .unavailable ? "无法测量" : measureMode.format(entryMetric))
                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(entry.scanStatus == .unavailable ? palette.textMuted : palette.textPrimary)
-                .frame(width: 88, alignment: .trailing)
+                .frame(width: 104, alignment: .trailing)
 
             Button {
                 TerminalHandoff.revealInFinder(path: entry.path)

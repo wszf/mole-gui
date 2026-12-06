@@ -6,6 +6,7 @@ struct TreemapCanvasView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let entries: [AnalyzeEntry]
+    var measureMode: DiskMeasureMode = .allocated
     @Binding var hoveredEntry: AnalyzeEntry?
     @Binding var selectedEntry: AnalyzeEntry?
     let markStateProvider: (AnalyzeEntry) -> AnalyzeMarkState
@@ -24,7 +25,7 @@ struct TreemapCanvasView: View {
             let validSize = geo.size.width.isFinite && geo.size.height.isFinite
                 && geo.size.width > 2 && geo.size.height > 2
             let bounds = validSize ? CGRect(origin: .zero, size: geo.size) : .zero
-            let tiles = validSize ? SquarifiedTreemap.layout(entries: entries, in: bounds, maxTiles: 40) : []
+            let tiles = validSize ? SquarifiedTreemap.layout(entries: entries, in: bounds, maxTiles: 40, measureMode: measureMode) : []
 
             ZStack(alignment: .topLeading) {
                 ForEach(tiles) { tile in
@@ -144,7 +145,11 @@ struct TreemapCanvasView: View {
                                 .foregroundStyle(.white.opacity(0.85))
                         } else {
                             HStack(spacing: 5) {
-                                Text(ByteSizeParser.formatDecimal(tile.entry.size))
+                                let metricVal = tile.entry.metricValue(for: measureMode)
+                                let metricText = w > 120
+                                    ? measureMode.format(metricVal)
+                                    : measureMode.formatCompact(metricVal)
+                                Text(metricText)
                                     .font(.system(size: w > 140 ? 12.5 : 11, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.white.opacity(0.94))

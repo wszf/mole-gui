@@ -88,6 +88,8 @@ extension AnalyzeStore {
 
     func invalidateAllCacheAndRefreshIfNeeded() {
         cache.removeAll()
+        nativeTrees.removeAll()
+        nativeTreeOrder.removeAll()
         if snapshot != nil && !isScanning && !isRemoving {
             scan(path: currentPath, forceRefresh: true)
         }
@@ -349,6 +351,14 @@ extension AnalyzeStore {
         )
         for key in keysToDrop {
             cache.removeValue(forKey: key)
+        }
+        let treeKeysToDrop = AnalyzeMarkSession.affectedCacheKeys(
+            for: affectedPaths,
+            existingCacheKeys: Set(nativeTrees.keys)
+        )
+        for key in treeKeysToDrop {
+            nativeTrees.removeValue(forKey: key)
+            nativeTreeOrder.removeAll { $0 == key }
         }
     }
 }

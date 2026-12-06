@@ -105,6 +105,8 @@ public struct NativeDiskScanTree: Sendable {
         public var apparentBytes: Int64
         public var fileCount: Int64
         public var scanStatus: ScanStatus
+        public var firstChild: Int32
+        public var nextSibling: Int32
 
         public init(
             parent: Int32,
@@ -113,7 +115,9 @@ public struct NativeDiskScanTree: Sendable {
             allocatedBytes: Int64 = 0,
             apparentBytes: Int64 = 0,
             fileCount: Int64 = 0,
-            scanStatus: ScanStatus = .complete
+            scanStatus: ScanStatus = .complete,
+            firstChild: Int32 = -1,
+            nextSibling: Int32 = -1
         ) {
             self.parent = parent
             self.name = name
@@ -122,6 +126,8 @@ public struct NativeDiskScanTree: Sendable {
             self.apparentBytes = apparentBytes
             self.fileCount = fileCount
             self.scanStatus = scanStatus
+            self.firstChild = firstChild
+            self.nextSibling = nextSibling
         }
 
         public func metricValue(for mode: DiskMeasureMode) -> Int64 {
@@ -136,7 +142,6 @@ public struct NativeDiskScanTree: Sendable {
     public let rootPath: String
     public let rootDevice: UInt64
     public let nodes: [Node]
-    public let childrenByParent: [Int32: [Int32]]
     public let unreadablePaths: [UnreadableScanPath]
     public let totalUnreadableCount: Int
     public let skippedCloudCount: Int
@@ -164,7 +169,6 @@ public struct NativeDiskScanTree: Sendable {
         rootPath: String,
         rootDevice: UInt64,
         nodes: [Node],
-        childrenByParent: [Int32: [Int32]],
         unreadablePaths: [UnreadableScanPath],
         totalUnreadableCount: Int,
         skippedCloudCount: Int,
@@ -179,7 +183,6 @@ public struct NativeDiskScanTree: Sendable {
         self.rootPath = Self.normalizePath(rootPath)
         self.rootDevice = rootDevice
         self.nodes = nodes
-        self.childrenByParent = childrenByParent
         self.unreadablePaths = unreadablePaths
         self.totalUnreadableCount = max(totalUnreadableCount, unreadablePaths.count)
         self.skippedCloudCount = skippedCloudCount
@@ -190,6 +193,17 @@ public struct NativeDiskScanTree: Sendable {
         self.totalApparentBytes = totalApparentBytes
         self.scanDuration = scanDuration
         self.usedBulkAPI = usedBulkAPI
+    }
+
+    public func childIndices(of parentIndex: Int32) -> [Int32] {
+        guard parentIndex >= 0, Int(parentIndex) < nodes.count else { return [] }
+        var result: [Int32] = []
+        var cursor = nodes[Int(parentIndex)].firstChild
+        while cursor >= 0, Int(cursor) < nodes.count {
+            result.append(cursor)
+            cursor = nodes[Int(cursor)].nextSibling
+        }
+        return result
     }
 
     public static func normalizePath(_ raw: String) -> String {
@@ -226,11 +240,16 @@ public struct NativeDiskScanTree: Sendable {
         var current: Int32 = 0
         for part in relative.split(separator: "/") {
             let name = String(part)
-            guard let childIDs = childrenByParent[current],
-                  let match = childIDs.first(where: { nodes[Int($0)].name == name })
-            else {
-                return nil
+            var found: Int32?
+            var cursor = nodes[Int(current)].firstChild
+            while cursor >= 0, Int(cursor) < nodes.count {
+                if nodes[Int(cursor)].name == name {
+                    found = cursor
+                    break
+                }
+                cursor = nodes[Int(cursor)].nextSibling
             }
+            guard let match = found else { return nil }
             current = match
         }
         return current
@@ -279,7 +298,7 @@ public struct NativeDiskScanTree: Sendable {
         let dirNode = nodes[Int(dirIndex)]
         guard dirNode.isDir else { return nil }
 
-        let childIndices = childrenByParent[dirIndex] ?? []
+        let childIndices = childIndices(of: dirIndex)
         let sortedIndices = childIndices.sorted { lhsIdx, rhsIdx in
             let l = nodes[Int(lhsIdx)]
             let r = nodes[Int(rhsIdx)]
@@ -487,9 +506,11 @@ public struct LiveNativeDiskScanner: NativeDiskScanning {
 
         func cancel() {
             cancelFlag.withLock { $0 = true }
-            condition.lock()
-            condition.broadcast()
-            condition.unlock()
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                condition.lock()
+                condition.broadcast()
+                condition.unlock()
+            }
         }
 
         func seed(rootID: Int32, rootPath: String) {
@@ -587,7 +608,6 @@ public struct LiveNativeDiskScanner: NativeDiskScanning {
                 rootPath: normalizedRoot,
                 rootDevice: rootDevice,
                 nodes: [rootNode],
-                childrenByParent: [:],
                 unreadablePaths: [unreadable],
                 totalUnreadableCount: 1,
                 skippedCloudCount: 1,
@@ -880,14 +900,42 @@ public struct LiveNativeDiskScanner: NativeDiskScanning {
             throw CancellationError()
         }
 
-        // Bottom-up O(N) rollup & children index build.
+        // Bottom-up O(N) rollup & intrusive sibling link build (zero array duplication, zero per-dir heap arrays).
         // Invariant: every child is appended strictly after its parent (`parent < child`),
         // so iterating in reverse rolls up all subtrees in a single pass with zero recursion.
-        let finalState = stateLock.withLock { $0 }
-        var nodes = finalState.nodes
-        var childrenByParent: [Int32: [Int32]] = [:]
-        childrenByParent.reserveCapacity(Int(finalState.scannedDirectories))
+        let extracted: (
+            nodes: [NativeDiskScanTree.Node],
+            unreadablePaths: [UnreadableScanPath],
+            totalUnreadableCount: Int,
+            skippedCloudCount: Int,
+            hardLinkDuplicatesSkipped: Int,
+            scannedFiles: Int64,
+            scannedDirectories: Int64,
+            scannedAllocatedBytes: Int64,
+            scannedApparentBytes: Int64,
+            usedBulkAPI: Bool
+        ) = stateLock.withLock { state in
+            var movedNodes: [NativeDiskScanTree.Node] = []
+            swap(&movedNodes, &state.nodes)
+            var movedUnreadable: [UnreadableScanPath] = []
+            swap(&movedUnreadable, &state.unreadablePaths)
+            // Immediately release hard-link dedup set before rollup
+            state.seenHardLinks.removeAll(keepingCapacity: false)
+            return (
+                movedNodes,
+                movedUnreadable,
+                state.totalUnreadableCount,
+                state.skippedCloudCount,
+                state.hardLinkDuplicatesSkipped,
+                state.scannedFiles,
+                state.scannedDirectories,
+                state.scannedAllocatedBytes,
+                state.scannedApparentBytes,
+                state.usedBulkAPI
+            )
+        }
 
+        var nodes = extracted.nodes
         if nodes.count > 1 {
             for idx in stride(from: nodes.count - 1, through: 1, by: -1) {
                 let child = nodes[idx]
@@ -899,7 +947,9 @@ public struct LiveNativeDiskScanner: NativeDiskScanning {
                     if child.scanStatus != .complete && nodes[parentIdx].scanStatus == .complete {
                         nodes[parentIdx].scanStatus = .partial
                     }
-                    childrenByParent[child.parent, default: []].append(Int32(idx))
+                    // Prepend into intrusive linked list (since idx iterates descending, order is preserved ascending)
+                    nodes[idx].nextSibling = nodes[parentIdx].firstChild
+                    nodes[parentIdx].firstChild = Int32(idx)
                 }
             }
         }
@@ -908,12 +958,12 @@ public struct LiveNativeDiskScanner: NativeDiskScanning {
         progressContinuation.yield(
             NativeDiskScanProgress(
                 rootPath: normalizedRoot,
-                scannedFiles: finalState.scannedFiles,
-                scannedDirectories: finalState.scannedDirectories,
-                scannedAllocatedBytes: nodes.first?.allocatedBytes ?? finalState.scannedAllocatedBytes,
-                scannedApparentBytes: nodes.first?.apparentBytes ?? finalState.scannedApparentBytes,
-                unreadableCount: finalState.totalUnreadableCount,
-                skippedCloudCount: finalState.skippedCloudCount,
+                scannedFiles: extracted.scannedFiles,
+                scannedDirectories: extracted.scannedDirectories,
+                scannedAllocatedBytes: nodes.first?.allocatedBytes ?? extracted.scannedAllocatedBytes,
+                scannedApparentBytes: nodes.first?.apparentBytes ?? extracted.scannedApparentBytes,
+                unreadableCount: extracted.totalUnreadableCount,
+                skippedCloudCount: extracted.skippedCloudCount,
                 currentDirectory: normalizedRoot,
                 elapsed: duration,
                 isHeartbeat: false
@@ -924,17 +974,16 @@ public struct LiveNativeDiskScanner: NativeDiskScanning {
             rootPath: normalizedRoot,
             rootDevice: rootDevice,
             nodes: nodes,
-            childrenByParent: childrenByParent,
-            unreadablePaths: finalState.unreadablePaths,
-            totalUnreadableCount: finalState.totalUnreadableCount,
-            skippedCloudCount: finalState.skippedCloudCount,
-            hardLinkDuplicatesSkipped: finalState.hardLinkDuplicatesSkipped,
-            totalFiles: nodes.first?.fileCount ?? finalState.scannedFiles,
-            totalDirectories: finalState.scannedDirectories,
-            totalAllocatedBytes: nodes.first?.allocatedBytes ?? finalState.scannedAllocatedBytes,
-            totalApparentBytes: nodes.first?.apparentBytes ?? finalState.scannedApparentBytes,
+            unreadablePaths: extracted.unreadablePaths,
+            totalUnreadableCount: extracted.totalUnreadableCount,
+            skippedCloudCount: extracted.skippedCloudCount,
+            hardLinkDuplicatesSkipped: extracted.hardLinkDuplicatesSkipped,
+            totalFiles: nodes.first?.fileCount ?? extracted.scannedFiles,
+            totalDirectories: extracted.scannedDirectories,
+            totalAllocatedBytes: nodes.first?.allocatedBytes ?? extracted.scannedAllocatedBytes,
+            totalApparentBytes: nodes.first?.apparentBytes ?? extracted.scannedApparentBytes,
             scanDuration: duration,
-            usedBulkAPI: finalState.usedBulkAPI
+            usedBulkAPI: extracted.usedBulkAPI
         )
     }
 

@@ -99,6 +99,8 @@ struct LaunchOptions: Sendable {
     let p12AnalyzeFixtureDir: String?
     let p13AuditDir: String?
     let p13FixtureDir: String?
+    let p14AuditDir: String?
+    let p14FixtureDir: String?
     let snapshotWidth: Double
     let snapshotHeight: Double
 
@@ -136,6 +138,8 @@ struct LaunchOptions: Sendable {
         var p12AnalyzeFixtureDir: String?
         var p13AuditDir: String?
         var p13FixtureDir: String?
+        var p14AuditDir: String?
+        var p14FixtureDir: String?
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
 
@@ -307,6 +311,16 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIP14AuditDir", idx + 1 < arguments.count {
+                p14AuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIP14FixtureDir", idx + 1 < arguments.count {
+                p14FixtureDir = DebugHookConfig.validatedExtraWatchDirectory(arguments[idx + 1])
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
                 if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
                     snapshotWidth = w
@@ -350,6 +364,8 @@ struct LaunchOptions: Sendable {
             p12AnalyzeFixtureDir: p12AnalyzeFixtureDir,
             p13AuditDir: p13AuditDir,
             p13FixtureDir: p13FixtureDir,
+            p14AuditDir: p14AuditDir,
+            p14FixtureDir: p14FixtureDir,
             snapshotWidth: snapshotWidth,
             snapshotHeight: snapshotHeight
         )
@@ -387,6 +403,8 @@ struct LaunchOptions: Sendable {
             p12AnalyzeFixtureDir: nil,
             p13AuditDir: nil,
             p13FixtureDir: nil,
+            p14AuditDir: nil,
+            p14FixtureDir: nil,
             snapshotWidth: 1180,
             snapshotHeight: 760
         )
@@ -413,6 +431,7 @@ struct LaunchOptions: Sendable {
             || p11TrafficAuditDir != nil
             || p12AnalyzeAuditDir != nil
             || p13AuditDir != nil
+            || p14AuditDir != nil
         #else
         return false
         #endif

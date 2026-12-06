@@ -440,12 +440,15 @@ final class CleanStore {
 @Observable
 final class AnalyzeStore {
     let runner: MoleRunning
+    let nativeScanner: NativeDiskScanning
     let trashExecutor: AnalyzeTrashExecuting
     let permanentDeleteExecutor: AnalyzePermanentDeleting
     let trashRestorer: AnalyzeTrashRestoring
     let pathValidator: AnalyzePathValidator
 
     var activeTask: Task<Void, Never>?
+    var activeScanHandle: NativeDiskScanHandle?
+    var scanProgressTask: Task<Void, Never>?
     var activeRemovalHandle: AnalyzeRemovalHandle?
     var removalProgressTask: Task<Void, Never>?
     var removalTask: Task<Void, Never>?
@@ -455,6 +458,14 @@ final class AnalyzeStore {
     var isScanning = false
     var errorMessage: String?
     var cache: [String: AnalyzeSnapshot] = [:]
+
+    // Stage p14: Native Swift directory scanner + measure modes + incomplete paths
+    var measureMode: DiskMeasureMode = .allocated
+    var scanProgress: NativeDiskScanProgress?
+    var nativeTrees: [String: NativeDiskScanTree] = [:]
+    var nativeTreeOrder: [String] = []
+    var lastNativeScanDuration: TimeInterval?
+    var showingUnreadablePathsSheet = false
 
     // Stage p12 + p13: Mark for removal + Review + Move to Trash / Permanent Delete state
     var markSession: AnalyzeMarkSession = AnalyzeMarkSession()
@@ -479,12 +490,14 @@ final class AnalyzeStore {
 
     init(
         runner: MoleRunning,
+        nativeScanner: NativeDiskScanning = LiveNativeDiskScanner(),
         trashExecutor: AnalyzeTrashExecuting = LiveAnalyzeTrashExecutor(),
         permanentDeleteExecutor: AnalyzePermanentDeleting = LiveAnalyzeTrashExecutor(),
         trashRestorer: AnalyzeTrashRestoring = LiveAnalyzeTrashRestorer(),
         pathValidator: AnalyzePathValidator? = nil
     ) {
         self.runner = runner
+        self.nativeScanner = nativeScanner
         self.trashExecutor = trashExecutor
         self.permanentDeleteExecutor = permanentDeleteExecutor
         self.trashRestorer = trashRestorer
@@ -499,6 +512,13 @@ final class AnalyzeStore {
 
     var currentPath: String? {
         pathStack.last ?? nil
+    }
+
+    var effectiveMeasureMode: DiskMeasureMode {
+        if snapshot?.overview == true {
+            return .allocated
+        }
+        return measureMode
     }
 
     var isCurrentExternalVolume: Bool {
@@ -516,17 +536,32 @@ final class AnalyzeStore {
         debugForceReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    func setMeasureMode(_ mode: DiskMeasureMode) {
+        guard measureMode != mode else { return }
+        measureMode = mode
+        guard let path = currentPath else { return }
+        let norm = NativeDiskScanTree.normalizePath(path)
+        if let projected = projectFromCachedNativeTrees(path: norm, mode: mode) {
+            snapshot = projected
+            cache[norm] = projected
+            selectedEntry = nil
+        }
+    }
+
     func cancel() {
-        activeTask?.cancel()
-        activeTask = nil
-        isScanning = false
+        cancelScanOnly()
         cancelRemovalTasks()
     }
 
     func cancelScanOnly() {
+        activeScanHandle?.cancel()
+        activeScanHandle = nil
+        scanProgressTask?.cancel()
+        scanProgressTask = nil
         activeTask?.cancel()
         activeTask = nil
         isScanning = false
+        scanProgress = nil
     }
 
     func cancelRemovalTasks() {
@@ -543,7 +578,16 @@ final class AnalyzeStore {
     }
 
     func scan(path: String?, forceRefresh: Bool = false) {
-        let key = path ?? "__overview__"
+        // Machine overview keeps using `mo analyze --json` for curated macOS categories & cleanable insights.
+        guard let rawPath = path else {
+            scanOverview(forceRefresh: forceRefresh)
+            return
+        }
+        scanDirectoryNatively(path: rawPath, forceRefresh: forceRefresh)
+    }
+
+    private func scanOverview(forceRefresh: Bool) {
+        let key = "__overview__"
         if !forceRefresh, let cached = cache[key] {
             snapshot = cached
             selectedEntry = nil
@@ -553,12 +597,11 @@ final class AnalyzeStore {
         cancelScanOnly()
         isScanning = true
         errorMessage = nil
-        let args = path.map { ["analyze", "--json", $0] } ?? ["analyze", "--json"]
         let runner = self.runner
 
         activeTask = Task { [weak self] in
             do {
-                let res = try await runner.run(arguments: args)
+                let res = try await runner.run(arguments: ["analyze", "--json"])
                 guard !Task.isCancelled else { return }
                 let parsed = try AnalyzeJSONParser.parse(res.stdout)
                 self?.cache[key] = parsed
@@ -573,6 +616,123 @@ final class AnalyzeStore {
                 self?.errorMessage = error.localizedDescription
                 self?.isScanning = false
             }
+        }
+    }
+
+    private func scanDirectoryNatively(path rawPath: String, forceRefresh: Bool) {
+        let normPath = NativeDiskScanTree.normalizePath(rawPath)
+        if !forceRefresh, let projected = projectFromCachedNativeTrees(path: normPath, mode: measureMode) {
+            snapshot = projected
+            cache[normPath] = projected
+            selectedEntry = nil
+            errorMessage = nil
+            return
+        }
+
+        cancelScanOnly()
+        isScanning = true
+        errorMessage = nil
+        scanProgress = NativeDiskScanProgress(
+            rootPath: normPath,
+            scannedFiles: 0,
+            scannedDirectories: 0,
+            scannedAllocatedBytes: 0,
+            scannedApparentBytes: 0,
+            unreadableCount: 0,
+            skippedCloudCount: 0,
+            currentDirectory: normPath,
+            elapsed: 0,
+            isHeartbeat: false
+        )
+
+        let handle = nativeScanner.startScan(rootPath: normPath, options: NativeDiskScanOptions())
+        activeScanHandle = handle
+
+        scanProgressTask = Task { [weak self] in
+            var lastUIUpdate = Date.distantPast
+            for await progress in handle.progressStream {
+                guard let store = self else { break }
+                let now = Date()
+                if progress.isHeartbeat || now.timeIntervalSince(lastUIUpdate) >= 0.05 {
+                    lastUIUpdate = now
+                    store.scanProgress = progress
+                }
+            }
+        }
+
+        activeTask = Task { [weak self] in
+            do {
+                let tree = try await handle.resultTask.value
+                guard let store = self else { return }
+                await store.scanProgressTask?.value
+                store.scanProgressTask = nil
+                store.activeScanHandle = nil
+                guard !Task.isCancelled else { return }
+
+                store.storeNativeTree(tree)
+                let projected = tree.snapshot(at: normPath, mode: store.measureMode)
+                if let projected {
+                    store.cache[normPath] = projected
+                    store.snapshot = projected
+                }
+                store.lastNativeScanDuration = tree.scanDuration
+                store.selectedEntry = nil
+                store.scanProgress = nil
+                store.isScanning = false
+            } catch is CancellationError {
+                guard let store = self else { return }
+                store.scanProgressTask?.cancel()
+                store.scanProgressTask = nil
+                store.activeScanHandle = nil
+                store.scanProgress = nil
+                store.isScanning = false
+            } catch {
+                guard let store = self else { return }
+                store.scanProgressTask?.cancel()
+                store.scanProgressTask = nil
+                store.activeScanHandle = nil
+                store.scanProgress = nil
+                store.errorMessage = error.localizedDescription
+                store.isScanning = false
+            }
+        }
+    }
+
+    private func projectFromCachedNativeTrees(path normPath: String, mode: DiskMeasureMode) -> AnalyzeSnapshot? {
+        // Prefer exact root match, then most specific enclosing tree
+        if let exact = nativeTrees[normPath], let snap = exact.snapshot(at: normPath, mode: mode) {
+            lastNativeScanDuration = exact.scanDuration
+            return snap
+        }
+        let matchingTrees = nativeTrees.values
+            .filter { $0.contains(path: normPath) }
+            .sorted { $0.rootPath.count > $1.rootPath.count }
+        for tree in matchingTrees {
+            if let snap = tree.snapshot(at: normPath, mode: mode) {
+                lastNativeScanDuration = tree.scanDuration
+                return snap
+            }
+        }
+        return nil
+    }
+
+    private func storeNativeTree(_ tree: NativeDiskScanTree) {
+        let root = tree.rootPath
+        // Drop any cached descendant trees now subsumed by this fresher scan
+        let redundantKeys = nativeTrees.keys.filter { key in
+            key != root && tree.contains(path: key)
+        }
+        for key in redundantKeys {
+            nativeTrees.removeValue(forKey: key)
+            nativeTreeOrder.removeAll { $0 == key }
+        }
+        nativeTrees[root] = tree
+        nativeTreeOrder.removeAll { $0 == root }
+        nativeTreeOrder.append(root)
+        // Bound cached tree count to avoid holding excessive memory across unrelated roots
+        while nativeTreeOrder.count > 4 {
+            let oldest = nativeTreeOrder.removeFirst()
+            nativeTrees.removeValue(forKey: oldest)
         }
     }
 
