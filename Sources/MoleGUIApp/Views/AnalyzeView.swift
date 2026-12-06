@@ -164,52 +164,59 @@ struct AnalyzeView: View {
                 .fixedSize()
 
                 // View options & Trash menu (Stage p13: 「清空废纸篓…」 entry in disk-analysis menu)
-                Menu {
-                    if store.markedCount > 0 {
-                        Button {
-                            store.showingReviewSheet = true
-                        } label: {
-                            Label("查看待删除清单（\(store.markedCount) 项 · \(store.markedTotalDisplay)）", systemImage: "checklist")
-                        }
-                        Button {
-                            store.clearAllMarks()
-                            appState.showToast("已清空全部待删除标记")
-                        } label: {
-                            Label("清空全部标记", systemImage: "xmark.bin")
-                        }
-                        Divider()
-                    }
+                let optionsIconLabel = Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(width: 32, height: 32)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.bgSubtleSurface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(palette.cardBorder, lineWidth: 1)
+                            )
+                    )
 
-                    Button {
-                        appState.openTrashInFinder()
-                    } label: {
-                        Label("在访达中打开废纸篓", systemImage: "trash")
-                    }
+                if staticSnapshotMode {
+                    optionsIconLabel
+                        .fixedSize()
+                } else {
+                    Menu {
+                        if store.markedCount > 0 {
+                            Button {
+                                store.showingReviewSheet = true
+                            } label: {
+                                Label("查看待删除清单（\(store.markedCount) 项 · \(store.markedTotalDisplay)）", systemImage: "checklist")
+                            }
+                            Button {
+                                store.clearAllMarks()
+                                appState.showToast("已清空全部待删除标记")
+                            } label: {
+                                Label("清空全部标记", systemImage: "xmark.bin")
+                            }
+                            Divider()
+                        }
 
-                    Button(role: .destructive) {
-                        appState.requestEmptyTrashConfirmation()
+                        Button {
+                            appState.openTrashInFinder()
+                        } label: {
+                            Label("在访达中打开废纸篓", systemImage: "trash")
+                        }
+
+                        Button(role: .destructive) {
+                            appState.requestEmptyTrashConfirmation()
+                        } label: {
+                            Label("清空废纸篓…", systemImage: "trash.slash")
+                        }
+                        .disabled(appState.isEmptyingTrash)
                     } label: {
-                        Label("清空废纸篓…", systemImage: "trash.slash")
+                        optionsIconLabel
                     }
-                    .disabled(appState.isEmptyingTrash)
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 32, height: 32)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(palette.bgSubtleSurface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(palette.cardBorder, lineWidth: 1)
-                                )
-                        )
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("更多选项（含清空废纸篓）")
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("更多选项（含清空废纸篓）")
             }
             .padding(.horizontal, 26)
             .padding(.top, 22)
