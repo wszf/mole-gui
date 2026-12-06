@@ -115,9 +115,26 @@ jobs:
           SUM="${ZIP}.sha256"
           ditto -c -k --keepParent "${APP}" "${ZIP}"
           shasum -a 256 "${ZIP}" | tee "${SUM}"
-          ls -lh "${ZIP}" "${SUM}" appcast.xml
-          echo "ZIP=${ZIP}" >> "${GITHUB_ENV}"
-          echo "SUM=${SUM}" >> "${GITHUB_ENV}"
+
+          # Disk image for manual installs (the Sparkle appcast keeps using the zip).
+          DMG="MoleGUI-${VERSION}-macos-arm64.dmg"
+          DMG_SUM="${DMG}.sha256"
+          STAGE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/dmg-stage.XXXXXX")"
+          ditto "${APP}" "${STAGE}/MoleGUI.app"
+          ln -s /Applications "${STAGE}/Applications"
+          hdiutil create -volname "MoleGUI ${VERSION}" -srcfolder "${STAGE}" \
+            -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "${DMG}"
+          hdiutil verify "${DMG}"
+          rm -rf "${STAGE}"
+          shasum -a 256 "${DMG}" | tee "${DMG_SUM}"
+
+          ls -lh "${ZIP}" "${SUM}" "${DMG}" "${DMG_SUM}"
+          {
+            echo "ZIP=${ZIP}"
+            echo "SUM=${SUM}"
+            echo "DMG=${DMG}"
+            echo "DMG_SUM=${DMG_SUM}"
+          } >> "${GITHUB_ENV}"
 
       - name: Generate release notes
         env:
@@ -173,6 +190,12 @@ jobs:
           source Scripts/mole-runtime.env
           {
             cat <<'EOF'
+          ## 下载
+
+          - **`MoleGUI-@VERSION@-macos-arm64.dmg`（推荐手动安装）**：打开后把 `MoleGUI.app` 拖进「应用程序」文件夹。
+          - `MoleGUI-@VERSION@-macos-arm64.zip`：解压后得到 `MoleGUI.app`，应用内自动更新也使用这个包。
+          - 两个文件都附有 `.sha256` 校验文件。已安装 1.1.0 及以上版本的用户会通过应用内「检查更新…」自动收到更新（1.0.0 没有自动更新，需要手动下载安装一次）。
+
           ## 系统要求与打开方式
 
           本构建使用 **ad-hoc 签名**，未经 Apple 公证（unnotarized）。从浏览器下载后，第一次打开可能被 Gatekeeper 拦截，可以任选一种方式放行：
@@ -201,10 +224,10 @@ jobs:
 
           EOF
             cat generated-notes.md
-          } | sed -e "s/@MOLE_VERSION@/${MOLE_VERSION}/g" -e "s/@MOLE_TAG@/${MOLE_TAG}/g" > release-notes.md
+          } | sed -e "s/@MOLE_VERSION@/${MOLE_VERSION}/g" -e "s/@MOLE_TAG@/${MOLE_TAG}/g" -e "s/@VERSION@/${VERSION}/g" > release-notes.md
 
           gh release create "${TAG}" \
             --title "MoleGUI ${VERSION}" \
             --notes-file release-notes.md \
             --verify-tag \
-            "${ZIP}" "${SUM}" appcast.xml
+            "${ZIP}" "${SUM}" "${DMG}" "${DMG_SUM}" appcast.xml
