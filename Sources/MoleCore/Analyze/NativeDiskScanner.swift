@@ -286,20 +286,44 @@ public struct NativeDiskScanTree: Sendable {
         return unreadablePaths.filter { $0.path == norm || $0.path.hasPrefix(prefix) }
     }
 
-    /// Projects a directory inside the scanned tree into an `AnalyzeSnapshot`
-    /// sorted by `mode`, with top-N direct children + an aggregate bucket when needed.
-    public func snapshot(
+    /// Returns all direct children of `rawPath` sorted by `mode`, without truncation,
+    /// so directory-wide list filtering and 80-item pagination can reach every single item.
+    public func allDirectEntries(
         at rawPath: String,
-        mode: DiskMeasureMode,
-        maxDirectEntries: Int = 200
-    ) -> AnalyzeSnapshot? {
+        mode: DiskMeasureMode
+    ) -> [AnalyzeEntry]? {
         let norm = Self.normalizePath(rawPath)
         guard let dirIndex = nodeIndex(for: norm) else { return nil }
         let dirNode = nodes[Int(dirIndex)]
         guard dirNode.isDir else { return nil }
 
-        let childIndices = childIndices(of: dirIndex)
-        let sortedIndices = childIndices.sorted { lhsIdx, rhsIdx in
+        let sortedIndices = sortedChildIndices(of: dirIndex, mode: mode)
+        var entries: [AnalyzeEntry] = []
+        entries.reserveCapacity(sortedIndices.count)
+
+        for idx in sortedIndices {
+            let node = nodes[Int(idx)]
+            let childPath = norm == "/" ? "/\(node.name)" : "\(norm)/\(node.name)"
+            entries.append(
+                AnalyzeEntry(
+                    scanStatus: node.scanStatus,
+                    name: node.name,
+                    path: childPath,
+                    size: node.allocatedBytes,
+                    isDir: node.isDir,
+                    insight: false,
+                    cleanable: false,
+                    isAggregate: false,
+                    apparentSize: node.apparentBytes,
+                    fileCount: node.fileCount
+                )
+            )
+        }
+        return entries
+    }
+
+    private func sortedChildIndices(of dirIndex: Int32, mode: DiskMeasureMode) -> [Int32] {
+        childIndices(of: dirIndex).sorted { lhsIdx, rhsIdx in
             let l = nodes[Int(lhsIdx)]
             let r = nodes[Int(rhsIdx)]
             let lm = l.metricValue(for: mode)
@@ -312,6 +336,21 @@ public struct NativeDiskScanTree: Sendable {
             if lu != ru { return lu < ru }
             return l.name.localizedStandardCompare(r.name) == .orderedAscending
         }
+    }
+
+    /// Projects a directory inside the scanned tree into an `AnalyzeSnapshot`
+    /// sorted by `mode`, with top-N direct children + an aggregate bucket when needed.
+    public func snapshot(
+        at rawPath: String,
+        mode: DiskMeasureMode,
+        maxDirectEntries: Int = 200
+    ) -> AnalyzeSnapshot? {
+        let norm = Self.normalizePath(rawPath)
+        guard let dirIndex = nodeIndex(for: norm) else { return nil }
+        let dirNode = nodes[Int(dirIndex)]
+        guard dirNode.isDir else { return nil }
+
+        let sortedIndices = sortedChildIndices(of: dirIndex, mode: mode)
 
         let effectiveLimit = max(2, maxDirectEntries)
         var entries: [AnalyzeEntry] = []
