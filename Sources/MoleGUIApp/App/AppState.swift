@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import MoleCore
 import SwiftUI
-import UserNotifications
+@preconcurrency import UserNotifications
 
 @MainActor
 @Observable
