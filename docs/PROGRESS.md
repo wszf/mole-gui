@@ -589,3 +589,46 @@ open build/Release/MoleGUI.app
 - **安全与环境确认**：
   - 全程未执行任何清理、移至废纸篓或永久删除操作，未触碰用户真实 `~/.Trash` 或任何真实用户文件；验证结束后已恢复 `restricted-vault` 权限并仅删除了 `~/Scratch/molegui-p14-fixture/` 目录。
   - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
+
+
+---
+
+## 16. Stage p15 磁盘分析导航打磨：缩放平移、目录过渡动效、折叠面包屑、键盘导航、上次目录记忆与 80 项列表分页筛选
+
+### 16.1 核心导航与分页引擎（`MoleCore`）
+1. **面包屑构造与中间折叠算法（`Sources/MoleCore/Analyze/AnalyzeNavigation.swift`）**：
+   - 新增 `AnalyzeBreadcrumb`、`AnalyzeBreadcrumbBuilder` 与 `AnalyzeBreadcrumbCollapseResult`：基于当前目录路径自动构造完整面包屑（`全盘概览 → ~ → ...` 或 `全盘概览 → / → ...`）并统一推导 `Alt+↑` 的上级目录目标（`parentTarget`），保证面包屑与返回上级完全一致。
+   - 借鉴 DiskTree `breadcrumbs.ts` 的自适应中间折叠策略（`collapse(crumbs:availableWidth:)`）：宽屏展示完整路径；路径较深时始终保留根项、中间折叠菜单（`⋯ N`）与最贴近当前位置的末尾祖先链，确保深层路径不溢出、任意折叠祖先均可通过菜单一键直达。
+2. **矩形树图矢量相机（`TreemapCameraState`）**：
+   - 支持 `1.0x–8.0x` 缩放、`Cmd+=` / `Cmd+-`（`1.5x` 步进）、`Cmd+0` 复位、围绕锚点的捏合缩放以及缩放态拖动平移；内置有限性与边界钳制（`clampedOffset`），确保 `1.0x` 时平移归零、缩放时绝不拖出空白边距或产生非有限坐标。
+3. **键盘导航与 2D 空间选区（`AnalyzeKeyboardSelectionNavigator`）**：
+   - 列表视图支持 `↑/↓/←/→` 线性切换；矩形树图支持基于几何中心与正交带重叠度评分的 2D 空间方向键导航（边缘自动按布局序降级，永不卡死）。
+4. **全目录无截断直出、80 项分页与跨页筛选（`NativeDiskScanTree.allDirectEntries`、`AnalyzeListPagination`）**：
+   - 为 `NativeDiskScanTree` 新增无截断的 `allDirectEntries(at:mode:)`，彻底解除原 200 项列表截断上限。
+   - `AnalyzeListPagination.paginate(entries:filterQuery:pageIndex:pageSize: 80)` 在**整个目录**范围内执行不区分大小写与音调符号的名称筛选（自动排除合成聚合项），并按每页 **80 项**稳定切片与页码钳制；目录总占用数字始终反映完整扫描结果。
+5. **上次浏览目录持久化（`AnalyzeLastDirectoryStore`）**：
+   - 通过 `UserDefaults`（`MoleGUI.analyze.lastDirectory`）持久化上次浏览的目录；重新打开磁盘分析页时若该目录仍存在则自动恢复完整面包屑并自动扫描，若已被移除则自动清理陈旧记录并回退至全盘概览；自动化调试运行自动禁用写入以免污染用户偏好。
+
+### 16.2 界面交互升级与减弱动态适配（`MoleGUIApp`）
+1. **矩形树图缩放、平移、目录过渡与点击进入（`TreemapCanvasView.swift`、`CoreStores.swift`）**：
+   - 支持触控板双指捏合（`MagnifyGesture`）+ 缩放态拖动平移（`DragGesture`）+ `Cmd+=` / `Cmd+-` / `Cmd+0` 与右下角 `− 100% +` 悬浮控制条；采用**矢量空间坐标变换 + 可见区域标签吸附**，放大至 `225%+` 时小色块自然展开并呈现清晰 1x Retina 文字与细描边，不会出现位图模糊或长色块标题滚出视口。
+   - 进入/返回目录支持带方向感的非对称缩放淡入淡出过渡（下钻放大进入、返回缩小退回），并在系统「减弱动态效果」（`accessibilityReduceMotion`）或调试强制减弱动态下自动降级为无动效瞬时切换；切换目录或统计模式自动复位缩放与平移。
+   - 点击未选中色块或列表行立即选中（高亮青色边框并在详情条提示「再点或按 ⏎ 进入」）；**再次点击已选中目录**（或双击 / 按 `Enter`）直接进入，消除 SwiftUI 双击 300ms 单击延迟。
+2. **全局作用域快捷键（`AnalyzeView.swift` `AnalyzeKeyboardMonitor`）**：
+   - 在磁盘分析页（无弹窗且未处于筛选输入框编辑态时）统一响应：方向键移动选区、`Enter` 进入选中目录、`⌥↑`（`Alt+↑`）返回上级、`Space` 切换待删除标记（完整保留 p12 语义），以及 `Cmd+=` / `Cmd+-` / `Cmd+0` 缩放控制；筛选输入框内支持 `Esc` 退出焦点恢复键盘导航。
+3. **自动扫描尊重取消与 80 项分页筛选清单（`AnalyzeView.swift`、`CoreStores.swift`、`AppState.swift`、`MainWindowView.swift`）**：
+   - `AnalyzeStore.autoScanOnOpenIfNeeded()` 在首次打开页面时恢复上次目录并自动扫描；若用户主动点击「取消扫描」（`didUserCancelScan`），展示平静取消空态且不再后台重启扫描。
+   - 面包屑栏新增左侧 `↑` 返回上级按钮与 `GeometryReader` 固定高度自适应折叠菜单（`⋯ N`）；列表卡片顶部内置全目录名称筛选框（带清除按钮），顶部与底部均提供 `上一页 / 第 X / Y 页 / 下一页` 分页栏（`LazyVStack` 流畅渲染 80 行）。
+
+### 16.3 构建、单元测试、实机布局审计与安全复核
+- **构建与单测**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **92/92** 单元测试通过（`AnalyzeNavigationTests` 新增 7 项测试，覆盖完整面包屑与 `Alt+↑` 上级路径推导、深路径中间折叠与还原一致性、树图缩放/锚点/平移边界钳制与非有限值防护、列表与 2D 树图方向键选区、205+ 项 80 项分页与跨页全目录筛选、`NativeDiskScanTree.allDirectEntries` 超过 200 项无截断返回，以及 `AnalyzeLastDirectoryStore` 持久化与陈旧目录回退）。
+- **实机假夹具布局审计与截图（仅只读扫描 `~/Scratch/molegui-p15-fixture/`，零删除/零触碰废纸篓）**：
+  - 使用 Debug 构建执行 `-MoleGUIP15AuditDir` + `-MoleGUIP15FixtureDir ~/Scratch/molegui-p15-fixture`，依次验证深层路径折叠面包屑（10 级路径折叠中间 7 级、`1180×760` 与 `1100×640` 双尺寸）、`Alt+↑` 返回上级、225% 缩放与平移（`offset = (-260, -60)`）、215 项目录 80 项分页（3 页：`1–80` / `81–160` / `161–215`）及跨第 3 页筛选匹配，全部通过 p10/p11 几何与红绿灯命中校验：**`P15_AUDIT_PASSED (0 layout/traffic-light violations across breadcrumbs/zoom/paging/filter/ascend states)`**。
+  - 已保存并人工逐张核验 4 张 2x Retina 验收截图至 `docs/screenshots/`：
+    - `docs/screenshots/p15_breadcrumbs_dark.png`（深色：深层路径中间折叠 `⋯ 6` 面包屑、`↑` 返回上级按钮、青色选中态与「再点或按 ⏎ 进入」提示）
+    - `docs/screenshots/p15_breadcrumbs_light.png`（浅色模式对比验收）
+    - `docs/screenshots/p15_zoom_dark.png`（深色：225% 矢量缩放与平移后高清 1x 标签渲染、右上角平移提示胶囊与右下角 `− 225% +` 缩放控件）
+    - `docs/screenshots/p15_list_paging_dark.png`（深色：215 项目录 80 项分页第 2 / 3 页 `第 81–160 项`、上下分页栏与全目录筛选框）
+- **安全与环境确认**：
+  - 全程未执行任何清理、移至废纸篓或永久删除操作，未触碰用户真实 `~/.Trash` 或任何真实用户文件；验证结束后仅删除了临时假夹具目录 `~/Scratch/molegui-p15-fixture/` 与临时审计输出目录 `build/p15-audit/`。
+  - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束后无残留 Debug `MoleGUI` 或 `mo` 子进程。
