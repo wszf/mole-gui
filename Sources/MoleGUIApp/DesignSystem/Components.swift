@@ -527,6 +527,7 @@ struct SidebarDiskFooter: View {
     @Environment(\.colorScheme) private var colorScheme
     let disk: DiskInfo?
     let moleVersion: String?
+    var moleSource: MoleRuntimeSource? = nil
     let onTap: () -> Void
 
     var body: some View {
@@ -569,10 +570,24 @@ struct SidebarDiskFooter: View {
                         .monospacedDigit()
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
-                    Text(moleVersion.map { "Mole \($0)" } ?? "Mole 未检测到")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(moleVersion != nil ? palette.textMuted : palette.accentOrange)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(moleVersion.map { "Mole \($0)" } ?? "Mole 未检测到")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(moleVersion != nil ? palette.textMuted : palette.accentOrange)
+                            .lineLimit(1)
+                        if moleVersion != nil, moleSource == .bundled {
+                            Text("内置")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(palette.accentCyan)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(palette.accentCyan.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                                )
+                                .fixedSize()
+                        }
+                    }
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 0)

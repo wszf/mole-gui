@@ -4,22 +4,44 @@ import MoleCore
 import SwiftUI
 @preconcurrency import UserNotifications
 
+struct MoleCandidateStatus: Sendable, Equatable {
+    var path: String?
+    var version: String?
+    var isAvailable: Bool
+    var isProbing: Bool
+    var note: String?
+}
+
 @MainActor
 @Observable
 final class AppState {
     let runner: LiveMoleRunner
+    let bundledRuntime: BundledMoleRuntime
     let launchOptions: LaunchOptions
 
     var selectedPage: NavigationPage
     var appearance: AppAppearance {
         didSet {
-            UserDefaults.standard.set(appearance.rawValue, forKey: "MoleGUI.appearance")
+            if !launchOptions.isAutomatedDebugRun {
+                UserDefaults.standard.set(appearance.rawValue, forKey: "MoleGUI.appearance")
+            }
             applyWindowAppearance()
+        }
+    }
+    var moleRuntimePreference: MoleRuntimePreference {
+        didSet {
+            if !launchOptions.isAutomatedDebugRun {
+                UserDefaults.standard.set(moleRuntimePreference.rawValue, forKey: MoleRuntimePreference.defaultsKey)
+            }
+            runner.setPreference(moleRuntimePreference)
+            Task { await refreshBinaryInfo() }
         }
     }
     var customMolePath: String {
         didSet {
-            UserDefaults.standard.set(customMolePath, forKey: "MoleGUI.customMolePath")
+            if !launchOptions.isAutomatedDebugRun {
+                UserDefaults.standard.set(customMolePath, forKey: MoleRuntimePreference.legacyCustomPathDefaultsKey)
+            }
             runner.setCustomBinaryPath(customMolePath.isEmpty ? nil : customMolePath)
             Task { await refreshBinaryInfo() }
         }
@@ -46,9 +68,18 @@ final class AppState {
     private let smartDeleteWatcher: SmartDeleteWatcherEngine
     private var smartDeleteLifecycleTask: Task<Void, Never>?
 
+    var moleResolution: MoleRuntimeResolution?
     var moleBinaryPath: String?
     var moleVersion: String?
-    var isCheckingBinary = false
+    var isCheckingBinary = true
+    var bundledPreparation: BundledMolePreparationResult?
+    var bundledMetadata: BundledMoleMetadata?
+    var bundledCandidateStatus = MoleCandidateStatus(path: nil, version: nil, isAvailable: false, isProbing: false, note: nil)
+    var systemCandidateStatus = MoleCandidateStatus(path: nil, version: nil, isAvailable: false, isProbing: false, note: nil)
+    var customCandidateStatus = MoleCandidateStatus(path: nil, version: nil, isAvailable: false, isProbing: false, note: nil)
+    var isProbingRuntimeCandidates = false
+    private var probedVersionCache: [String: String] = [:]
+    private var candidateProbeTask: Task<Void, Never>?
     var brewInstallLog = ""
     var isInstallingViaBrew = false
 
@@ -94,12 +125,20 @@ final class AppState {
 
     init(
         launchOptions: LaunchOptions = .parse(),
-        trashEmptier: TrashEmptying = LiveTrashEmptier()
+        trashEmptier: TrashEmptying = LiveTrashEmptier(),
+        bundledRuntime: BundledMoleRuntime = .shared
     ) {
         self.launchOptions = launchOptions
         self.trashEmptier = trashEmptier
-        let savedPath = UserDefaults.standard.string(forKey: "MoleGUI.customMolePath") ?? ""
+        self.bundledRuntime = bundledRuntime
+        let savedPath = UserDefaults.standard.string(forKey: MoleRuntimePreference.legacyCustomPathDefaultsKey) ?? ""
         self.customMolePath = savedPath
+        let savedPrefRaw = UserDefaults.standard.string(forKey: MoleRuntimePreference.defaultsKey)
+        let migratedPref = MoleRuntimePreference.migratedPreference(
+            storedRawValue: savedPrefRaw,
+            savedCustomPath: savedPath
+        )
+        self.moleRuntimePreference = migratedPref
         let savedSmartDelete = UserDefaults.standard.object(forKey: "MoleGUI.smartDeleteEnabled") as? Bool ?? false
         self.smartDeleteEnabled = launchOptions.smartDeleteForceOn ? true : savedSmartDelete
         let savedIgnored = UserDefaults.standard.stringArray(forKey: "MoleGUI.smartDeleteIgnoredBundleIDs") ?? []
@@ -122,8 +161,16 @@ final class AppState {
             ignoredBundleIDs: ignoredSet
         )
 
-        let runner = LiveMoleRunner(customBinaryPath: savedPath.isEmpty ? nil : savedPath)
+        let runner = LiveMoleRunner(
+            preference: migratedPref,
+            customBinaryPath: savedPath.isEmpty ? nil : savedPath,
+            bundledDirectory: nil,
+            disableSystemRuntime: launchOptions.noSystemMole
+        )
         self.runner = runner
+        self.bundledMetadata = BundledMoleRuntime.defaultSourceDirectory().map {
+            BundledMoleMetadata.load(from: $0)
+        }
 
         if let forced = launchOptions.forcedAppearance {
             self.appearance = forced
@@ -166,7 +213,8 @@ final class AppState {
         self.optimizeStore = OptimizeStore(runner: runner)
         self.historyStore = HistoryStore(runner: runner)
 
-        self.moleBinaryPath = runner.binaryPath()
+        self.moleResolution = runner.resolution()
+        self.moleBinaryPath = self.moleResolution?.path
         let watcher = self.smartDeleteWatcher
         self.uninstallStore.onAppTrashed = { path, bundleID in
             Task {
@@ -209,6 +257,8 @@ final class AppState {
     }
 
     func cancelAllTasks() {
+        candidateProbeTask?.cancel()
+        candidateProbeTask = nil
         diskIndexRefreshTask?.cancel()
         diskIndexRefreshTask = nil
         trashInspectTask?.cancel()
@@ -368,25 +418,200 @@ final class AppState {
         }
     }
 
-    func refreshBinaryInfo() async {
+    func refreshBinaryInfo(forceReprepare: Bool = false) async {
         isCheckingBinary = true
         defer { isCheckingBinary = false }
-        moleBinaryPath = runner.binaryPath()
-        guard moleBinaryPath != nil else {
+
+        if forceReprepare {
+            probedVersionCache.removeAll()
+        }
+
+        // Prepare bundled runtime off the main actor before running the first `--version`.
+        let prep = await bundledRuntime.prepare(forceRefresh: forceReprepare)
+        bundledPreparation = prep
+        if let meta = prep.metadata {
+            bundledMetadata = meta
+        } else if let defaultDir = BundledMoleRuntime.defaultSourceDirectory() {
+            bundledMetadata = BundledMoleMetadata.load(from: defaultDir)
+        }
+        runner.setBundledDirectory(prep.directory)
+
+        let resolved = runner.resolution()
+        moleResolution = resolved
+        moleBinaryPath = resolved?.path
+
+        updateCandidateAvailabilitySnapshot(bundledPrep: prep)
+
+        if let resolved {
+            if !forceReprepare, let cachedVersion = probedVersionCache[resolved.path] {
+                moleVersion = cachedVersion
+            } else {
+                do {
+                    let res = try await runner.run(arguments: ["--version"])
+                    let parsed = res.exitCode == 0 ? LiveMoleRunner.parseVersionOutput(res.stdout) : nil
+                    moleVersion = parsed
+                    if let parsed {
+                        probedVersionCache[resolved.path] = parsed
+                    }
+                } catch {
+                    moleVersion = nil
+                }
+            }
+            applyCachedVersionsToCandidates()
+        } else {
             moleVersion = nil
+        }
+
+        probeRuntimeCandidatesAsync(forceRefresh: forceReprepare)
+    }
+
+    var bundledLicenseFileURL: URL? {
+        if let url = bundledMetadata?.licenseFileURL {
+            return url
+        }
+        if let dir = bundledPreparation?.directory ?? BundledMoleRuntime.defaultSourceDirectory() {
+            let candidate = dir.appendingPathComponent("LICENSE")
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    var bundledSourceTagURL: URL? {
+        bundledMetadata?.sourceTagURL
+    }
+
+    var bundledSourceTagLabel: String? {
+        bundledMetadata?.sourceTagLabel
+    }
+
+    func openBundledLicense() {
+        guard let url = bundledLicenseFileURL else {
+            showToast("未找到内置 Mole 许可证文件")
             return
         }
-        do {
-            let res = try await runner.run(arguments: ["--version"])
-            let cleaned = ANSIStripper.clean(res.stdout)
-            if let line = cleaned.components(separatedBy: "\n").first(where: { $0.localizedCaseInsensitiveContains("Mole version") }) {
-                let version = line.replacingOccurrences(of: "Mole version", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-                moleVersion = version.isEmpty ? nil : version
-            } else {
-                moleVersion = cleaned.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first
+        NSWorkspace.shared.open(url)
+    }
+
+    func openBundledSourceTag() {
+        guard let url = bundledSourceTagURL else {
+            showToast("未找到 Mole 源码标签链接")
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    private func updateCandidateAvailabilitySnapshot(bundledPrep: BundledMolePreparationResult) {
+        let bundledPath = MoleBinaryLocator.resolveBundledBinary(bundledDirectory: bundledPrep.directory)
+        bundledCandidateStatus = MoleCandidateStatus(
+            path: bundledPath,
+            version: bundledPath.flatMap { probedVersionCache[$0] } ?? bundledMetadata?.version,
+            isAvailable: bundledPath != nil,
+            isProbing: bundledPath != nil && probedVersionCache[bundledPath ?? ""] == nil,
+            note: bundledPath == nil ? (bundledPrep.unavailableReason ?? "缺少内置运行时") : (bundledPrep.usedFallbackCopy ? "已从应用支持目录副本运行" : nil)
+        )
+
+        let systemPath = MoleBinaryLocator.resolveSystemBinary(disableSystem: launchOptions.noSystemMole)
+        systemCandidateStatus = MoleCandidateStatus(
+            path: systemPath,
+            version: systemPath.flatMap { probedVersionCache[$0] },
+            isAvailable: systemPath != nil,
+            isProbing: systemPath != nil && probedVersionCache[systemPath ?? ""] == nil,
+            note: launchOptions.noSystemMole ? "已通过 --no-system-mole 禁用" : nil
+        )
+
+        let trimmedCustom = customMolePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customPath = MoleBinaryLocator.resolveCustomBinary(customPath: trimmedCustom)
+        customCandidateStatus = MoleCandidateStatus(
+            path: customPath,
+            version: customPath.flatMap { probedVersionCache[$0] },
+            isAvailable: customPath != nil,
+            isProbing: customPath != nil && probedVersionCache[customPath ?? ""] == nil,
+            note: trimmedCustom.isEmpty ? "未设置" : (customPath == nil ? "路径不可用或无执行权限" : nil)
+        )
+    }
+
+    private func applyCachedVersionsToCandidates() {
+        if let p = bundledCandidateStatus.path, let v = probedVersionCache[p] {
+            bundledCandidateStatus.version = v
+            bundledCandidateStatus.isProbing = false
+        }
+        if let p = systemCandidateStatus.path, let v = probedVersionCache[p] {
+            systemCandidateStatus.version = v
+            systemCandidateStatus.isProbing = false
+        }
+        if let p = customCandidateStatus.path, let v = probedVersionCache[p] {
+            customCandidateStatus.version = v
+            customCandidateStatus.isProbing = false
+        }
+    }
+
+    private func probeRuntimeCandidatesAsync(forceRefresh: Bool) {
+        candidateProbeTask?.cancel()
+
+        let bundledPath = bundledCandidateStatus.path
+        let systemPath = systemCandidateStatus.path
+        let customPath = customCandidateStatus.path
+        let disableSystemPATH = launchOptions.noSystemMole
+
+        var pathsToProbe: [(MoleRuntimeSource, String)] = []
+        if let bundledPath, (forceRefresh || probedVersionCache[bundledPath] == nil) {
+            pathsToProbe.append((.bundled, bundledPath))
+        }
+        if let systemPath, (forceRefresh || probedVersionCache[systemPath] == nil) {
+            pathsToProbe.append((.system, systemPath))
+        }
+        if let customPath, (forceRefresh || probedVersionCache[customPath] == nil) {
+            pathsToProbe.append((.custom, customPath))
+        }
+
+        guard !pathsToProbe.isEmpty else {
+            isProbingRuntimeCandidates = false
+            bundledCandidateStatus.isProbing = false
+            systemCandidateStatus.isProbing = false
+            customCandidateStatus.isProbing = false
+            return
+        }
+
+        isProbingRuntimeCandidates = true
+        let targets = pathsToProbe
+
+        candidateProbeTask = Task { [weak self] in
+            var results: [(MoleRuntimeSource, String, String?)] = []
+            for (source, path) in targets {
+                if Task.isCancelled { return }
+                let useSanitizedPATH = (source == .bundled && disableSystemPATH)
+                let ver = await LiveMoleRunner.probeVersion(
+                    executablePath: path,
+                    disableSystemPATH: useSanitizedPATH
+                )
+                results.append((source, path, ver))
             }
-        } catch {
-            moleVersion = nil
+            guard let self, !Task.isCancelled else { return }
+            for (source, path, ver) in results {
+                if let ver {
+                    self.probedVersionCache[path] = ver
+                }
+                switch source {
+                case .bundled:
+                    if self.bundledCandidateStatus.path == path {
+                        self.bundledCandidateStatus.version = ver ?? self.bundledMetadata?.version
+                        self.bundledCandidateStatus.isProbing = false
+                    }
+                case .system:
+                    if self.systemCandidateStatus.path == path {
+                        self.systemCandidateStatus.version = ver
+                        self.systemCandidateStatus.isProbing = false
+                    }
+                case .custom:
+                    if self.customCandidateStatus.path == path {
+                        self.customCandidateStatus.version = ver
+                        self.customCandidateStatus.isProbing = false
+                    }
+                }
+            }
+            self.isProbingRuntimeCandidates = false
         }
     }
 

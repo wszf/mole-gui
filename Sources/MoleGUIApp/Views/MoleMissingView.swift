@@ -24,33 +24,47 @@ struct MoleMissingView: View {
                             .font(.system(size: 24, weight: .bold, design: .rounded))
                             .foregroundStyle(palette.textPrimary)
 
-                        Text("MoleGUI 是开源命令行工具 Mole 的原生 macOS 图形界面。请先通过 Homebrew 安装 Mole CLI，或在「设置」中指定自定义的 mo 可执行文件路径。")
+                        Text("MoleGUI 默认内置开箱即用的 Mole 运行时，但当前未找到可用的内置运行时，且系统中也未检测到 mo。若应用包不完整或已损坏，请重新下载完整版 MoleGUI；若是源码开发者构建，请先运行 ./Scripts/fetch-mole.sh 再运行 ./Scripts/build.sh，或通过 Homebrew 安装 Mole。")
                             .font(.system(size: 13.5))
                             .foregroundStyle(palette.textSecondary)
                             .multilineTextAlignment(.center)
-                            .frame(maxWidth: 480)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 540)
 
-                        HStack(spacing: 12) {
-                            Text("brew install mole")
-                                .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(Color(hex: 0xE4E9F5))
-                                .textSelection(.enabled)
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString("brew install mole", forType: .string)
-                                appState.showToast("已复制 brew install mole")
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .foregroundStyle(palette.accentCyan)
+                        if let reason = appState.bundledPreparation?.unavailableReason {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.accentOrange)
+                                Text(reason)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.accentOrange)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.accentOrange.opacity(0.10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(palette.accentOrange.opacity(0.28), lineWidth: 1)
+                                    )
+                            )
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color(hex: 0x09071A))
-                        )
+
+                        VStack(spacing: 8) {
+                            commandCopyBox(
+                                command: "brew install mole",
+                                label: "Homebrew 安装：",
+                                palette: palette
+                            )
+                            commandCopyBox(
+                                command: "./Scripts/fetch-mole.sh && ./Scripts/build.sh",
+                                label: "开发者构建：",
+                                palette: palette
+                            )
+                        }
 
                         HStack(spacing: 12) {
                             Button {
@@ -92,5 +106,33 @@ struct MoleMissingView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    private func commandCopyBox(command: String, label: String, palette: MolePalette) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color(hex: 0xABA4BC))
+            Text(command)
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Color(hex: 0xE4E9F5))
+                .textSelection(.enabled)
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(command, forType: .string)
+                appState.showToast("已复制 \(command)")
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .foregroundStyle(palette.accentCyan)
+            }
+            .buttonStyle(.plain)
+            .help("复制命令")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(hex: 0x09071A))
+        )
     }
 }

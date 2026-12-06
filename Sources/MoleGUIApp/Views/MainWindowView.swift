@@ -152,7 +152,7 @@ struct MainWindowView: View {
 
                 GeometryReader { geo in
                     Group {
-                        if appState.moleBinaryPath == nil && appState.selectedPage != .settings {
+                        if appState.moleBinaryPath == nil && !appState.isCheckingBinary && appState.selectedPage != .settings {
                             MoleMissingView(appState: appState)
                         } else {
                             detailPageView
@@ -326,7 +326,8 @@ struct MainWindowView: View {
             // Pinned Mini Disk Ring + Mole CLI version
             SidebarDiskFooter(
                 disk: appState.statusStore.snapshot?.primaryDisk,
-                moleVersion: appState.moleVersion
+                moleVersion: appState.moleVersion,
+                moleSource: appState.moleResolution?.source
             ) {
                 appState.selectedPage = .overview
             }

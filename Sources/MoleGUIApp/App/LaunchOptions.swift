@@ -108,10 +108,13 @@ struct LaunchOptions: Sendable {
     let p17AuditDir: String?
     let p17FixtureDir: String?
     let p17IndexDir: String?
+    let p18AuditDir: String?
+    let noSystemMole: Bool
     let snapshotWidth: Double
     let snapshotHeight: Double
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
+        let noSystemMole = arguments.contains("--no-system-mole") || arguments.contains("-MoleGUINoSystemMole")
         #if DEBUG
         var page: NavigationPage?
         var appearance: AppAppearance?
@@ -154,13 +157,14 @@ struct LaunchOptions: Sendable {
         var p17AuditDir: String?
         var p17FixtureDir: String?
         var p17IndexDir: String?
+        var p18AuditDir: String?
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
 
         var idx = 0
         while idx < arguments.count {
             let arg = arguments[idx]
-            if arg == "-MoleGUIPage", idx + 1 < arguments.count {
+            if (arg == "-MoleGUIPage" || arg == "--page"), idx + 1 < arguments.count {
                 page = NavigationPage(rawValue: arguments[idx + 1].lowercased())
                 idx += 2
                 continue
@@ -370,6 +374,11 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIP18AuditDir", idx + 1 < arguments.count {
+                p18AuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
                 if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
                     snapshotWidth = w
@@ -422,6 +431,8 @@ struct LaunchOptions: Sendable {
             p17AuditDir: p17AuditDir,
             p17FixtureDir: p17FixtureDir,
             p17IndexDir: p17IndexDir,
+            p18AuditDir: p18AuditDir,
+            noSystemMole: noSystemMole,
             snapshotWidth: snapshotWidth,
             snapshotHeight: snapshotHeight
         )
@@ -468,6 +479,8 @@ struct LaunchOptions: Sendable {
             p17AuditDir: nil,
             p17FixtureDir: nil,
             p17IndexDir: nil,
+            p18AuditDir: nil,
+            noSystemMole: noSystemMole,
             snapshotWidth: 1180,
             snapshotHeight: 760
         )
@@ -498,6 +511,7 @@ struct LaunchOptions: Sendable {
             || p15AuditDir != nil
             || p16AuditDir != nil
             || p17AuditDir != nil
+            || p18AuditDir != nil
         #else
         return false
         #endif

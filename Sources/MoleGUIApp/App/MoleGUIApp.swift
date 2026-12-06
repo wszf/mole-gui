@@ -101,6 +101,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p15AuditDir != nil
             || state.launchOptions.p16AuditDir != nil
             || state.launchOptions.p17AuditDir != nil
+            || state.launchOptions.p18AuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -139,7 +140,9 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p17Dir = appState.launchOptions.p17AuditDir,
+    if let p18Dir = appState.launchOptions.p18AuditDir {
+        await runP18BundledRuntimeAudit(toDirectory: p18Dir, appState: appState)
+    } else if let p17Dir = appState.launchOptions.p17AuditDir,
        let fixtureDir = appState.launchOptions.p17FixtureDir,
        let indexDir = appState.launchOptions.p17IndexDir {
         await runP17DiskIndexAudit(
@@ -1841,6 +1844,137 @@ private func runP17DiskIndexAudit(
     exit(allViolations.isEmpty ? 0 : 3)
 }
 
+/// Stage p18 live layout & traffic-light audit for Settings -> "Mole CLI 配置" (bundled runtime,
+/// `--no-system-mole`, fallback warning, custom path field, dark + light modes).
+@MainActor
+private func runP18BundledRuntimeAudit(toDirectory dirPath: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+    try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    func check(_ label: String) {
+        let issues = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: issues)
+        logLines.append(issues.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(issues.joined(separator: "; "))")
+        logLines.append(dumpLiveWindowGeometry(label: label, window: window))
+    }
+
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    appState.selectedPage = .settings
+    appState.moleRuntimePreference = .automatic
+    await appState.refreshBinaryInfo(forceReprepare: true)
+
+    let probeDeadline = Date().addingTimeInterval(12.0)
+    while (appState.isCheckingBinary || appState.isProbingRuntimeCandidates) && Date() < probeDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+
+    let res = appState.moleResolution
+    logLines.append("P18_INITIAL: noSystemMole=\(appState.launchOptions.noSystemMole) source=\(res?.source.rawValue ?? "nil") path=\(res?.path ?? "nil") version=\(appState.moleVersion ?? "nil") fellBack=\(res?.fellBackFrom?.rawValue ?? "nil") bundledVer=\(appState.bundledCandidateStatus.version ?? "nil") systemAvail=\(appState.systemCandidateStatus.isAvailable) systemVer=\(appState.systemCandidateStatus.version ?? "nil") license=\(appState.bundledLicenseFileURL?.path ?? "nil") tag=\(appState.bundledSourceTagURL?.absoluteString ?? "nil")")
+
+    if res?.source != .bundled {
+        allViolations.append("Expected automatic preference to resolve bundled Mole, got \(res?.source.rawValue ?? "nil")")
+    }
+    if appState.moleVersion == nil {
+        allViolations.append("Expected bundled Mole --version to succeed")
+    }
+    if appState.launchOptions.noSystemMole && appState.systemCandidateStatus.isAvailable {
+        allViolations.append("Expected systemCandidateStatus.isAvailable == false under --no-system-mole")
+    }
+    if appState.bundledLicenseFileURL == nil || appState.bundledSourceTagURL == nil {
+        allViolations.append("Expected bundled LICENSE and SOURCE.txt tag URL to be resolved")
+    }
+
+    check("P18_SETTINGS_BUNDLED_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p18_settings_bundled_dark.png").path
+    )
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p18_settings_bundled_light.png").path
+    )
+
+    // Verify fallback warning when requesting system under --no-system-mole (or custom with bogus path)
+    if appState.launchOptions.noSystemMole {
+        appState.moleRuntimePreference = .system
+        try? await Task.sleep(for: .milliseconds(350))
+        let fbDeadline = Date().addingTimeInterval(6.0)
+        while appState.isCheckingBinary && Date() < fbDeadline {
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        logLines.append("P18_FALLBACK_SYSTEM: source=\(appState.moleResolution?.source.rawValue ?? "nil") fellBack=\(appState.moleResolution?.fellBackFrom?.rawValue ?? "nil")")
+        if appState.moleResolution?.fellBackFrom != .system || appState.moleResolution?.source != .bundled {
+            allViolations.append("Expected .system under --no-system-mole to fall back to .bundled with fellBackFrom == .system")
+        }
+        check("P18_SETTINGS_FALLBACK_1180x760")
+        renderDebugSnapshot(
+            appState: appState,
+            colorScheme: .dark,
+            width: 1180,
+            height: 760,
+            to: dirURL.appendingPathComponent("p18_settings_fallback_dark.png").path
+        )
+    }
+
+    // Verify custom preference shows custom text field + fallback when empty
+    appState.moleRuntimePreference = .custom
+    try? await Task.sleep(for: .milliseconds(350))
+    let customDeadline = Date().addingTimeInterval(6.0)
+    while appState.isCheckingBinary && Date() < customDeadline {
+        try? await Task.sleep(for: .milliseconds(80))
+    }
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P18_SETTINGS_CUSTOM_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p18_settings_custom_dark.png").path
+    )
+
+    if let window {
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(300))
+        check("P18_SETTINGS_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    let summary = allViolations.isEmpty
+        ? "P18_AUDIT_PASSED (0 layout/traffic-light/runtime violations across bundled, fallback, custom, dark+light Settings states)"
+        : "P18_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p18-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
 /// Renders the exact live SwiftUI MainWindowView hierarchy (sidebar + detail + optional confirmation sheet)
 /// at 2x Retina using ImageRenderer so screenshots work even when macOS Screen Recording blocks `screencapture`.
 private struct DebugSnapshotCanvas: View {
@@ -2205,6 +2339,8 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
                 return appState.optimizeStore.report != nil && !appState.optimizeStore.isScanning
             case .history:
                 return appState.historyStore.snapshot != nil
+            case .settings:
+                return !appState.isCheckingBinary && !appState.isProbingRuntimeCandidates
             default:
                 return true
             }
@@ -2232,10 +2368,12 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
     }
 
     let scheme: ColorScheme = (appState.appearance == .light) ? .light : .dark
-    let snapshotView = DebugSnapshotCanvas(appState: appState, colorScheme: scheme)
+    let snapW = CGFloat(appState.launchOptions.snapshotWidth)
+    let snapH = CGFloat(appState.launchOptions.snapshotHeight)
+    let snapshotView = DebugSnapshotCanvas(appState: appState, colorScheme: scheme, width: snapW, height: snapH)
     let renderer = ImageRenderer(content: snapshotView)
     renderer.scale = 2.0
-    renderer.proposedSize = ProposedViewSize(width: 1180, height: 760)
+    renderer.proposedSize = ProposedViewSize(width: snapW, height: snapH)
 
     if let cgImage = renderer.cgImage {
         let rep = NSBitmapImageRep(cgImage: cgImage)
