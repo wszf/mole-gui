@@ -39,7 +39,7 @@
 
 ## 下载
 
-从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载最新的 `MoleGUI-*-macos-arm64.zip`，解压后即可使用——**内置 Mole 1.75.0 并始终运行内置引擎，开箱即用，无需安装 Homebrew**。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+ 与 Apple silicon。
+从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载：推荐 `MoleGUI-*-macos-arm64.dmg`（打开后把 `MoleGUI.app` 拖进「应用程序」），也可以下载 `MoleGUI-*-macos-arm64.zip` 解压后使用，两者都附有 `.sha256` 校验文件。**内置 Mole 1.75.0 并始终运行内置引擎，开箱即用，无需安装 Homebrew**。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+ 与 Apple silicon。
 
 ## 自动更新
 
