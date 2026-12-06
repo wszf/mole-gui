@@ -439,3 +439,48 @@ open build/Release/MoleGUI.app
   - **未终止、退出或干扰用户正在运行的 Release `MoleGUI`（PID `35447` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
 
 
+
+---
+
+## 13. Stage p12 磁盘分析：标记待删除 + 审核清单 + 安全移至废纸篓与撤销
+
+### 13.1 核心领域模型与路径安全引擎（`MoleCore`）
+1. **聚合色块支持（`AnalyzeEntry.isAggregate`、`SquarifiedTreemap`）**：
+   - `AnalyzeEntry` 新增 `isAggregate: Bool`（默认 `false`，完全兼容 `mo analyze --json` 解码）。
+   - 当单目录已测量子项超过 `maxTiles`（默认 40）时，`SquarifiedTreemap` 自动将尾部小项合并为一个「其他 N 项」聚合块，真实保留体积占比且禁止直接标记删除。
+2. **严格路径安全校验器（`Sources/MoleCore/Analyze/AnalyzePathValidator.swift`）**：
+   - 统一校验逻辑路径与父目录符号链接解析路径（防范父目录符号链接逃逸与指向受保护区的叶子符号链接），并只读加载 `~/.config/mole/whitelist`。
+   - 硬性拒绝：卷根目录 `/`、外接磁盘 `/Volumes/*`、系统目录（`/System`、`/usr`、`/bin`、`/sbin`、`/etc`、`/private/etc`、`/dev`、`/cores`、`/opt`、`/private/var/db`、`/Library` 系统内部目录、`/Applications/Utilities`）、`com.apple.*` 受保护项与受保护应用（含 MoleGUI 自身与官方 Mole）、用户主目录根路径 `~`、其他用户主目录、用户资源库根目录 `~/Library` 及标准用户目录根路径（进入子项后允许）、`~/.Trash`、`~/.config/mole`，以及当前运行的 MoleGUI 应用包/仓库目录及其所有上级祖先目录。
+3. **会话级标记模型与父子去重（`Sources/MoleCore/Analyze/AnalyzeMarkSession.swift`）**：
+   - 以标准化绝对路径在当前扫描会话中持久保存标记状态，跨目录钻取与面包屑跳转保持一致。
+   - 聚合项、当前分析根目录、外接卷与受保护路径均拒绝标记并返回明确中文原因；标记父目录时自动合并并去重已标记的子目录/子文件，杜绝体积重复计算；已随上级标记的子项清晰标示「已随上级标记」且禁止重复单独切换。
+   - 提供 `affectedCacheKeys(for:existingCacheKeys:)`，精准计算移至废纸篓或撤销后需失效的缓存路径（目标路径、全部上级祖先、下级子目录与全盘概览）。
+4. **后台废纸篓执行器与精准撤销（`Sources/MoleCore/Analyze/AnalyzeTrashExecutor.swift`）**：
+   - 抽象 `AnalyzeTrashExecuting` 与 `AnalyzeTrashRestoring` 协议以便单测注入 Mock 与临时假废纸篓目录。
+   - `LiveAnalyzeTrashExecutor` 在独立串行后台 `DispatchQueue` 执行，执行前逐项复核 `AnalyzePathValidator` 并以 `lstat` 检测存在性（不跟随叶子符号链接），仅调用 `FileManager.trashItem(at:resultingItemURL:)` 移至废纸篓并记录精确 `resultingItemURL`，同时以 `AsyncStream<CleanExecutionProgress>` + 5 Hz 心跳与协作取消驱动 p8 `OperationProgressStage`。
+   - `LiveAnalyzeTrashRestorer` 严格按记录的 `trashPath` 放回原路径（复核安全校验且绝不覆盖同名文件，绝不扫描 `~/.Trash`）。
+5. **致谢与参考说明**：新增仓库根目录 `THIRD_PARTY_NOTICES.md`（MIT 协议致谢 DiskTree），并在 `DESIGN.md` 中补充产品参考条目。
+
+### 13.2 磁盘分析界面升级与布局不变量维护（`MoleGUIApp`）
+1. **状态扩展（`CoreStores.swift`、`AnalyzeStore+Marking.swift`、`AppState.swift`）**：
+   - 为 `AnalyzeStore` 接入 `AnalyzeMarkSession`、确认请求构建、后台移至废纸篓进度流、完成过渡、精准撤销、受影响祖先缓存失效自动重扫，以及 `onEnvironmentMutated` 回调联动刷新侧栏磁盘可用空间（`statusStore.refreshOnce()`）与历史记录（`historyStore.load()`）。
+2. **矩形树图与列表标记体验（`TreemapCanvasView.swift`、`AnalyzeView.swift`、`Components.swift`）**：
+   - 支持悬停或点击选中任意色块/列表行后按 **空格键（Space）**（由作用域化 `AnalyzeSpaceKeyMonitor` 监听，不干扰文本输入与弹窗）或右键菜单（「标记删除」/「取消标记」）切换标记。
+   - 已标记色块与列表行呈现高辨识度琥珀色渐变填充、发光边框、右上角白色勾选徽章与「待删除」标签；聚合项与受保护项在提示（tooltip）、详情条按钮与右键菜单/Toast 中清晰说明不可标记原因。
+   - 按 p10/p11 布局不变量将 `PageHeaderView` 固定于 `MoleScrollContainer(resetID:)` 之外（新增 `OperationPageScrollToken.analyze`），并在页头右侧展示「待删除 N 项 · X GB」琥珀色入口按钮；同步加固 `MoleSegmentedPicker` 单行防换行避免「矩形树图」在紧凑宽度下折行。
+3. **审核清单弹窗、共享确认、进度舞台与结果卡（`AnalyzeReviewSheet.swift`、`AnalyzeRemovalResultCard.swift`）**：
+   - 点击「待删除 N 项 · X GB」打开玻璃质感 `AnalyzeReviewSheet`：展示完整路径、体积、文件/文件夹类型图标、访达定位、单项取消标记、清空全部、去重总计，主按钮「移到废纸篓…」衔接共享 `ConfirmationSheetView`（默认焦点「取消」、废纸篓可恢复说明，不含永久删除）→ 复用 p8 `OperationProgressStage` → p6 风格 `AnalyzeRemovalResultCard`（移入数量与体积、跳过/失败折叠明细、「在废纸篓中显示」、「撤销」、自动刷新下方树图与侧栏空间）。
+
+### 13.3 构建、单元测试、实机假夹具验证与安全复核
+- **构建与单测**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **68/68** 单元测试通过（`AnalyzeMarkingTests` 新增 8 项测试，覆盖路径安全校验矩阵与父目录符号链接逃逸、聚合项/当前根目录/受保护路径拒绝、父目录合并子项去重与总计计算、树图溢出聚合块生成、祖先缓存失效、注入 Mock 移除器 + 隔离临时假废纸篓目录的真实 `LiveAnalyzeTrashRestorer` 撤销与防覆盖测试，以及 `AnalyzeView` p10 布局不变量源码检查）。
+- **实机假夹具闭环验证与截图（仅操作 `~/Scratch/molegui-p12-fixture/` 下 5 个假文件/目录）**：
+  - 使用 Debug 构建执行 `-MoleGUIP12AuditDir` + `-MoleGUIP12FixtureDir ~/Scratch/molegui-p12-fixture`，调用只读 `mo analyze --json` 扫描夹具目录，标记 2 项假目录（共 `21.0 MB`）、打开审核清单、经确认移至废纸篓（`moved=2, skipped=0, failed=0`）、验证结果卡与树图自动刷新，随后调用「撤销」将 2 项完整还原至原路径（`restored=2, failures=0`）。
+  - 全程实机 `NSWindow` 几何与红绿灯探针在扫描、标记、审核弹窗、确认弹窗、结果卡（`1180×760` 与 `1100×640`）与撤销后状态全部通过：**`P12_AUDIT_PASSED (0 layout/traffic-light violations)`**。
+  - 已保存并逐张人工核验 4 张 2x Retina 验收截图至 `docs/screenshots/`：
+    - `docs/screenshots/p12_mark_dark.png`（深色：琥珀色已标记色块与勾选徽章、页头「待删除 2 项 · 21.0 MB」按钮、详情条与琥珀列表行）
+    - `docs/screenshots/p12_mark_light.png`（浅色模式对比验收）
+    - `docs/screenshots/p12_review_dark.png`（审核清单弹窗：完整路径、图标、大小、单项取消、清空全部与「移到废纸篓…」）
+    - `docs/screenshots/p12_result_dark.png`（p6 风格结果卡：「在废纸篓中显示」「撤销」「完成」及下方自动刷新后的剩余 3 项树图）
+- **安全与环境确认**：
+  - 2 项假目录已通过应用内「撤销」完整移回 `~/Scratch/molegui-p12-fixture/`，随后仅删除了 `~/Scratch/molegui-p12-fixture/` 目录；**全程未触碰用户真实 `~/.Trash` 或任何真实用户文件**。
+  - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
