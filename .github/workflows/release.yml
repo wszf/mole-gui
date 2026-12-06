@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - "v*"
+  # Dry run: builds, signs, packages and generates the appcast, uploads them as a workflow artifact,
+  # but publishes nothing.
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
@@ -92,7 +95,9 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           echo "CFBundleShortVersionString=${VERSION}"
           echo "Tag=${TAG}"
-          if [[ "${TAG}" != "v${VERSION}" ]]; then
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            echo "Dry run (not a tag): skipping the tag check."
+          elif [[ "${TAG}" != "v${VERSION}" ]]; then
             echo "Tag ${TAG} does not match Info.plist version ${VERSION} (expected v${VERSION})." >&2
             exit 1
           fi
@@ -173,10 +178,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-            -f tag_name="${GITHUB_REF_NAME}" \
-            -f target_commitish="${GITHUB_SHA}" \
-            --jq .body > generated-notes.md
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="${GITHUB_REF_NAME}" \
+              -f target_commitish="${GITHUB_SHA}" \
+              --jq .body > generated-notes.md
+          else
+            echo "Dry run: no generated notes." > generated-notes.md
+          fi
 
       - name: Sign update and generate Sparkle appcast
         env:
@@ -212,7 +221,21 @@ jobs:
           cp appcast-work/appcast.xml appcast.xml
           cat appcast.xml
 
+      - name: Upload dry-run artifacts
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-release-files
+          retention-days: 3
+          path: |
+            ${{ env.ZIP }}
+            ${{ env.SUM }}
+            ${{ env.DMG }}
+            ${{ env.DMG_SUM }}
+            appcast.xml
+
       - name: Create GitHub Release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
