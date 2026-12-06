@@ -22,6 +22,11 @@ if ! command -v xcodegen >/dev/null 2>&1; then
   exit 1
 fi
 
+# Bundled Mole runtime (pinned, sha256-verified, gitignored). Set SKIP_MOLE_RUNTIME=1 to build without it.
+if [[ "${SKIP_MOLE_RUNTIME:-0}" != "1" ]]; then
+  "$ROOT_DIR/Scripts/fetch-mole.sh"
+fi
+
 echo "==> Generating MoleGUI.xcodeproj with XcodeGen..."
 xcodegen generate --spec "$ROOT_DIR/project.yml"
 
@@ -44,8 +49,24 @@ mkdir -p "$ROOT_DIR/build/$CONFIG"
 rm -rf "$APP_DST"
 cp -R "$APP_SRC" "$APP_DST"
 
+RES_DIR="$APP_DST/Contents/Resources"
+if [[ "${SKIP_MOLE_RUNTIME:-0}" != "1" ]]; then
+  echo "==> Bundling Mole runtime into $RES_DIR/mole..."
+  rm -rf "$RES_DIR/mole"
+  ditto --noqtn "$ROOT_DIR/vendor/mole-runtime" "$RES_DIR/mole"
+  rm -f "$RES_DIR/mole"/.fetched-*
+  # Nested Mach-O helpers must carry their own valid signature before the app is sealed.
+  for helper in "$RES_DIR/mole/bin/analyze-go" "$RES_DIR/mole/bin/status-go"; do
+    codesign --force --sign - "$helper"
+  done
+fi
+# GPL/MIT notices travel with the app.
+cp "$ROOT_DIR/LICENSE" "$RES_DIR/LICENSE-MoleGUI.txt"
+cp "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$RES_DIR/THIRD_PARTY_NOTICES.md"
+
 echo "==> Ad-hoc signing $APP_DST..."
 codesign --force --deep --sign - "$APP_DST"
+codesign --verify --deep --strict "$APP_DST"
 
 # Convenience symlink/copy at build/MoleGUI.app pointing to latest build
 rm -rf "$ROOT_DIR/build/MoleGUI.app"

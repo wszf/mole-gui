@@ -28,3 +28,6 @@ Package.resolved
 *.log
 .env
 .env.*
+
+# Bundled Mole runtime (fetched by Scripts/fetch-mole.sh)
+vendor/
