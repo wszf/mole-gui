@@ -88,10 +88,13 @@ extension AnalyzeStore {
 
     func invalidateAllCacheAndRefreshIfNeeded() {
         cache.removeAll()
-        nativeTrees.removeAll()
-        nativeTreeOrder.removeAll()
+        activeIndexSession?.invalidateCache()
         if snapshot != nil && !isScanning && !isRemoving {
-            scan(path: currentPath, forceRefresh: true)
+            if currentPath != nil && activeIndexDatabaseURL != nil {
+                incrementalUpdateCurrentIndex()
+            } else {
+                scan(path: currentPath, forceRefresh: true)
+            }
         }
     }
 
@@ -297,12 +300,14 @@ extension AnalyzeStore {
             store.isCancellingRemoval = false
             store.removalResult = result
 
-            // Remove successfully processed items from session marks
+            // Remove successfully processed items from session marks & patch persistent SQLite indexes
             if !result.processedPaths.isEmpty {
+                let processed = Array(result.processedPaths)
                 store.markSession.removeProcessed(paths: result.processedPaths)
-                store.invalidateCache(for: Array(result.processedPaths))
-                store.scan(path: store.currentPath, forceRefresh: true)
+                store.invalidateCache(for: processed)
+                await store.patchIndexesAfterRemoval(paths: processed)
                 store.onEnvironmentMutated?()
+                store.onIndexStorageChanged?()
             }
         }
     }
@@ -338,10 +343,77 @@ extension AnalyzeStore {
 
         if !restored.restoredPaths.isEmpty {
             invalidateCache(for: restored.restoredPaths)
-            scan(path: currentPath, forceRefresh: true)
+            await patchIndexesAfterRestore(paths: restored.restoredPaths)
             onEnvironmentMutated?()
+            onIndexStorageChanged?()
         }
         return restored
+    }
+
+    func patchIndexesAfterRemoval(paths affectedPaths: [String]) async {
+        let manager = self.indexManager
+        let scanner = self.indexedScanner
+        let activeDBURL = self.activeIndexDatabaseURL
+        let currentDisplayPath = self.currentPath
+        let wasCached = self.isViewingCachedIndex
+
+        if activeDBURL != nil {
+            activeIndexSession?.close()
+            activeIndexSession = nil
+        }
+
+        let updatedActiveDB = await Task.detached(priority: .userInitiated) { () -> URL? in
+            let covering = manager.indexesCovering(paths: affectedPaths)
+            for entry in covering {
+                let policy: DiskIndexCompactionPolicy = entry.isWholeVolume ? .wholeVolume : .standard
+                _ = try? scanner.applyRemovedPaths(
+                    affectedPaths,
+                    databaseURL: entry.databaseURL,
+                    compactionPolicy: policy
+                )
+            }
+            return activeDBURL
+        }.value
+
+        if let currentDisplayPath, let updatedActiveDB,
+           openAndProjectIndex(databaseURL: updatedActiveDB, displayPath: currentDisplayPath, markAsCached: wasCached) {
+            selectedEntry = nil
+            return
+        }
+        scan(path: currentDisplayPath, forceRefresh: true)
+    }
+
+    func patchIndexesAfterRestore(paths restoredPaths: [String]) async {
+        let manager = self.indexManager
+        let scanner = self.indexedScanner
+        let activeDBURL = self.activeIndexDatabaseURL
+        let currentDisplayPath = self.currentPath
+        let wasCached = self.isViewingCachedIndex
+
+        if activeDBURL != nil {
+            activeIndexSession?.close()
+            activeIndexSession = nil
+        }
+
+        let updatedActiveDB = await Task.detached(priority: .userInitiated) { () -> URL? in
+            let covering = manager.indexesCovering(paths: restoredPaths)
+            for entry in covering {
+                let policy: DiskIndexCompactionPolicy = entry.isWholeVolume ? .wholeVolume : .standard
+                _ = try? scanner.applyRestoredPaths(
+                    restoredPaths,
+                    databaseURL: entry.databaseURL,
+                    compactionPolicy: policy
+                )
+            }
+            return activeDBURL
+        }.value
+
+        if let currentDisplayPath, let updatedActiveDB,
+           openAndProjectIndex(databaseURL: updatedActiveDB, displayPath: currentDisplayPath, markAsCached: wasCached) {
+            selectedEntry = nil
+            return
+        }
+        scan(path: currentDisplayPath, forceRefresh: true)
     }
 
     func invalidateCache(for affectedPaths: [String]) {
@@ -352,13 +424,6 @@ extension AnalyzeStore {
         for key in keysToDrop {
             cache.removeValue(forKey: key)
         }
-        let treeKeysToDrop = AnalyzeMarkSession.affectedCacheKeys(
-            for: affectedPaths,
-            existingCacheKeys: Set(nativeTrees.keys)
-        )
-        for key in treeKeysToDrop {
-            nativeTrees.removeValue(forKey: key)
-            nativeTreeOrder.removeAll { $0 == key }
-        }
+        activeIndexSession?.invalidateCache()
     }
 }

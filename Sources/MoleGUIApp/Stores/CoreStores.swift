@@ -447,6 +447,8 @@ enum AnalyzeDisplayMode: String, CaseIterable, Identifiable {
 final class AnalyzeStore {
     let runner: MoleRunning
     let nativeScanner: NativeDiskScanning
+    let indexedScanner: IndexedDiskScanner
+    var indexManager: DiskIndexManager
     let trashExecutor: AnalyzeTrashExecuting
     let permanentDeleteExecutor: AnalyzePermanentDeleting
     let trashRestorer: AnalyzeTrashRestoring
@@ -455,6 +457,7 @@ final class AnalyzeStore {
 
     var activeTask: Task<Void, Never>?
     var activeScanHandle: NativeDiskScanHandle?
+    var activeIndexedScanHandle: IndexedDiskScanHandle?
     var scanProgressTask: Task<Void, Never>?
     var activeRemovalHandle: AnalyzeRemovalHandle?
     var removalProgressTask: Task<Void, Never>?
@@ -466,13 +469,21 @@ final class AnalyzeStore {
     var errorMessage: String?
     var cache: [String: AnalyzeSnapshot] = [:]
 
-    // Stage p14: Native Swift directory scanner + measure modes + incomplete paths
+    // Stage p14 + p17: Persistent SQLite index session (bounded LRU, never retains full tree in RAM)
     var measureMode: DiskMeasureMode = .allocated
     var scanProgress: NativeDiskScanProgress?
-    var nativeTrees: [String: NativeDiskScanTree] = [:]
-    var nativeTreeOrder: [String] = []
+    var activeIndexSession: DiskIndexQuerySession?
+    var isViewingCachedIndex: Bool = false
+    var activeIndexLastScanAt: Date?
+    var activeIndexRootPath: String?
+    var activeIndexDatabaseURL: URL?
+    var activeIndexDatabaseSizeBytes: Int64 = 0
+    var activeIndexHasFSEventsCursor: Bool = false
+    var lastScanSummary: DiskIndexScanSummary?
     var lastNativeScanDuration: TimeInterval?
     var showingUnreadablePathsSheet = false
+    var indexedListPage: AnalyzeListPage?
+    var indexedCategoryBreakdowns: [DiskCategoryBreakdown] = []
 
     // Stage p15: Navigation polish (zoom/pan, transitions, breadcrumbs, 80-item list paging + filter, last dir)
     var displayMode: AnalyzeDisplayMode = .treemap
@@ -510,10 +521,14 @@ final class AnalyzeStore {
 
     /// Called after Trash removal or Undo restore completes so sidebar free space & history refresh.
     var onEnvironmentMutated: (() -> Void)?
+    /// Called whenever on-disk SQLite index files are created, updated, or deleted.
+    var onIndexStorageChanged: (() -> Void)?
 
     init(
         runner: MoleRunning,
         nativeScanner: NativeDiskScanning = LiveNativeDiskScanner(),
+        indexedScanner: IndexedDiskScanner = IndexedDiskScanner(),
+        indexManager: DiskIndexManager = DiskIndexManager(),
         trashExecutor: AnalyzeTrashExecuting = LiveAnalyzeTrashExecutor(),
         permanentDeleteExecutor: AnalyzePermanentDeleting = LiveAnalyzeTrashExecutor(),
         trashRestorer: AnalyzeTrashRestoring = LiveAnalyzeTrashRestorer(),
@@ -522,6 +537,8 @@ final class AnalyzeStore {
     ) {
         self.runner = runner
         self.nativeScanner = nativeScanner
+        self.indexedScanner = indexedScanner
+        self.indexManager = indexManager
         self.trashExecutor = trashExecutor
         self.permanentDeleteExecutor = permanentDeleteExecutor
         self.trashRestorer = trashRestorer
@@ -548,6 +565,9 @@ final class AnalyzeStore {
     }
 
     var currentListPage: AnalyzeListPage {
+        if let currentPath, activeIndexSession?.contains(path: currentPath) == true, let indexedListPage {
+            return indexedListPage
+        }
         let source = allCurrentEntries.isEmpty ? (snapshot?.entries ?? []) : allCurrentEntries
         return AnalyzeListPagination.paginate(
             entries: source,
@@ -559,6 +579,9 @@ final class AnalyzeStore {
     }
 
     var currentCategoryBreakdowns: [DiskCategoryBreakdown] {
+        if let currentPath, activeIndexSession?.contains(path: currentPath) == true {
+            return indexedCategoryBreakdowns
+        }
         let source = allCurrentEntries.isEmpty ? (snapshot?.entries ?? []) : allCurrentEntries
         return DiskItemClassifier.summarize(entries: source, measureMode: effectiveMeasureMode)
     }
@@ -570,12 +593,14 @@ final class AnalyzeStore {
             selectedCategoryFilter = category
         }
         listPageIndex = 0
+        refreshIndexedListPage()
     }
 
     func setCategoryFilter(_ category: DiskItemCategory?) {
         guard selectedCategoryFilter != category else { return }
         selectedCategoryFilter = category
         listPageIndex = 0
+        refreshIndexedListPage()
     }
 
     var effectiveMeasureMode: DiskMeasureMode {
@@ -592,6 +617,11 @@ final class AnalyzeStore {
         return snapshot?.isExternalVolume ?? false
     }
 
+    var isCurrentWholeVolume: Bool {
+        guard let p = currentPath else { return false }
+        return WholeVolumeScanPolicy.isWholeVolumeRoot(p)
+    }
+
     var showsOperationProgressStage: Bool {
         (isRemoving && removalProgress != nil) || completionTransition != nil
     }
@@ -604,11 +634,13 @@ final class AnalyzeStore {
         guard listFilterQuery != query else { return }
         listFilterQuery = query
         listPageIndex = 0
+        refreshIndexedListPage()
     }
 
     func setListPageIndex(_ index: Int) {
         let total = currentListPage.totalPages
         listPageIndex = min(max(0, index), max(0, total - 1))
+        refreshIndexedListPage()
     }
 
     func goToPreviousListPage() {
@@ -626,10 +658,7 @@ final class AnalyzeStore {
         listPageIndex = 0
         guard let path = currentPath else { return }
         let norm = NativeDiskScanTree.normalizePath(path)
-        if let projected = projectFromCachedNativeTrees(path: norm, mode: mode) {
-            snapshot = projected.snapshot
-            allCurrentEntries = projected.allEntries
-            cache[norm] = projected.snapshot
+        if projectFromActiveIndexSession(path: norm, mode: mode) {
             selectedEntry = nil
         }
     }
@@ -660,6 +689,8 @@ final class AnalyzeStore {
         }
         activeScanHandle?.cancel()
         activeScanHandle = nil
+        activeIndexedScanHandle?.cancel()
+        activeIndexedScanHandle = nil
         scanProgressTask?.cancel()
         scanProgressTask = nil
         activeTask?.cancel()
@@ -681,6 +712,70 @@ final class AnalyzeStore {
         completionTransition = nil
     }
 
+    /// Entry point for 「扫描整个磁盘」 from Overview or Quick Roots.
+    func scanWholeDisk(forceFullRescan: Bool = false) {
+        if currentPath == "/" {
+            if forceFullRescan {
+                fullRescanCurrentIndex()
+            } else {
+                scan(path: "/", forceRefresh: false)
+            }
+        } else {
+            navigateToPath("/", direction: .jump)
+            if forceFullRescan {
+                fullRescanCurrentIndex()
+            }
+        }
+    }
+
+    /// Incremental 「更新」 action from the cached-index banner (FSEvents replay + mtime fallback).
+    func incrementalUpdateCurrentIndex() {
+        guard let path = currentPath else {
+            scan(path: nil, forceRefresh: true)
+            return
+        }
+        let normPath = NativeDiskScanTree.normalizePath(path)
+        let targetRoot = activeIndexRootPath ?? normPath
+        runIndexedScan(scanRoot: targetRoot, displayPath: normPath, forceFullScan: false)
+    }
+
+    /// Forced 「完整重新扫描」 action from the cached-index banner or header.
+    func fullRescanCurrentIndex() {
+        guard let path = currentPath else {
+            scan(path: nil, forceRefresh: true)
+            return
+        }
+        let normPath = NativeDiskScanTree.normalizePath(path)
+        let targetRoot = activeIndexRootPath ?? normPath
+        runIndexedScan(scanRoot: targetRoot, displayPath: normPath, forceFullScan: true)
+    }
+
+    /// Called when the user deletes or clears SQLite indexes in Settings → 索引管理.
+    func handleIndexesClearedOrDeleted(deletedURL: URL? = nil) {
+        if let deletedURL {
+            if activeIndexDatabaseURL?.path == deletedURL.path {
+                closeActiveIndexSession()
+                cache.removeAll()
+            }
+        } else {
+            closeActiveIndexSession()
+            cache.removeAll()
+        }
+    }
+
+    func closeActiveIndexSession() {
+        activeIndexSession?.close()
+        activeIndexSession = nil
+        isViewingCachedIndex = false
+        activeIndexLastScanAt = nil
+        activeIndexRootPath = nil
+        activeIndexDatabaseURL = nil
+        activeIndexDatabaseSizeBytes = 0
+        activeIndexHasFSEventsCursor = false
+        indexedListPage = nil
+        indexedCategoryBreakdowns = []
+    }
+
     func scan(path: String?, forceRefresh: Bool = false) {
         didUserCancelScan = false
         // Machine overview keeps using `mo analyze --json` for curated macOS categories & cleanable insights.
@@ -688,11 +783,17 @@ final class AnalyzeStore {
             scanOverview(forceRefresh: forceRefresh)
             return
         }
-        scanDirectoryNatively(path: rawPath, forceRefresh: forceRefresh)
+        scanDirectoryIndexed(path: rawPath, forceRefresh: forceRefresh)
     }
 
     private func scanOverview(forceRefresh: Bool) {
         let key = "__overview__"
+        isViewingCachedIndex = false
+        activeIndexLastScanAt = nil
+        activeIndexRootPath = nil
+        indexedListPage = nil
+        indexedCategoryBreakdowns = []
+
         if !forceRefresh, let cached = cache[key] {
             snapshot = cached
             allCurrentEntries = cached.entries
@@ -736,12 +837,14 @@ final class AnalyzeStore {
         }
     }
 
-    private func scanDirectoryNatively(path rawPath: String, forceRefresh: Bool) {
+    private func scanDirectoryIndexed(path rawPath: String, forceRefresh: Bool) {
         let normPath = NativeDiskScanTree.normalizePath(rawPath)
-        if !forceRefresh, let projected = projectFromCachedNativeTrees(path: normPath, mode: measureMode) {
-            snapshot = projected.snapshot
-            allCurrentEntries = projected.allEntries
-            cache[normPath] = projected.snapshot
+
+        // 1. Try already-opened bounded LRU session first (instant navigation inside indexed tree)
+        if !forceRefresh,
+           let session = activeIndexSession,
+           session.contains(path: normPath),
+           projectFromActiveIndexSession(path: normPath, mode: measureMode) {
             listPageIndex = 0
             camera.reset()
             selectedEntry = nil
@@ -752,24 +855,80 @@ final class AnalyzeStore {
             return
         }
 
+        // 2. Try loading an existing persisted SQLite index from disk (never ship stale numbers silently —
+        //    sets `isViewingCachedIndex = true` so the 「使用 <time> 的缓存索引」 banner is always shown!)
+        if !forceRefresh, let matched = indexManager.bestMatchingIndex(forPath: normPath) {
+            if openAndProjectIndex(
+                databaseURL: matched.databaseURL,
+                displayPath: normPath,
+                markAsCached: true,
+                sizeBytes: matched.sizeBytes
+            ) {
+                listPageIndex = 0
+                camera.reset()
+                selectedEntry = nil
+                errorMessage = nil
+                if persistsLastDirectory {
+                    lastDirectoryStore.save(normPath)
+                }
+                return
+            }
+        }
+
+        // 3. No matching persisted index (or explicit refresh): run persistent SQLite indexed scan
+        let targetRoot = forceRefresh ? (activeIndexRootPath ?? normPath) : normPath
+        runIndexedScan(scanRoot: targetRoot, displayPath: normPath, forceFullScan: forceRefresh)
+    }
+
+    private func runIndexedScan(
+        scanRoot rawScanRoot: String,
+        displayPath rawDisplayPath: String,
+        forceFullScan: Bool
+    ) {
+        let normRoot = NativeDiskScanTree.normalizePath(rawScanRoot)
+        let normDisplay = NativeDiskScanTree.normalizePath(rawDisplayPath)
         cancelScanOnly(userInitiated: false)
+
+        let manager = self.indexManager
+        let scanner = self.indexedScanner
+        let dbURL = manager.databaseURL(forRoot: normRoot)
+        let isWholeVolume = WholeVolumeScanPolicy.isWholeVolumeRoot(normRoot)
+        let compactionPolicy: DiskIndexCompactionPolicy = isWholeVolume ? .wholeVolume : .standard
+        let isIncrementalAttempt = !forceFullScan && FileManager.default.fileExists(atPath: dbURL.path)
+
+        // Close any active read session pointing at this DB before opening writer transactions
+        if activeIndexDatabaseURL?.path == dbURL.path {
+            activeIndexSession?.close()
+            activeIndexSession = nil
+        }
+
         isScanning = true
         errorMessage = nil
         scanProgress = NativeDiskScanProgress(
-            rootPath: normPath,
+            rootPath: normRoot,
             scannedFiles: 0,
-            scannedDirectories: 0,
+            scannedDirectories: 1,
             scannedAllocatedBytes: 0,
             scannedApparentBytes: 0,
             unreadableCount: 0,
             skippedCloudCount: 0,
-            currentDirectory: normPath,
+            currentDirectory: normRoot,
             elapsed: 0,
-            isHeartbeat: false
+            isHeartbeat: false,
+            reusedDirectories: 0,
+            isIncremental: isIncrementalAttempt,
+            phaseLabel: isIncrementalAttempt
+                ? "正在检查 FSEvents 变更记录…"
+                : (isWholeVolume ? "正在索引整个启动卷…" : "正在建立持久化磁盘索引…")
         )
 
-        let handle = nativeScanner.startScan(rootPath: normPath, options: NativeDiskScanOptions())
-        activeScanHandle = handle
+        let options = IndexedDiskScanOptions(
+            compactionPolicy: compactionPolicy,
+            useFSEvents: true,
+            forceFullScan: forceFullScan
+        )
+        let handle = scanner.startScan(rootPath: normRoot, databaseURL: dbURL, options: options)
+        activeIndexedScanHandle = handle
 
         scanProgressTask = Task { [weak self] in
             var lastUIUpdate = Date.distantPast
@@ -785,42 +944,63 @@ final class AnalyzeStore {
 
         activeTask = Task { [weak self] in
             do {
-                let tree = try await handle.resultTask.value
+                let summary = try await handle.resultTask.value
                 guard let store = self else { return }
                 await store.scanProgressTask?.value
                 store.scanProgressTask = nil
-                store.activeScanHandle = nil
+                store.activeIndexedScanHandle = nil
                 guard !Task.isCancelled else { return }
 
-                store.storeNativeTree(tree)
-                let projected = tree.snapshot(at: normPath, mode: store.measureMode)
-                let allEntries = tree.allDirectEntries(at: normPath, mode: store.measureMode) ?? projected?.entries ?? []
-                if let projected {
-                    store.cache[normPath] = projected
-                    store.snapshot = projected
+                // Auto-prune stale/oversized indexes in background (excluding the newly written DB)
+                let dbURLToKeep = summary.databaseURL
+                Task.detached(priority: .utility) {
+                    _ = manager.pruneIfNeeded(excluding: [dbURLToKeep])
                 }
-                store.allCurrentEntries = allEntries
+
+                let resolvedDisplay = store.openAndProjectIndex(
+                    databaseURL: summary.databaseURL,
+                    displayPath: normDisplay,
+                    markAsCached: false,
+                    sizeBytes: summary.databaseSizeBytes
+                )
+                    ? normDisplay
+                    : normRoot
+
+                if resolvedDisplay != normDisplay {
+                    _ = store.openAndProjectIndex(
+                        databaseURL: summary.databaseURL,
+                        displayPath: normRoot,
+                        markAsCached: false,
+                        sizeBytes: summary.databaseSizeBytes
+                    )
+                    store.pathStack = AnalyzeBreadcrumbBuilder
+                        .buildTrail(for: normRoot, homeDirectory: store.pathValidator.homeDirectory)
+                        .map(\.path)
+                }
+
+                store.lastScanSummary = summary
+                store.lastNativeScanDuration = summary.metadata.scanDuration
                 store.listPageIndex = 0
                 store.camera.reset()
-                store.lastNativeScanDuration = tree.scanDuration
                 store.selectedEntry = nil
                 store.scanProgress = nil
                 store.isScanning = false
                 if store.persistsLastDirectory {
-                    store.lastDirectoryStore.save(normPath)
+                    store.lastDirectoryStore.save(resolvedDisplay)
                 }
+                store.onIndexStorageChanged?()
             } catch is CancellationError {
                 guard let store = self else { return }
                 store.scanProgressTask?.cancel()
                 store.scanProgressTask = nil
-                store.activeScanHandle = nil
+                store.activeIndexedScanHandle = nil
                 store.scanProgress = nil
                 store.isScanning = false
             } catch {
                 guard let store = self else { return }
                 store.scanProgressTask?.cancel()
                 store.scanProgressTask = nil
-                store.activeScanHandle = nil
+                store.activeIndexedScanHandle = nil
                 store.scanProgress = nil
                 store.errorMessage = error.localizedDescription
                 store.isScanning = false
@@ -828,47 +1008,81 @@ final class AnalyzeStore {
         }
     }
 
-    private func projectFromCachedNativeTrees(
-        path normPath: String,
-        mode: DiskMeasureMode
-    ) -> (snapshot: AnalyzeSnapshot, allEntries: [AnalyzeEntry])? {
-        // Prefer exact root match, then most specific enclosing tree
-        if let exact = nativeTrees[normPath], let snap = exact.snapshot(at: normPath, mode: mode) {
-            lastNativeScanDuration = exact.scanDuration
-            let all = exact.allDirectEntries(at: normPath, mode: mode) ?? snap.entries
-            return (snap, all)
+    @discardableResult
+    func openAndProjectIndex(
+        databaseURL: URL,
+        displayPath: String,
+        markAsCached: Bool,
+        sizeBytes: Int64? = nil
+    ) -> Bool {
+        let normDisplay = NativeDiskScanTree.normalizePath(displayPath)
+        guard let session = try? DiskIndexQuerySession(databaseURL: databaseURL, lruCapacity: 16) else {
+            return false
         }
-        let matchingTrees = nativeTrees.values
-            .filter { $0.contains(path: normPath) }
-            .sorted { $0.rootPath.count > $1.rootPath.count }
-        for tree in matchingTrees {
-            if let snap = tree.snapshot(at: normPath, mode: mode) {
-                lastNativeScanDuration = tree.scanDuration
-                let all = tree.allDirectEntries(at: normPath, mode: mode) ?? snap.entries
-                return (snap, all)
-            }
+        guard let projected = try? session.snapshotAndBreakdowns(at: normDisplay, mode: measureMode) else {
+            session.close()
+            return false
         }
-        return nil
+        let page = try? session.listPage(
+            at: normDisplay,
+            mode: measureMode,
+            filterQuery: listFilterQuery,
+            categoryFilter: selectedCategoryFilter,
+            pageIndex: listPageIndex,
+            pageSize: AnalyzeListPagination.defaultPageSize
+        )
+
+        activeIndexSession?.close()
+        activeIndexSession = session
+        isViewingCachedIndex = markAsCached
+        activeIndexLastScanAt = session.metadata.lastScanAt
+        activeIndexRootPath = session.metadata.rootPath
+        activeIndexDatabaseURL = databaseURL
+        activeIndexDatabaseSizeBytes = sizeBytes ?? DiskIndexDatabase.totalDiskBytes(at: databaseURL)
+        activeIndexHasFSEventsCursor = (session.metadata.fsEventsUUID != nil && session.metadata.fsEventsLastEventID > 0)
+        lastNativeScanDuration = session.metadata.scanDuration
+
+        snapshot = projected.snapshot
+        cache[normDisplay] = projected.snapshot
+        allCurrentEntries = []
+        indexedCategoryBreakdowns = projected.breakdowns
+        indexedListPage = page
+        return true
     }
 
-    private func storeNativeTree(_ tree: NativeDiskScanTree) {
-        let root = tree.rootPath
-        // Drop any cached descendant trees now subsumed by this fresher scan
-        let redundantKeys = nativeTrees.keys.filter { key in
-            key != root && tree.contains(path: key)
+    @discardableResult
+    private func projectFromActiveIndexSession(path normPath: String, mode: DiskMeasureMode) -> Bool {
+        guard let session = activeIndexSession else { return false }
+        guard let projected = try? session.snapshotAndBreakdowns(at: normPath, mode: mode) else {
+            return false
         }
-        for key in redundantKeys {
-            nativeTrees.removeValue(forKey: key)
-            nativeTreeOrder.removeAll { $0 == key }
+        snapshot = projected.snapshot
+        cache[normPath] = projected.snapshot
+        allCurrentEntries = []
+        indexedCategoryBreakdowns = projected.breakdowns
+        indexedListPage = try? session.listPage(
+            at: normPath,
+            mode: mode,
+            filterQuery: listFilterQuery,
+            categoryFilter: selectedCategoryFilter,
+            pageIndex: listPageIndex,
+            pageSize: AnalyzeListPagination.defaultPageSize
+        )
+        return true
+    }
+
+    func refreshIndexedListPage() {
+        guard let currentPath, let session = activeIndexSession, session.contains(path: currentPath) else {
+            return
         }
-        nativeTrees[root] = tree
-        nativeTreeOrder.removeAll { $0 == root }
-        nativeTreeOrder.append(root)
-        // Bound cached tree count to avoid holding excessive memory across unrelated roots
-        while nativeTreeOrder.count > 4 {
-            let oldest = nativeTreeOrder.removeFirst()
-            nativeTrees.removeValue(forKey: oldest)
-        }
+        indexedListPage = try? session.listPage(
+            at: currentPath,
+            mode: effectiveMeasureMode,
+            filterQuery: listFilterQuery,
+            categoryFilter: selectedCategoryFilter,
+            pageIndex: listPageIndex,
+            pageSize: AnalyzeListPagination.defaultPageSize
+        )
     }
 
     func navigateToPath(_ targetPath: String?, direction: AnalyzeNavigationDirection? = nil) {

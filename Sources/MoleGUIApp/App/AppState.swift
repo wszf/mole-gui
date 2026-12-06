@@ -72,6 +72,12 @@ final class AppState {
     var debugPermanentDeleteIntercepted = false
     #endif
 
+    // Stage p17: Persistent SQLite Disk Index Management (Settings → 索引管理)
+    var diskIndexes: [DiskIndexEntryInfo] = []
+    var totalDiskIndexBytes: Int64 = 0
+    var isLoadingDiskIndexes = false
+    private var diskIndexRefreshTask: Task<Void, Never>?
+
     // Toast notification
     var toastMessage: String?
     private var toastTask: Task<Void, Never>?
@@ -186,14 +192,25 @@ final class AppState {
                 history.load()
             }
         }
+        self.analyzeStore.onIndexStorageChanged = { [weak self] in
+            self?.refreshDiskIndexes()
+        }
         #if DEBUG
         self.analyzeStore.debugForceReduceMotion = launchOptions.forceReduceMotion
         self.analyzeStore.persistsLastDirectory = !launchOptions.isAutomatedDebugRun
         #endif
         applyWindowAppearance()
+        if !launchOptions.isAutomatedDebugRun {
+            let manager = self.analyzeStore.indexManager
+            Task.detached(priority: .utility) {
+                _ = manager.pruneIfNeeded()
+            }
+        }
     }
 
     func cancelAllTasks() {
+        diskIndexRefreshTask?.cancel()
+        diskIndexRefreshTask = nil
         trashInspectTask?.cancel()
         trashInspectTask = nil
         smartDeleteLifecycleTask?.cancel()
@@ -450,6 +467,84 @@ final class AppState {
     func openFullDiskAccessSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Stage p17: Settings Disk Index Management
+
+    func refreshDiskIndexes() {
+        diskIndexRefreshTask?.cancel()
+        isLoadingDiskIndexes = true
+        let manager = analyzeStore.indexManager
+        diskIndexRefreshTask = Task { [weak self] in
+            let loaded: ([DiskIndexEntryInfo], Int64) = await Task.detached(priority: .userInitiated) {
+                let items = manager.listIndexes()
+                let total = manager.totalIndexBytes()
+                return (items, total)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.diskIndexes = loaded.0
+            self.totalDiskIndexBytes = loaded.1
+            self.isLoadingDiskIndexes = false
+        }
+    }
+
+    func deleteDiskIndex(_ entry: DiskIndexEntryInfo) {
+        analyzeStore.handleIndexesClearedOrDeleted(deletedURL: entry.databaseURL)
+        let manager = analyzeStore.indexManager
+        let url = entry.databaseURL
+        Task { [weak self] in
+            let result: Result<Int64, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try manager.deleteIndex(at: url) }
+            }.value
+            guard let self else { return }
+            switch result {
+            case .success(let freed):
+                self.showToast("已删除索引（释放 \(ByteSizeParser.formatDecimal(freed))）")
+                self.refreshDiskIndexes()
+            case .failure(let err):
+                self.showToast("删除索引失败：\(err.localizedDescription)")
+            }
+        }
+    }
+
+    func clearAllDiskIndexes() {
+        analyzeStore.handleIndexesClearedOrDeleted(deletedURL: nil)
+        let manager = analyzeStore.indexManager
+        Task { [weak self] in
+            let result: Result<(Int, Int64), Error> = await Task.detached(priority: .userInitiated) {
+                Result { try manager.clearAllIndexes() }
+            }.value
+            guard let self else { return }
+            switch result {
+            case .success(let (count, freed)):
+                if count > 0 {
+                    self.showToast("已清除 \(count) 个磁盘索引（释放 \(ByteSizeParser.formatDecimal(freed))）")
+                } else {
+                    self.showToast("索引目录已清空")
+                }
+                self.refreshDiskIndexes()
+            case .failure(let err):
+                self.showToast("清除索引失败：\(err.localizedDescription)")
+            }
+        }
+    }
+
+    func pruneExpiredDiskIndexes() {
+        let manager = analyzeStore.indexManager
+        let activeURL = analyzeStore.activeIndexDatabaseURL
+        Task { [weak self] in
+            let res: DiskIndexPruneResult = await Task.detached(priority: .userInitiated) {
+                let excluded: Set<URL> = activeURL.map { [$0] } ?? []
+                return manager.pruneIfNeeded(excluding: excluded)
+            }.value
+            guard let self else { return }
+            if res.removedCount > 0 {
+                self.showToast("已自动清理 \(res.removedCount) 个过期或超额索引（释放 \(ByteSizeParser.formatDecimal(res.reclaimedBytes))）")
+            } else {
+                self.showToast("所有索引均在 30 天有效期且 2 GB 上限内，无需清理")
+            }
+            self.refreshDiskIndexes()
         }
     }
 

@@ -221,9 +221,13 @@ struct AnalyzeView: View {
                 }
 
                 Button {
-                    store.scan(path: store.currentPath, forceRefresh: true)
+                    if store.currentPath != nil {
+                        store.incrementalUpdateCurrentIndex()
+                    } else {
+                        store.scan(path: nil, forceRefresh: true)
+                    }
                 } label: {
-                    Label(store.isScanning ? "扫描中…" : "重新分析", systemImage: "arrow.clockwise")
+                    Label(store.isScanning ? "扫描中…" : (store.isViewingCachedIndex ? "更新" : "重新分析"), systemImage: store.isViewingCachedIndex ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
                 }
                 .buttonStyle(PrimaryGradientButtonStyle())
                 .disabled(store.isScanning || store.isRemoving)
@@ -310,6 +314,30 @@ struct AnalyzeView: View {
                         }
 
                         Button {
+                            store.scanWholeDisk()
+                        } label: {
+                            Label("扫描整个磁盘 (Macintosh HD)", systemImage: "internaldrive")
+                        }
+                        .disabled(store.isScanning || store.isRemoving)
+
+                        if store.currentPath != nil {
+                            Button {
+                                store.incrementalUpdateCurrentIndex()
+                            } label: {
+                                Label("增量更新索引", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .disabled(store.isScanning || store.isRemoving)
+
+                            Button {
+                                store.fullRescanCurrentIndex()
+                            } label: {
+                                Label("完整重新扫描", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(store.isScanning || store.isRemoving)
+                        }
+                        Divider()
+
+                        Button {
                             appState.openTrashInFinder()
                         } label: {
                             Label("在访达中打开废纸篓", systemImage: "trash")
@@ -389,17 +417,29 @@ struct AnalyzeView: View {
                     .help("点击查看全部无法读取或跳过的路径")
                 } else if let snapshot, snapshot.isNativeScan {
                     HStack(spacing: 5) {
-                        Image(systemName: "bolt.fill")
+                        Image(systemName: store.isViewingCachedIndex ? "internaldrive.fill" : "bolt.fill")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(palette.accentCyan)
-                        if let duration = store.lastNativeScanDuration {
-                            Text(String(format: "原生扫描 · %.2fs", duration))
+                            .foregroundStyle(store.isViewingCachedIndex ? palette.review : palette.accentCyan)
+                        if store.isViewingCachedIndex {
+                            Text("SQLite 缓存索引 · \(ByteSizeParser.formatDecimal(store.activeIndexDatabaseSizeBytes))")
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        } else if let summary = store.lastScanSummary, summary.strategy != .fullScan {
+                            Text(String(format: "增量更新 · 复用 %lld 目录 · %.2fs", summary.reusedDirectoryCount, summary.metadata.scanDuration))
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        } else if let duration = store.lastNativeScanDuration {
+                            Text(String(format: "SQLite 索引 · %.2fs", duration))
                                 .font(.system(size: 11, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
                         } else {
-                            Text("原生扫描")
+                            Text("SQLite 索引")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
@@ -456,6 +496,21 @@ struct AnalyzeView: View {
                     } else {
                         // Breadcrumbs (with middle-collapse overflow menu) + Up Button + Quick Roots Bar
                         breadcrumbsCard(store: store, palette: palette)
+
+                        // Stage p17: Whole-Disk Scan Entry Callout on Overview
+                        if let snapshot, snapshot.overview, !store.isScanning {
+                            wholeDiskOverviewBanner(store: store, palette: palette)
+                        }
+
+                        // Stage p17: Cached SQLite Index Banner (never ship stale numbers silently)
+                        if store.isViewingCachedIndex, !store.isScanning, let cachedAt = store.activeIndexLastScanAt {
+                            cachedIndexBanner(cachedAt: cachedAt, store: store, palette: palette)
+                        }
+
+                        // Stage p17: Whole-Volume APFS Firmlink & Read-Only Scope Note
+                        if store.isCurrentWholeVolume, !store.isScanning, snapshot != nil {
+                            wholeVolumeScopeNotice(palette: palette)
+                        }
 
                         // Post-Removal Result Card (p6/p12 Trash + p13 Permanent Delete & Empty Trash)
                         if let result = store.removalResult {
@@ -549,6 +604,18 @@ struct AnalyzeView: View {
                                     }
                                     .buttonStyle(SecondaryGlassButtonStyle())
                                     .fixedSize()
+                                }
+
+                                if snapshot.totalUnreadableCount > 0 {
+                                    Button {
+                                        appState.openFullDiskAccessSettings()
+                                    } label: {
+                                        Label("完全磁盘访问", systemImage: "lock.shield")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                    }
+                                    .buttonStyle(SecondaryGlassButtonStyle())
+                                    .fixedSize()
+                                    .help("打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」以减少不可读系统路径")
                                 }
                             }
                             .padding(.horizontal, 14)
@@ -1058,7 +1125,7 @@ struct AnalyzeView: View {
                 HStack(spacing: 12) {
                     MoleSpinner(size: 26)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("正在使用原生并发引擎扫描目录…")
+                        Text(progress.phaseLabel ?? "正在建立持久化磁盘索引…")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                         Text(progress.displayCurrentDirectory())
@@ -1095,6 +1162,14 @@ struct AnalyzeView: View {
                         color: palette.safe,
                         palette: palette
                     )
+                    if progress.isIncremental && progress.reusedDirectories > 0 {
+                        scanStatChip(
+                            title: "已复用未变更目录",
+                            value: "\(DiskMeasureMode.formatCount(progress.reusedDirectories)) 个",
+                            color: palette.safe,
+                            palette: palette
+                        )
+                    }
                     if progress.unreadableCount > 0 {
                         scanStatChip(
                             title: "不可读路径",
@@ -1106,7 +1181,7 @@ struct AnalyzeView: View {
                 }
 
                 HStack {
-                    Text("使用 macOS getattrlistbulk 批量读取 · 自动去重硬链接、跳过云端占位与跨卷边界")
+                    Text("SQLite 持久化紧凑索引（低内存占用） · 自动去重硬链接、APFS 固件链接并跳过 /Volumes 与云端占位")
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textMuted)
                         .lineLimit(1)
@@ -1132,7 +1207,11 @@ struct AnalyzeView: View {
         HStack(spacing: 12) {
             MoleSpinner(size: 16)
             VStack(alignment: .leading, spacing: 2) {
-                Text("正在刷新目录扫描 · \(DiskMeasureMode.formatCount(progress.scannedFiles)) 个文件 · \(ByteSizeParser.formatDecimal(progress.scannedAllocatedBytes)) · \(progress.formattedElapsed)")
+                let prefix = progress.phaseLabel ?? (progress.isIncremental ? "正在增量更新索引" : "正在建立持久化索引")
+                let reusedPart = (progress.isIncremental && progress.reusedDirectories > 0)
+                    ? " · 已复用 \(DiskMeasureMode.formatCount(progress.reusedDirectories)) 目录"
+                    : ""
+                Text("\(prefix) · \(DiskMeasureMode.formatCount(progress.scannedFiles)) 个文件 · \(ByteSizeParser.formatDecimal(progress.scannedAllocatedBytes))\(reusedPart) · \(progress.formattedElapsed)")
                     .font(.system(size: 12.5, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(palette.textPrimary)
@@ -1300,6 +1379,7 @@ struct AnalyzeView: View {
 
                 HStack(spacing: 6) {
                     quickRootButton("总览", path: nil, palette: palette)
+                    quickRootButton("整个磁盘", path: "/", palette: palette)
                     quickRootButton("主目录", path: NSHomeDirectory(), palette: palette)
                     quickRootButton("应用程序", path: "/Applications", palette: palette)
                     quickRootButton("资源库", path: "\(NSHomeDirectory())/Library", palette: palette)
@@ -1308,6 +1388,181 @@ struct AnalyzeView: View {
             }
         }
     }
+
+    // MARK: - Stage p17: Cached Index Banner, Whole-Disk Callout & APFS Scope Notice
+
+    private func cachedIndexBanner(
+        cachedAt: Date,
+        store: AnalyzeStore,
+        palette: MolePalette
+    ) -> some View {
+        let formattedTime = Self.indexTimestampFormatter.string(from: cachedAt)
+        let rootLabel: String = {
+            guard let r = store.activeIndexRootPath else { return "" }
+            if r == "/" { return "Macintosh HD (/)" }
+            let home = store.pathValidator.homeDirectory
+            if r == home { return "~" }
+            if r.hasPrefix(home + "/") { return "~" + r.dropFirst(home.count) }
+            return r
+        }()
+        let dbSizeText = ByteSizeParser.formatDecimal(store.activeIndexDatabaseSizeBytes)
+
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(palette.accentCyan.opacity(0.16))
+                    .frame(width: 32, height: 32)
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(palette.accentCyan)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text("使用 \(formattedTime) 的缓存索引")
+                        .font(.system(size: 13, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+
+                    if store.activeIndexHasFSEventsCursor {
+                        Text("支持 FSEvents 增量更新")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(palette.safe)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(palette.safe.opacity(0.15)))
+                            .fixedSize()
+                    }
+                }
+
+                Text("索引根目录：\(rootLabel) · 索引体积 \(dbSizeText) · 点击「更新」仅重扫变更目录，或「完整重新扫描」重建索引")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                Button {
+                    store.incrementalUpdateCurrentIndex()
+                } label: {
+                    Label("更新", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .buttonStyle(PrimaryGradientButtonStyle())
+                .disabled(store.isScanning || store.isRemoving)
+                .fixedSize()
+
+                Button {
+                    store.fullRescanCurrentIndex()
+                } label: {
+                    Label("完整重新扫描", systemImage: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .buttonStyle(SecondaryGlassButtonStyle())
+                .disabled(store.isScanning || store.isRemoving)
+                .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(palette.bgCard)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(palette.accentCyan.opacity(0.38), lineWidth: 1)
+                )
+        )
+    }
+
+    private func wholeDiskOverviewBanner(
+        store: AnalyzeStore,
+        palette: MolePalette
+    ) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [palette.accentStart, palette.accentCyan],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 38, height: 38)
+                Image(systemName: "internaldrive.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("需要深度排查整块启动磁盘？")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text("扫描 Macintosh HD (/)：自动处理 APFS 固件链接避免重复统计，跳过 /Volumes 与云端占位，结果落盘至紧凑 SQLite 索引支持极速增量更新。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 10)
+
+            Button {
+                store.scanWholeDisk()
+            } label: {
+                Label("扫描整个磁盘", systemImage: "internaldrive")
+                    .font(.system(size: 12.5, weight: .bold))
+            }
+            .buttonStyle(PrimaryGradientButtonStyle())
+            .disabled(store.isScanning || store.isRemoving)
+            .fixedSize()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.bgCard)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(palette.accentEnd.opacity(0.35), lineWidth: 1)
+                )
+        )
+    }
+
+    private func wholeVolumeScopeNotice(palette: MolePalette) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "internaldrive.fill")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(palette.accentCyan)
+            Text("启动卷全盘视角：已对 APFS 固件链接去重（/Users 等仅统计一次，不重复计入 /System/Volumes/Data），已跳过 /Volumes、/dev 与其他挂载卷，/private/var/vm 仅只读计入。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(palette.bgSubtleSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                )
+        )
+    }
+
+    private static let indexTimestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
 
     private func breadcrumbChevron(palette: MolePalette) -> some View {
         Image(systemName: "chevron.right")

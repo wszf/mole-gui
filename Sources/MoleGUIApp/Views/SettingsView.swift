@@ -240,6 +240,9 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                // Stage p17: Disk Analysis Persistent Index Management Card
+                diskIndexManagementCard(palette: palette)
+
                 // Safety Guarantees Card
                 GlassCard(padding: 20, cornerRadius: 18, accentTint: palette.safe) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -258,7 +261,231 @@ struct SettingsView: View {
             }
             .padding(26)
         }
+        .onAppear {
+            appState.refreshDiskIndexes()
+        }
     }
+
+    // MARK: - Stage p17: Disk Analysis Index Management Card
+
+    private func diskIndexManagementCard(palette: MolePalette) -> some View {
+        let totalText = ByteSizeParser.formatDecimal(appState.totalDiskIndexBytes)
+        let indexDirDisplay: String = {
+            let path = appState.analyzeStore.indexManager.indexDirectoryURL.path
+            let home = NSHomeDirectory()
+            if path.hasPrefix(home + "/") {
+                return "~" + path.dropFirst(home.count)
+            }
+            return path
+        }()
+
+        return GlassCard(padding: 20, cornerRadius: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "cylinder.split.1x2.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(palette.accentCyan)
+                        Text("索引管理")
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+
+                    Text("共 \(appState.diskIndexes.count) 个 · \(totalText)")
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.accentCyan)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(palette.accentCyan.opacity(0.15)))
+                        .fixedSize()
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        appState.refreshDiskIndexes()
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .disabled(appState.isLoadingDiskIndexes)
+                    .fixedSize()
+                }
+
+                Text("磁盘分析使用紧凑型 SQLite 持久化索引以降低内存占用并加速增量重扫。索引仅存放在 \(indexDirDisplay) 下，自动清理超过 30 天未使用的索引，总容量上限 2 GB（按最旧优先淘汰）。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(3)
+
+                if appState.isLoadingDiskIndexes && appState.diskIndexes.isEmpty {
+                    HStack(spacing: 10) {
+                        MoleSpinner(size: 16)
+                        Text("正在读取索引列表…")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .padding(.vertical, 8)
+                } else if appState.diskIndexes.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 15))
+                            .foregroundStyle(palette.textMuted)
+                        Text("暂无已保存的磁盘索引；在「磁盘分析」中扫描目录或整个磁盘后将自动建立持久化索引。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(palette.bgSubtleSurface)
+                    )
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(appState.diskIndexes) { item in
+                            diskIndexRow(item, palette: palette)
+                        }
+                    }
+                }
+
+                Divider().overlay(palette.cardBorder)
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("总占用：\(totalText) / 上限 2.00 GB")
+                            .font(.system(size: 12, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textPrimary)
+                        Text("「清除索引」仅删除 MoleGUI 索引目录内的 .sqlite 文件，绝不触碰任何用户文件。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.textMuted)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        appState.pruneExpiredDiskIndexes()
+                    } label: {
+                        Label("自动整理", systemImage: "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .disabled(appState.diskIndexes.isEmpty)
+                    .fixedSize()
+
+                    Button {
+                        appState.clearAllDiskIndexes()
+                    } label: {
+                        Label("清除索引", systemImage: "trash")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(appState.diskIndexes.isEmpty ? palette.textMuted : palette.accentOrange)
+                    }
+                    .buttonStyle(SecondaryGlassButtonStyle())
+                    .disabled(appState.diskIndexes.isEmpty)
+                    .fixedSize()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func diskIndexRow(_ item: DiskIndexEntryInfo, palette: MolePalette) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill((item.isWholeVolume ? palette.accentEnd : palette.accentCyan).opacity(0.15))
+                    .frame(width: 32, height: 32)
+                Image(systemName: item.isWholeVolume ? "internaldrive.fill" : "folder.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(item.isWholeVolume ? palette.accentEnd : palette.accentCyan)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
+                    Text(item.displayRootPath())
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if item.isWholeVolume {
+                        Text("全盘")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(palette.accentEnd)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(palette.accentEnd.opacity(0.16)))
+                            .fixedSize()
+                    }
+
+                    if item.hasFSEventsCursor {
+                        Text("FSEvents")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(palette.safe)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(palette.safe.opacity(0.15)))
+                            .fixedSize()
+                    }
+                }
+
+                let timeStr = Self.indexDateFormatter.string(from: item.lastScanAt)
+                Text("上次扫描：\(timeStr) · \(DiskMeasureMode.formatCount(item.totalFiles)) 个文件 · \(DiskMeasureMode.formatCount(item.totalDirectories)) 个目录")
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Text(item.sizeDisplay)
+                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(palette.textPrimary)
+                .fixedSize()
+
+            Button {
+                appState.deleteDiskIndex(item)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(palette.bgCard)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(palette.cardBorder, lineWidth: 1)
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("删除此目录的 SQLite 索引文件（不影响真实磁盘文件）")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(palette.bgSubtleSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                )
+        )
+        .help(item.rootPath)
+    }
+
+    private static let indexDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
 
     private func safetyLine(_ text: String, palette: MolePalette) -> some View {
         HStack(alignment: .top, spacing: 8) {
