@@ -78,8 +78,17 @@ jobs:
             brew install xcodegen
           fi
 
+      - name: Cache Mole runtime downloads
+        uses: actions/cache@v6
+        with:
+          path: vendor/cache
+          key: mole-runtime-${{ hashFiles('Scripts/mole-runtime.env') }}
+
       - name: Test
         run: ./Scripts/test.sh
 
       - name: Build Release
         run: ./Scripts/build.sh Release
+
+      - name: Verify bundled Mole runtime
+        run: ./Scripts/verify-bundle.sh build/Release/MoleGUI.app

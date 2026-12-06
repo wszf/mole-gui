@@ -77,6 +77,12 @@ jobs:
             brew install xcodegen
           fi
 
+      - name: Cache Mole runtime downloads
+        uses: actions/cache@v6
+        with:
+          path: vendor/cache
+          key: mole-runtime-${{ hashFiles('Scripts/mole-runtime.env') }}
+
       - name: Verify tag matches Info.plist version
         run: |
           set -euo pipefail
@@ -92,6 +98,9 @@ jobs:
 
       - name: Build Release
         run: ./Scripts/build.sh Release
+
+      - name: Verify bundled Mole runtime
+        run: ./Scripts/verify-bundle.sh build/Release/MoleGUI.app
 
       - name: Package app
         run: |
@@ -119,6 +128,8 @@ jobs:
             -f target_commitish="${GITHUB_SHA}" \
             --jq .body > generated-notes.md
 
+          # shellcheck source=/dev/null
+          source Scripts/mole-runtime.env
           {
             cat <<'EOF'
           ## 系统要求与打开方式
@@ -136,15 +147,20 @@ jobs:
 
           - macOS 14.0 及以上
           - Apple silicon（arm64）
-          - 已安装 Mole CLI：`brew install mole`
 
-          未安装 `mo` 时，应用会显示引导页。
+          ## 内置 Mole 运行时
+
+          应用已内置未经修改的 [Mole](https://github.com/tw93/Mole) @MOLE_VERSION@（GPL-3.0，作为独立程序一并分发），无需安装 Homebrew 或 `brew install mole`。设置页可切换为 Homebrew 版或自定义路径。
+
+          - 对应源码：https://github.com/tw93/Mole/tree/@MOLE_TAG@
+          - 许可证与来源说明：应用包内 `Contents/Resources/mole/LICENSE`、`SOURCE.txt`
+          - MoleGUI 自身使用 MIT 许可证
 
           ## 变更
 
           EOF
             cat generated-notes.md
-          } > release-notes.md
+          } | sed -e "s/@MOLE_VERSION@/${MOLE_VERSION}/g" -e "s/@MOLE_TAG@/${MOLE_TAG}/g" > release-notes.md
 
           gh release create "${TAG}" \
             --title "MoleGUI ${VERSION}" \
