@@ -484,3 +484,47 @@ open build/Release/MoleGUI.app
 - **安全与环境确认**：
   - 2 项假目录已通过应用内「撤销」完整移回 `~/Scratch/molegui-p12-fixture/`，随后仅删除了 `~/Scratch/molegui-p12-fixture/` 目录；**全程未触碰用户真实 `~/.Trash` 或任何真实用户文件**。
   - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
+
+---
+
+## 14. Stage p13 清空废纸篓 + 磁盘分析永久删除（仅限用户主动确认的破坏性操作）
+
+### 14.1 核心协议与执行引擎（`MoleCore`）
+1. **可注入废纸篓清空协议与实现（`Sources/MoleCore/Trash/TrashEmptyingService.swift`）**：
+   - 新增领域模型 `TrashSummary`（废纸篓大小、项目数、估算标记、FDA 权限状态）、`TrashEmptyFailure`、`TrashEmptyResult`（精确释放量、移除项数、部分失败明细、用户取消标记、FDA/自动化权限拒绝降级提示）以及 `TrashEmptying` 协议。
+   - **`LiveTrashEmptier`**：
+     - 只读探测 `~/.Trash` 均在独立后台队列完成（自动排除 `.DS_Store`、不跟随符号链接）；当缺少 macOS「完全磁盘访问权限（FDA）」导致 `~/.Trash` 不可读时平静降级（回退显示 `mo status --json` 的 `trashSize` 并在弹窗内引导前往系统设置授权）。
+     - 面向真实 `~/.Trash` 时优先调用系统访达 `NSAppleScript`（`tell application "Finder" to empty trash`，无需 FDA 且同步刷新系统废纸篓状态），遇用户取消（`-128`）立即中止不重试；若访达自动化权限受限且 `~/.Trash` 可直接读取，则平滑回退为逐项 `FileManager.removeItem` 并完整汇报锁定/占用项的部分失败明细；任何指向自定义临时目录的实例默认关闭 AppleScript，绝不触碰真实 `~/.Trash`。
+     - 内置目录安全守卫（`validateTrashDirectoryTarget`），拒绝 `/`、`~`、`/Volumes/*` 及所有系统目录。
+   - **`MockTrashEmptier`**：线程安全可脚本化 Mock，供单元测试与调试预览注入。
+2. **磁盘分析永久删除引擎（`Sources/MoleCore/Analyze/AnalyzeTrashExecutor.swift`）**：
+   - 扩展 `AnalyzeRemovalMode`（`.moveToTrash` / `.permanentDelete`）、`AnalyzeDeletedItemRecord` 与 `AnalyzePermanentDeleting` 协议。
+   - `LiveAnalyzeTrashExecutor.startPermanentDelete(...)` 在独立后台串行队列执行：复用 p12 同一份 `AnalyzePathValidator`（拒绝 `/Volumes/*`、系统目录、`com.apple.*`、主目录/`~/Library` 根、符号链接逃逸、应用自身及上级祖先、Mole 白名单），并额外做 `~/.Trash` 路径双重兜底拦截（绝不批量操作废纸篓内容）；经 `lstat` 检测后仅对已校验标记路径逐项调用 `FileManager.removeItem`（不跟随叶子符号链接、不调用 Shell `rm`），同步以 `AsyncStream<CleanExecutionProgress>` + 5 Hz 心跳与协作取消驱动进度舞台。
+   - 永久删除产出的 `AnalyzeRemovalResult` 强制置空 `trashRecords`、`canUndo == false`、`canRevealInTrash == false`，杜绝伪造撤销。
+
+### 14.2 独立破坏性二次确认与多入口界面联动（`MoleGUIApp`）
+1. **独立清空废纸篓确认弹窗（`EmptyTrashConfirmationSheet.swift`）**：
+   - 展示当前废纸篓大小与项目数、醒目红色破坏性样式、明确警示文案「**永久删除，无法恢复**」，默认焦点始终在「**取消**」；未授 FDA 时平静展示说明并提供「打开完全磁盘访问设置」入口；已知为空时自动禁用确认按钮。
+   - 由 `AppState` 统一协调 `requestEmptyTrashConfirmation()` / `executeConfirmedEmptyTrash()`，清空成功后自动刷新 `StatusStore`（概览废纸篓大小与侧栏磁盘可用空间）、`HistoryStore` 与 `AnalyzeStore` 缓存，并隐藏已失效的废纸篓「撤销」按钮。
+2. **「清空废纸篓…」全应用入口覆盖**：
+   - **概览页（`OverviewView`）**：在磁盘环卡片的「废纸篓」指标正下方新增「清空废纸篓…」操作胶囊。
+   - **磁盘分析页（`AnalyzeView`）**：在页头操作区新增「更多选项（`⋯`）」菜单，内置「清空废纸篓…」与「在访达中打开废纸篓」。
+   - **操作后废纸篓结果卡**：在 p12 磁盘分析结果卡（`AnalyzeRemovalResultCard`）、p6 卸载应用完整/部分结果卡（`UninstallView`）、SmartDelete 悬浮面板结果栏（`SmartDeletePanelController`）及系统清理废纸篓结果卡（`CleanSelectionResultCard`）均提供「清空废纸篓…」入口。
+3. **磁盘分析「永久删除…」独立更强二次确认（`AnalyzeReviewSheet.swift`、`PermanentDeleteConfirmationSheet.swift`、`AnalyzeView.swift`、`AnalyzeRemovalResultCard.swift`）**：
+   - 在 p12「待删除审核清单」页脚新增独立红色描边按钮「永久删除…」（同时保持「移到废纸篓…」为主按钮，视觉优先引导可恢复路径）。
+   - 点击「永久删除…」后切换至独立 `PermanentDeleteConfirmationSheet`：红色不可逆警示横幅、`FileManager.removeItem` 操作说明、待删除路径明细，以及默认未勾选的强制二次确认复选框「**我已了解无法恢复（以上 N 项将被永久删除，不进废纸篓）**」——未勾选前「永久删除」按钮保持禁用，默认焦点始终在「取消」。
+   - 确认执行后复用 p8 `OperationProgressStage`（`.permanent` 警示渐变）并在 `AnalyzeRemovalResultCard` 中呈现「永久删除 · 不进废纸篓 · 不可撤销」「已永久释放 X」结果卡及可展开明细。
+
+### 14.3 构建、单元测试、实机安全预览与布局验收结果
+- **构建与单测**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **76/76** 单元测试通过（`TrashEmptyAndPermanentDeleteTests` 新增 8 项隔离测试，覆盖独立临时“废纸篓”目录探测与清空且不跟随外部符号链接、锁定目录部分失败汇报、无权限目录 FDA 优雅降级、危险目录安全拦截、`MockTrashEmptier`、`LiveAnalyzeTrashExecutor.startPermanentDelete` 路径校验矩阵含 `~/.Trash`/`/Volumes`/系统/符号链接逃逸/白名单拒绝、协作取消保留剩余文件，以及永久删除结果禁用撤销断言）。
+- **只读确认弹窗实机验收与截图（严格拦截执行，零真实删除、零触碰 `~/.Trash`）**：
+  - 使用 Debug 构建执行 `-MoleGUIP13AuditDir` + `-MoleGUIP13FixtureDir ~/Scratch/molegui-p13-fixture`，在真实 `NSWindow` 中按顺序检验概览页、清空废纸篓确认弹窗（夹具数据 `1.84 GB · 17 项`，`debugEmptyTrashIntercepted = true` 拦截确认并取消）、磁盘分析（`1180×760` 与 `1100×640`）、待删除审核清单与永久删除确认弹窗（`debugPermanentDeleteIntercepted = true` 拦截确认并取消）。
+  - 实机布局与红绿灯探针全部通过：**`P13_AUDIT_PASSED (0 layout/traffic-light violations; both destructive sheets previewed, intercepted & cancelled with 0 files touched)`**。
+  - 已保存并逐张人工核验 4 张 2x Retina 验收截图至 `docs/screenshots/`：
+    - `docs/screenshots/p13_empty_trash_confirm_dark.png`（深色：清空废纸篓独立确认弹窗，显示废纸篓大小 `1.84 GB`、项目数 `17 项`、「永久删除，无法恢复」警示、默认「取消」与红色确认按钮）
+    - `docs/screenshots/p13_empty_trash_confirm_light.png`（浅色模式对比验收）
+    - `docs/screenshots/p13_delete_permanently_confirm_dark.png`（深色：磁盘分析永久删除独立确认弹窗，显示待删路径清单、默认未勾选的「我已了解无法恢复」二次确认复选框、禁用态红色按钮与默认「取消」）
+    - `docs/screenshots/p13_review_dark.png`（深色：升级后的待删除审核清单，同时提供「永久删除…」与主按钮「移到废纸篓…」）
+- **安全与环境确认**：
+  - **全程未清空、未修改用户真实 `~/.Trash`，亦未对任何真实用户文件或假夹具执行永久删除**；审核完成后确认假夹具文件 100% 完好，随后仅清理了临时夹具目录 `~/Scratch/molegui-p13-fixture`。
+  - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
