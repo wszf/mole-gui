@@ -161,6 +161,15 @@ final class AppState {
                 history.load()
             }
         }
+        self.analyzeStore.onEnvironmentMutated = {
+            Task {
+                await status.refreshOnce()
+                history.load()
+            }
+        }
+        #if DEBUG
+        self.analyzeStore.debugForceReduceMotion = launchOptions.forceReduceMotion
+        #endif
         applyWindowAppearance()
     }
 
@@ -267,6 +276,11 @@ final class AppState {
             }
             #endif
         case .analyze:
+            #if DEBUG
+            if launchOptions.p12AnalyzeAuditDir != nil {
+                break
+            }
+            #endif
             if analyzeStore.snapshot == nil && !analyzeStore.isScanning {
                 analyzeStore.scan(path: nil)
             }

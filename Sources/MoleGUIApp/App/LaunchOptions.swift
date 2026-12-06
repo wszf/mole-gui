@@ -95,6 +95,8 @@ struct LaunchOptions: Sendable {
     let forceReduceMotion: Bool
     let p10LayoutAuditDir: String?
     let p11TrafficAuditDir: String?
+    let p12AnalyzeAuditDir: String?
+    let p12AnalyzeFixtureDir: String?
     let snapshotWidth: Double
     let snapshotHeight: Double
 
@@ -128,6 +130,8 @@ struct LaunchOptions: Sendable {
         var forceReduceMotion = false
         var p10LayoutAuditDir: String?
         var p11TrafficAuditDir: String?
+        var p12AnalyzeAuditDir: String?
+        var p12AnalyzeFixtureDir: String?
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
 
@@ -279,6 +283,16 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIP12AuditDir", idx + 1 < arguments.count {
+                p12AnalyzeAuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIP12FixtureDir", idx + 1 < arguments.count {
+                p12AnalyzeFixtureDir = DebugHookConfig.validatedExtraWatchDirectory(arguments[idx + 1])
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
                 if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
                     snapshotWidth = w
@@ -318,6 +332,8 @@ struct LaunchOptions: Sendable {
             forceReduceMotion: forceReduceMotion,
             p10LayoutAuditDir: p10LayoutAuditDir,
             p11TrafficAuditDir: p11TrafficAuditDir,
+            p12AnalyzeAuditDir: p12AnalyzeAuditDir,
+            p12AnalyzeFixtureDir: p12AnalyzeFixtureDir,
             snapshotWidth: snapshotWidth,
             snapshotHeight: snapshotHeight
         )
@@ -351,6 +367,8 @@ struct LaunchOptions: Sendable {
             forceReduceMotion: false,
             p10LayoutAuditDir: nil,
             p11TrafficAuditDir: nil,
+            p12AnalyzeAuditDir: nil,
+            p12AnalyzeFixtureDir: nil,
             snapshotWidth: 1180,
             snapshotHeight: 760
         )
@@ -375,6 +393,7 @@ struct LaunchOptions: Sendable {
             || showMockMoleCleanProgress
             || p10LayoutAuditDir != nil
             || p11TrafficAuditDir != nil
+            || p12AnalyzeAuditDir != nil
         #else
         return false
         #endif

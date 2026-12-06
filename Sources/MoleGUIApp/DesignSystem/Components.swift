@@ -93,6 +93,8 @@ struct MoleSegmentedPicker<Option: Hashable & Identifiable>: View {
                 } label: {
                     Text(label(option))
                         .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(isSelected ? .white : palette.textSecondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)

@@ -95,6 +95,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.cleanBatchScreenshotDir != nil
             || state.launchOptions.p10LayoutAuditDir != nil
             || state.launchOptions.p11TrafficAuditDir != nil
+            || state.launchOptions.p12AnalyzeAuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -133,7 +134,10 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p11Dir = appState.launchOptions.p11TrafficAuditDir {
+    if let p12Dir = appState.launchOptions.p12AnalyzeAuditDir,
+       let fixtureDir = appState.launchOptions.p12AnalyzeFixtureDir {
+        await runP12AnalyzeMarkAudit(toDirectory: p12Dir, fixtureDir: fixtureDir, appState: appState)
+    } else if let p11Dir = appState.launchOptions.p11TrafficAuditDir {
         await runP11TrafficLightsAudit(toDirectory: p11Dir, appState: appState)
     } else if let p10Dir = appState.launchOptions.p10LayoutAuditDir {
         await runP10LiveLayoutAudit(toDirectory: p10Dir, appState: appState)
@@ -249,7 +253,7 @@ private func checkLiveWindowInvariants(label: String, window: NSWindow?) -> [Str
             }
             ancestor = view.superview
         }
-        if !btn.isEnabled {
+        if !btn.isEnabled && !(btnType == .closeButton && !window.sheets.isEmpty) {
             violations.append("[\(label)] \(btnName) button isEnabled == false")
         }
         let winRect = btn.convert(btn.bounds, to: nil)
@@ -815,6 +819,192 @@ private func runP11TrafficLightsAudit(toDirectory dirPath: String, appState: App
     exit(allViolations.isEmpty ? 0 : 3)
 }
 
+@MainActor
+private func runP12AnalyzeMarkAudit(
+    toDirectory dirPath: String,
+    fixtureDir: String,
+    appState: AppState
+) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let shotsDir = dirURL.appendingPathComponent("screenshots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    func check(_ label: String) {
+        let v = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: v)
+        logLines.append(v.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(v.joined(separator: "; "))")
+    }
+
+    // 1. Scan isolated dummy fixture directory via real read-only `mo analyze --json <fixtureDir>`
+    appState.selectedPage = .analyze
+    appState.analyzeStore.jumpToRoot(fixtureDir)
+    let scanDeadline = Date().addingTimeInterval(20.0)
+    while (appState.analyzeStore.isScanning || appState.analyzeStore.snapshot == nil) && Date() < scanDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P12_SCANNED_1180x760")
+
+    guard let snapshot = appState.analyzeStore.snapshot, !snapshot.entries.isEmpty else {
+        logLines.append("ERROR: Fixture scan produced empty snapshot (err=\(appState.analyzeStore.errorMessage ?? "nil"))")
+        try? logLines.joined(separator: "\n").write(to: dirURL.appendingPathComponent("p12-audit.log"), atomically: true, encoding: .utf8)
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    // 2. Mark 2 dummy items inside ~/Scratch/molegui-p12-fixture/
+    let markableEntries = snapshot.entries.filter { entry in
+        appState.analyzeStore.refusalReason(for: entry) == nil
+            && DebugHookConfig.isAutoConfirmSafeForDummyFixtures(paths: [entry.path])
+    }
+    let targetTwo = Array(markableEntries.prefix(2))
+    guard targetTwo.count == 2 else {
+        logLines.append("ERROR: Expected 2 markable dummy fixture entries, found \(markableEntries.count)")
+        try? logLines.joined(separator: "\n").write(to: dirURL.appendingPathComponent("p12-audit.log"), atomically: true, encoding: .utf8)
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    for entry in targetTwo {
+        let outcome = appState.analyzeStore.toggleMark(for: entry)
+        logLines.append("MARK \(entry.name): \(outcome)")
+    }
+    appState.analyzeStore.selectedEntry = targetTwo.first
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P12_MARKED_DARK_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p12_mark_dark.png").path
+    )
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p12_mark_light.png").path
+    )
+
+    // 3. Open Review sheet
+    appState.analyzeStore.showingReviewSheet = true
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P12_REVIEW_DARK_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p12_review_dark.png").path
+    )
+    appState.analyzeStore.showingReviewSheet = false
+    try? await Task.sleep(for: .milliseconds(250))
+
+    // 4. Confirm & Move to Trash (strictly guarded by dummy fixture marker)
+    let markedPaths = appState.analyzeStore.markedItems.map(\.path)
+    guard DebugHookConfig.isAutoConfirmSafeForDummyFixtures(paths: markedPaths),
+          let req = appState.analyzeStore.buildMoveToTrashConfirmationRequest() else {
+        logLines.append("ERROR: Dummy fixture safety guard refused paths: \(markedPaths)")
+        try? logLines.joined(separator: "\n").write(to: dirURL.appendingPathComponent("p12-audit.log"), atomically: true, encoding: .utf8)
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    appState.requestConfirmation(req) {}
+    try? await Task.sleep(for: .milliseconds(300))
+    check("P12_CONFIRM_SHEET_1180x760")
+    appState.pendingConfirmation = nil
+    try? await Task.sleep(for: .milliseconds(150))
+
+    appState.analyzeStore.executeConfirmedMoveToTrash()
+    let removeDeadline = Date().addingTimeInterval(20.0)
+    while (appState.analyzeStore.isRemoving || appState.analyzeStore.removalResult == nil || appState.analyzeStore.isScanning)
+            && Date() < removeDeadline {
+        try? await Task.sleep(for: .milliseconds(120))
+    }
+    try? await Task.sleep(for: .milliseconds(450))
+    check("P12_RESULT_DARK_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p12_result_dark.png").path
+    )
+
+    if let window {
+        _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p12_live_theme_dark.png").path)
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(300))
+        check("P12_RESULT_DARK_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    if let res = appState.analyzeStore.removalResult {
+        logLines.append("TRASH_RESULT: moved=\(res.movedCount) bytes=\(res.movedBytes) skipped=\(res.skipped.count) failed=\(res.failed.count)")
+        if res.movedCount != 2 {
+            allViolations.append("[P12_TRASH] Expected movedCount == 2, got \(res.movedCount)")
+        }
+    } else {
+        allViolations.append("[P12_TRASH] Missing removalResult")
+    }
+
+    // 5. Undo via recorded Trash URLs so both dummy items move right back to fixtureDir (zero Trash residue!)
+    if let restore = await appState.analyzeStore.undoLastRemoval() {
+        logLines.append("UNDO_RESULT: restored=\(restore.restoredPaths.count) failures=\(restore.failures.count)")
+        if restore.restoredPaths.count != 2 || !restore.failures.isEmpty {
+            allViolations.append("[P12_UNDO] Expected 2 restored with 0 failures, got restored=\(restore.restoredPaths.count) failures=\(restore.failures.count)")
+        }
+    } else {
+        allViolations.append("[P12_UNDO] undoLastRemoval returned nil")
+    }
+
+    let undoScanDeadline = Date().addingTimeInterval(15.0)
+    while appState.analyzeStore.isScanning && Date() < undoScanDeadline {
+        try? await Task.sleep(for: .milliseconds(120))
+    }
+    try? await Task.sleep(for: .milliseconds(300))
+    check("P12_AFTER_UNDO_1180x760")
+
+    for path in markedPaths {
+        if !FileManager.default.fileExists(atPath: path) {
+            allViolations.append("[P12_UNDO] Restored path missing on disk: \(path)")
+        }
+    }
+
+    let summary = allViolations.isEmpty
+        ? "P12_AUDIT_PASSED (0 layout/traffic-light violations, 2 items marked->reviewed->trashed->undone)"
+        : "P12_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p12-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
 /// Renders the exact live SwiftUI MainWindowView hierarchy (sidebar + detail + optional confirmation sheet)
 /// at 2x Retina using ImageRenderer so screenshots work even when macOS Screen Recording blocks `screencapture`.
 private struct DebugSnapshotCanvas: View {
@@ -875,6 +1065,19 @@ private struct DebugSnapshotCanvas: View {
                             .strokeBorder(palette.cardBorder, lineWidth: 1)
                     )
                     .shadow(color: .black.opacity(0.5), radius: 30, x: 0, y: 14)
+            } else if appState.analyzeStore.showingReviewSheet {
+                Color.black.opacity(0.42)
+                AnalyzeReviewSheet(
+                    store: appState.analyzeStore,
+                    onClose: {},
+                    onRequestMoveToTrash: {}
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.5), radius: 30, x: 0, y: 14)
             }
         }
         .frame(width: width, height: height)

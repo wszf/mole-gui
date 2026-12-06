@@ -439,8 +439,15 @@ final class CleanStore {
 @MainActor
 @Observable
 final class AnalyzeStore {
-    private let runner: MoleRunning
-    private var activeTask: Task<Void, Never>?
+    let runner: MoleRunning
+    let trashExecutor: AnalyzeTrashExecuting
+    let trashRestorer: AnalyzeTrashRestoring
+    let pathValidator: AnalyzePathValidator
+
+    var activeTask: Task<Void, Never>?
+    var activeRemovalHandle: AnalyzeRemovalHandle?
+    var removalProgressTask: Task<Void, Never>?
+    var removalTask: Task<Void, Never>?
 
     var snapshot: AnalyzeSnapshot?
     var pathStack: [String?] = [nil] // nil = machine overview
@@ -448,8 +455,40 @@ final class AnalyzeStore {
     var errorMessage: String?
     var cache: [String: AnalyzeSnapshot] = [:]
 
-    init(runner: MoleRunning) {
+    // Stage p12: Mark for removal + Review + Move to Trash state
+    var markSession: AnalyzeMarkSession = AnalyzeMarkSession()
+    var selectedEntry: AnalyzeEntry?
+    var showingReviewSheet = false
+
+    var isRemoving = false
+    var isCancellingRemoval = false
+    var removalProgress: CleanExecutionProgress?
+    var completionTransition: OperationCompletionSummary?
+    var removalResult: AnalyzeRemovalResult?
+    var restoreResult: TrashRestoreResult?
+    var isRestoring = false
+    var debugItemDelayMilliseconds: Int = 0
+    var debugForceReduceMotion: Bool = false
+
+    /// Called after Trash removal or Undo restore completes so sidebar free space & history refresh.
+    var onEnvironmentMutated: (() -> Void)?
+
+    init(
+        runner: MoleRunning,
+        trashExecutor: AnalyzeTrashExecuting = LiveAnalyzeTrashExecutor(),
+        trashRestorer: AnalyzeTrashRestoring = LiveAnalyzeTrashRestorer(),
+        pathValidator: AnalyzePathValidator? = nil
+    ) {
         self.runner = runner
+        self.trashExecutor = trashExecutor
+        self.trashRestorer = trashRestorer
+        if let pathValidator {
+            self.pathValidator = pathValidator
+        } else {
+            let wlURL = CleanSnapshotLoader.defaultWhitelistURL()
+            let wlPatterns = CleanPathValidator.loadWhitelistPatterns(from: wlURL)
+            self.pathValidator = AnalyzePathValidator(whitelistPatterns: wlPatterns)
+        }
     }
 
     var currentPath: String? {
@@ -463,20 +502,49 @@ final class AnalyzeStore {
         return snapshot?.isExternalVolume ?? false
     }
 
+    var showsOperationProgressStage: Bool {
+        (isRemoving && removalProgress != nil) || completionTransition != nil
+    }
+
+    var shouldSkipCompletionMotion: Bool {
+        debugForceReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     func cancel() {
         activeTask?.cancel()
         activeTask = nil
         isScanning = false
+        cancelRemovalTasks()
+    }
+
+    func cancelScanOnly() {
+        activeTask?.cancel()
+        activeTask = nil
+        isScanning = false
+    }
+
+    func cancelRemovalTasks() {
+        isCancellingRemoval = false
+        activeRemovalHandle?.cancel()
+        activeRemovalHandle = nil
+        removalTask?.cancel()
+        removalTask = nil
+        removalProgressTask?.cancel()
+        removalProgressTask = nil
+        isRemoving = false
+        removalProgress = nil
+        completionTransition = nil
     }
 
     func scan(path: String?, forceRefresh: Bool = false) {
         let key = path ?? "__overview__"
         if !forceRefresh, let cached = cache[key] {
             snapshot = cached
+            selectedEntry = nil
             errorMessage = nil
             return
         }
-        cancel()
+        cancelScanOnly()
         isScanning = true
         errorMessage = nil
         let args = path.map { ["analyze", "--json", $0] } ?? ["analyze", "--json"]
@@ -489,6 +557,7 @@ final class AnalyzeStore {
                 let parsed = try AnalyzeJSONParser.parse(res.stdout)
                 self?.cache[key] = parsed
                 self?.snapshot = parsed
+                self?.selectedEntry = nil
                 self?.isScanning = false
             } catch is CancellationError {
                 self?.isScanning = false
@@ -502,7 +571,7 @@ final class AnalyzeStore {
     }
 
     func drillDown(to entry: AnalyzeEntry) {
-        guard entry.isDir, !entry.path.isEmpty else { return }
+        guard entry.isDir, !entry.isAggregate, !entry.path.isEmpty else { return }
         if pathStack.last != entry.path {
             pathStack.append(entry.path)
         }

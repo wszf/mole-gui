@@ -7,7 +7,15 @@ struct TreemapCanvasView: View {
 
     let entries: [AnalyzeEntry]
     @Binding var hoveredEntry: AnalyzeEntry?
+    @Binding var selectedEntry: AnalyzeEntry?
+    let markStateProvider: (AnalyzeEntry) -> AnalyzeMarkState
+    let refusalReasonProvider: (AnalyzeEntry) -> String?
+    let markedCount: Int
+    let markedTotalDisplay: String
     let onDrillDown: (AnalyzeEntry) -> Void
+    let onToggleMark: (AnalyzeEntry) -> Void
+    let onOpenReview: () -> Void
+    let onShowRefusal: (String) -> Void
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
@@ -32,28 +40,58 @@ struct TreemapCanvasView: View {
 
     private func treemapTileView(tile: TreemapTile, insetRect: CGRect, palette: MolePalette) -> some View {
         let isHovered = hoveredEntry?.id == tile.id
+        let isSelected = selectedEntry?.id == tile.id
+        let markState = markStateProvider(tile.entry)
+        let isMarked = markState.isMarked
+        let refusalReason = isMarked ? nil : refusalReasonProvider(tile.entry)
         let w = insetRect.width
         let h = insetRect.height
-        let baseColor = tile.entry.scanStatus == .unavailable
-            ? (colorScheme == .dark ? Color(hex: 0x5B5E78) : Color(hex: 0x696D88))
-            : palette.chartColor(at: tile.colorIndex)
+
+        let amberTop = colorScheme == .dark ? Color(hex: 0xF59E0B) : Color(hex: 0xD97706)
+        let amberBottom = colorScheme == .dark ? Color(hex: 0xB45309) : Color(hex: 0xB45309)
+        let amberBorder = Color(hex: 0xFCD34D)
+
+        let baseColor: Color = {
+            if isMarked {
+                return amberTop
+            }
+            if tile.entry.isAggregate || tile.entry.scanStatus == .unavailable {
+                return colorScheme == .dark ? Color(hex: 0x5B5E78) : Color(hex: 0x696D88)
+            }
+            return palette.chartColor(at: tile.colorIndex)
+        }()
+
         let isUnmeasured = tile.entry.scanStatus != .complete
         let cornerRadius = min(10, min(w, h) * 0.35)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         return ZStack(alignment: .topLeading) {
-            // Fill gradient
-            shape
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.50 : 0.72) : (isHovered ? 0.96 : 0.84)),
-                            baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.34 : 0.56) : (isHovered ? 0.78 : 0.62)),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+            // Fill gradient (rich amber overlay when marked for removal)
+            if isMarked {
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                amberTop.opacity(isHovered ? 0.98 : 0.90),
+                                amberBottom.opacity(isHovered ? 0.92 : 0.82),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
                     )
-                )
+            } else {
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.50 : 0.72) : (isHovered ? 0.96 : 0.84)),
+                                baseColor.opacity(tile.entry.scanStatus == .unavailable ? (colorScheme == .dark ? 0.34 : 0.56) : (isHovered ? 0.78 : 0.62)),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            }
 
             // Gray diagonal hatching for partial / unavailable entries (DESIGN.md 4.2)
             if isUnmeasured && w >= 6 && h >= 6 {
@@ -65,12 +103,16 @@ struct TreemapCanvasView: View {
                 .clipShape(shape)
             }
 
-            // Inner glass border
+            // Inner glass / amber / selection border
             if w >= 4 && h >= 4 {
                 shape
                     .strokeBorder(
-                        isHovered ? Color.white.opacity(0.85) : Color.white.opacity(0.22),
-                        lineWidth: isHovered ? 2 : 1
+                        isMarked
+                            ? (isHovered ? Color.white.opacity(0.95) : amberBorder.opacity(0.92))
+                            : (isHovered
+                                ? Color.white.opacity(0.88)
+                                : (isSelected ? palette.accentCyan.opacity(0.92) : Color.white.opacity(0.22))),
+                        lineWidth: (isMarked || isHovered || isSelected) ? 2 : 1
                     )
             }
 
@@ -78,7 +120,11 @@ struct TreemapCanvasView: View {
             if w > 64 && h > 36 {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
-                        if tile.entry.isDir {
+                        if tile.entry.isAggregate {
+                            Image(systemName: "square.stack.3d.down.right.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                        } else if tile.entry.isDir {
                             Image(systemName: "folder.fill")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.85))
@@ -89,6 +135,7 @@ struct TreemapCanvasView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
+                    .padding(.trailing, (isMarked && w > 84) ? 22 : 0)
 
                     if h > 54 {
                         if tile.entry.scanStatus == .unavailable {
@@ -100,7 +147,7 @@ struct TreemapCanvasView: View {
                                 Text(ByteSizeParser.formatDecimal(tile.entry.size))
                                     .font(.system(size: w > 140 ? 12.5 : 11, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundStyle(.white.opacity(0.92))
+                                    .foregroundStyle(.white.opacity(0.94))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
                                 if tile.entry.scanStatus == .partial && w > 118 {
@@ -112,7 +159,7 @@ struct TreemapCanvasView: View {
                                     Text(String(format: "%.0f%%", tile.share * 100))
                                         .font(.system(size: 10.5, weight: .medium))
                                         .monospacedDigit()
-                                        .foregroundStyle(.white.opacity(0.78))
+                                        .foregroundStyle(.white.opacity(0.82))
                                         .lineLimit(1)
                                 }
                             }
@@ -125,23 +172,70 @@ struct TreemapCanvasView: View {
                         }
                     }
 
-                    if h > 82 && tile.entry.cleanable && !tile.entry.isExternalVolume {
-                        Text("可清理洞察")
-                            .font(.system(size: 9.5, weight: .bold))
+                    if h > 82 {
+                        if isMarked {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text(markState == .markedDirectly ? "待删除" : "已随上级标记")
+                                    .font(.system(size: 9.5, weight: .bold))
+                            }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Capsule(style: .continuous).fill(Color.black.opacity(0.28)))
+                            .background(Capsule(style: .continuous).fill(Color.black.opacity(0.32)))
                             .padding(.top, 2)
+                        } else if tile.entry.isAggregate {
+                            Text("聚合项 · 不可标记")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule(style: .continuous).fill(Color.black.opacity(0.28)))
+                                .padding(.top, 2)
+                        } else if tile.entry.cleanable && !tile.entry.isExternalVolume {
+                            Text("可清理洞察")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule(style: .continuous).fill(Color.black.opacity(0.28)))
+                                .padding(.top, 2)
+                        }
                     }
                 }
                 .padding(9)
             }
+
+            // Top-right amber check badge on marked tiles (visible even on medium tiles)
+            if isMarked && w >= 24 && h >= 24 {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: min(16, max(11, min(w, h) * 0.28)), weight: .bold))
+                            .foregroundStyle(.white)
+                            .background(
+                                Circle()
+                                    .fill(Color(hex: 0x92400E).opacity(0.85))
+                                    .padding(-1.5)
+                            )
+                            .shadow(color: .black.opacity(0.28), radius: 3, x: 0, y: 1)
+                    }
+                    Spacer()
+                }
+                .padding(6)
+            }
         }
         .frame(width: w, height: h)
-        .shadow(color: isHovered ? baseColor.opacity(0.45) : .clear, radius: 10, x: 0, y: 4)
+        .shadow(
+            color: isMarked ? amberTop.opacity(isHovered ? 0.55 : 0.35) : (isHovered ? baseColor.opacity(0.45) : .clear),
+            radius: isHovered ? 10 : 6,
+            x: 0,
+            y: 4
+        )
         .scaleEffect(isHovered && !reduceMotion ? 1.012 : 1.0)
-        .zIndex(isHovered ? 10 : 1)
+        .zIndex(isHovered ? 10 : (isMarked ? 5 : 1))
         .position(x: insetRect.midX, y: insetRect.midY)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
         .onHover { hovering in
@@ -152,13 +246,83 @@ struct TreemapCanvasView: View {
             }
         }
         .onTapGesture(count: 2) {
-            if tile.entry.isDir {
+            if tile.entry.isDir && !tile.entry.isAggregate {
                 onDrillDown(tile.entry)
             }
         }
         .onTapGesture(count: 1) {
+            selectedEntry = tile.entry
             hoveredEntry = tile.entry
         }
-        .help("\(tile.entry.name) — \(tile.entry.path)")
+        .contextMenu {
+            if tile.entry.isDir && !tile.entry.isAggregate {
+                Button {
+                    onDrillDown(tile.entry)
+                } label: {
+                    Label("进入目录", systemImage: "folder")
+                }
+            }
+
+            if markState == .markedDirectly {
+                Button {
+                    onToggleMark(tile.entry)
+                } label: {
+                    Label("取消标记", systemImage: "xmark.circle")
+                }
+            } else if let reason = refusalReason {
+                Button {
+                    onShowRefusal(reason)
+                } label: {
+                    Label("无法标记：\(reason)", systemImage: "lock.fill")
+                }
+            } else if case .coveredByAncestor = markState {
+                Button {
+                    onToggleMark(tile.entry)
+                } label: {
+                    Label("已随上级目录标记", systemImage: "checkmark.circle")
+                }
+            } else {
+                Button {
+                    onToggleMark(tile.entry)
+                } label: {
+                    Label("标记删除", systemImage: "trash")
+                }
+            }
+
+            if markedCount > 0 {
+                Divider()
+                Button {
+                    onOpenReview()
+                } label: {
+                    Label("待删除 \(markedCount) 项 · \(markedTotalDisplay)…", systemImage: "checklist")
+                }
+            }
+
+            if !tile.entry.isAggregate && !tile.entry.path.isEmpty {
+                Divider()
+                Button {
+                    TerminalHandoff.revealInFinder(path: tile.entry.path)
+                } label: {
+                    Label("在访达中显示", systemImage: "magnifyingglass")
+                }
+            }
+        }
+        .help(tooltipText(for: tile.entry, markState: markState, refusalReason: refusalReason))
+    }
+
+    private func tooltipText(for entry: AnalyzeEntry, markState: AnalyzeMarkState, refusalReason: String?) -> String {
+        if entry.isAggregate {
+            return "\(entry.name) — \(refusalReason ?? "聚合项无法直接标记删除")"
+        }
+        if markState == .markedDirectly {
+            return "\(entry.name)（已标记删除 · 按空格取消）\n\(entry.path)"
+        }
+        if case .coveredByAncestor = markState {
+            return "\(entry.name)（上级目录已标记删除）\n\(entry.path)"
+        }
+        if let reason = refusalReason {
+            return "\(entry.name)（不可标记：\(reason)）\n\(entry.path)"
+        }
+        return "\(entry.name)（按空格标记删除）\n\(entry.path)"
     }
 }
