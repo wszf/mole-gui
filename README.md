@@ -1,66 +1,92 @@
 # MoleGUI
 
-**MoleGUI** 是开源 macOS 清理工具 [Mole CLI](https://github.com/tw93/mole)（`/opt/homebrew/bin/mo`）的原生 macOS 图形界面，基于 **Swift 6 + SwiftUI** 构建（支持 macOS 14+ / Apple Silicon），让你能够可视化地查看磁盘占用、预览所有可清理项与空间大小、显式确认后再执行清理，并实时观察执行进度与原始日志。
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-lightgrey)
+![Swift 6](https://img.shields.io/badge/Swift-6-orange)
 
-> MoleGUI 使用独立 Bundle ID（`com.wszf.MoleGUI`），与官方闭源版 `/Applications/Mole.app`（`com.tw93.MoleApp`）完全隔离、互不冲突。
+**MoleGUI** 是 [Mole](https://github.com/tw93/mole)（开源命令行 Mac 清理工具）的原生图形界面，使用 **Swift 6 + SwiftUI** 编写。它把 `mo` 命令的扫描结果做成可以逐项勾选的界面：先预览、再确认，默认移到废纸篓，可以撤销。
 
-## 核心功能
+> **English summary:** MoleGUI is a native SwiftUI front-end for the [Mole](https://github.com/tw93/mole) CLI. It adds per-item and per-category selection for cleaning, an AppCleaner-style uninstaller, a disk-usage treemap with a persistent SQLite index (inspired by [disktree](https://github.com/huacnlee/disktree)), project purge, installer cleanup, system optimization, live status and history. Everything is preview-first, moves files to the Trash by default and asks for confirmation before any destructive step. Requires macOS 14+, Apple silicon and `brew install mole`. MIT licensed.
 
-| 模块 | 底层 Mole 命令 | 交互模式 | 说明 |
-|---|---|---|---|
-| **概览 Overview** | `mo status --json` + `mo clean --dry-run` | 只读预览 | 大号渐变磁盘占用环（>90% 自动警示）、可清理空间总计、健康分、快速入口卡片网格 |
-| **系统清理 Clean** | `mo clean --dry-run` → `mo clean` | 预览 + 二次确认执行 | 分节展示缓存/日志/开发工具分类、条目数、十进制大小与风险徽标，支持实时日志与释放前后对比 |
-| **磁盘分析 Analyze** | `mo analyze --json [path]` | 只读可视化 | Squarified 矩形树图 + 列表切换、悬停详情、双击下钻与面包屑导航；灰色斜纹诚实标示受限/未测量目录 |
-| **卸载应用 Uninstall** | `mo uninstall --list` / `--dry-run <app>` | 预览 + 终端移交 | 展示系统应用图标、体积、来源，支持搜索/排序/残留预览；一键复制命令并打开终端交互确认（默认移至废纸篓） |
-| **项目清理 Purge** | `mo purge --dry-run` → `mo purge --yes` | 预览 + 二次确认 / 终端移交 | 扫描项目旧构建产物（`build` / `node_modules` / `.build` 等），支持确认后批量清理或移交终端逐项勾选 |
-| **安装包 Installer** | `mo installer --dry-run` | 只读预览 + 终端移交 | 查找下载及缓存目录遗留的 `.dmg` / `.pkg` / `.iso` / `.zip`，支持访达定位或终端交互清理 |
-| **系统优化 Optimize** | `mo optimize --dry-run` → `mo optimize` | 预览 + 二次确认执行 | 诊断并刷新 Finder 缩略图、图标缓存、登录项与 LaunchAgents（仅执行用户级维护，跳过 sudo 项） |
-| **系统状态 Status** | `mo status --json` | 实时只读轮询（3s） | 健康分、CPU 单核实时柱状图、内存明细、磁盘 I/O、网络接口与代理、电池与功耗、高负载进程 |
-| **历史记录 History** | `mo history --json` | 只读查询 | 查看近期扫描/清理会话与文件删除明细，快速定位日志目录 |
-| **偏好设置 Settings** | `mo --version` | 本地配置 | 深色（默认推荐）/ 浅色 / 跟随系统外观切换、自定义 `mo` 路径、安全准则说明 |
+![概览](docs/images/overview.png)
 
-## 界面预览
+## 功能
 
-- 深色模式与浅色模式实机截图保存在 [`docs/screenshots/`](docs/screenshots/) 目录中。
+- **概览**：磁盘占用环、预计可清理空间、健康评分和各模块的快捷入口。
+- **系统清理**：每个分类、子分类和单个文件都有勾选框，支持全选、搜索、按大小/名称排序、只看已勾选。安全的缓存默认勾上，“谨慎”项目默认不勾，白名单里的文件锁定。Mole 本身不能只清理某一项，所以部分勾选时由 MoleGUI 自己把你勾的文件移到废纸篓；全部勾选才交给 `mo clean`。
+- **清理进度**：清理在后台运行，有进度环、当前文件、已用/预计时间，可以随时取消。
+- **卸载应用**：类似 AppCleaner，扫描应用本体和残留文件（缓存、偏好设置、插件、小组件等），逐项勾选后移到废纸篓，完成后给出结果卡并支持撤销。系统应用和受保护项目不能卸载。
+- **SmartDelete**：（默认关闭）检测到你把 `.app` 拖进废纸篓后，提示扫描并清理它的残留文件。
+- **磁盘分析**：矩形树图和列表两种视图，支持实际占用/文件大小/文件个数三种统计方式、缩放平移、面包屑、按文件类型着色和筛选；在图上用空格标记要删的项目，在审阅清单里核对后移到废纸篓，也可以清空废纸篓或永久删除（单独确认）。扫描结果存在本地 SQLite 索引里，再次打开时增量更新，可以扫描整块启动盘。
+- **项目清理**：查找 `node_modules`、`build`、`target` 等旧的构建产物。
+- **安装包**：查找遗留的 `.dmg` / `.pkg` / `.iso` / `.zip`。
+- **系统优化**、**系统状态**、**历史记录**、**偏好设置**。
+
+| 磁盘分析（按类型着色） | 本地索引与增量更新 |
+|---|---|
+| ![磁盘分析](docs/images/disk-analysis.png) | ![索引](docs/images/disk-index.png) |
+
+| 清理进度 | SmartDelete |
+|---|---|
+| ![清理进度](docs/images/clean-progress.png) | ![SmartDelete](docs/images/smartdelete.png) |
+
+| 系统优化 | 偏好设置 |
+|---|---|
+| ![优化](docs/images/optimize.png) | ![设置](docs/images/settings.png) |
 
 ## 环境要求
 
-- macOS 14.0+（Apple Silicon `arm64`）
-- Xcode 16+ / Swift 6
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）
-- [Mole CLI](https://github.com/tw93/mole)（`brew install mole`，已验证版本 `1.75.0`）
+- macOS 14.0 及以上，Apple silicon（`arm64`）
+- Xcode 16+（Swift 6）
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen)：`brew install xcodegen`
+- [Mole CLI](https://github.com/tw93/mole)：`brew install mole`（Homebrew 公式名就是 `mole`，命令是 `mo`；开发时使用 1.75 版）
 
-如果尚未安装 `mo`，启动 MoleGUI 后会自动展示友好的中文引导页，并支持由用户主动点击通过 Homebrew 安装。
+没装 `mo` 时，App 会显示引导页。
 
-## 构建、测试与运行
+## 构建与测试
 
 ```bash
-# 1. 运行单元测试（使用 MockMoleRunner，绝不触发真实删除）
-./Scripts/test.sh
+brew install xcodegen mole
 
-# 2. 构建 Debug 版本（输出至 build/Debug/MoleGUI.app 并自动 ad-hoc 签名）
-./Scripts/build.sh Debug
-
-# 3. 构建 Release 版本（输出至 build/Release/MoleGUI.app 并自动 ad-hoc 签名）
-./Scripts/build.sh Release
-
-# 4. 启动应用
+./Scripts/test.sh            # 单元测试，只使用模拟数据和临时目录，不会删除真实文件
+./Scripts/build.sh Release   # 生成 MoleGUI.xcodeproj 并构建，输出 build/Release/MoleGUI.app
 open build/Release/MoleGUI.app
 ```
 
-### 调试启动参数（仅 Debug 构建生效）
+项目文件由 `project.yml` 生成，不提交 `.xcodeproj`。构建使用 ad-hoc 签名，没有开发者证书；第一次打开如果被 Gatekeeper 拦截，可以在“系统设置 → 隐私与安全性”里放行。
 
-```bash
-# 指定启动页面与外观模式（均仅触发只读/dry-run 预览，绝不执行删除）
-open build/Debug/MoleGUI.app --args -MoleGUIPage clean -MoleGUIAppearance dark
-open build/Debug/MoleGUI.app --args -MoleGUIPage analyze -MoleGUIAppearance light
-open build/Debug/MoleGUI.app --args -MoleGUIPage clean -MoleGUIShowConfirm
+## 安全模型
+
+1. **先预览、后确认**：扫描只用 `--dry-run` / `--json` / `--list` 等只读模式。
+2. **确认弹窗**：所有会删除或修改文件的操作都要确认，默认焦点在“取消”，并写明要执行的内容和预计释放的空间。
+3. **默认移到废纸篓**：可以恢复。永久删除和“清空废纸篓”需要单独确认。移到废纸篓后，要清空废纸篓才会真正释放磁盘空间。
+4. **受保护路径**：系统路径、`/Volumes` 外接磁盘、用户主目录本身、Apple 系统应用、白名单中的文件都不能被勾选删除；符号链接逃逸会被拦截。
+5. **不使用 sudo**：不请求管理员密码。需要管理员权限的项目会交给 Finder 的系统授权弹窗处理。
+6. **诚实的数据**：读不到或部分读到的目录会标出来，不会显示成 0 B。
+
+## 权限
+
+- **完全磁盘访问**（可选）：不开也能用，但扫描整块硬盘或 `~/Library` 中受保护的目录时会有读不到的地方，总数会偏小。可以在“系统设置 → 隐私与安全性 → 完全磁盘访问”里给 MoleGUI 开启。
+- **访达自动化**：只在卸载需要管理员授权的项目时，用来请求 Finder 把它们移到废纸篓。
+
+## 目录结构
+
+```
+Sources/MoleCore      核心逻辑：Mole 命令封装、解析、扫描与索引、清理/卸载执行、安全校验
+Sources/MoleGUIApp    SwiftUI 界面
+Tests/MoleCoreTests   单元测试（Tests/Fixtures 里是脱敏后的样例数据）
+Scripts               构建、测试、图标生成
+DESIGN.md             界面设计规范
 ```
 
-## 安全说明
+## 致谢
 
-1. **先预览、后确认**：所有自动扫描均严格以 `--dry-run` / `--json` / `--list` 只读模式运行，绝不静默删除或修改任何文件。
-2. **显式二次确认弹窗**：所有会删除或修改文件的操作都必须经过统一确认 Sheet——默认焦点始终在「取消」，明确展示即将执行的完整 Mole 命令、预计释放空间及删除方式（如 `mo clean` / `mo purge --yes` 为**永久删除，不进废纸篓**）。
-3. **无 sudo 提权**：应用不请求管理员密码或 `sudo`，自动跳过需 root 权限的系统级缓存与维护项，也不直接修改 `~/.config/mole` 白名单。
-4. **外接磁盘只读保护**：`/Volumes/*` 挂载卷严格只读分析；底层 `PathSafety` 强制拦截 `--external` 及指向 `/Volumes` 的非分析命令，界面同步隐藏/禁用外接卷清理入口。
-5. **诚实数据展示**：`mo analyze` 中因权限或系统保护标记为 `partial` / `unavailable` 的目录以灰色斜纹呈现并明确标示「部分测量 / 无法测量」，绝不显示为 `0 B`。
+- [Mole](https://github.com/tw93/mole)（tw93，GPL-3.0）：所有清理能力都来自它。MoleGUI 只是把已安装的 `mo` 当作外部命令调用，不包含也不链接它的代码。
+- [disktree](https://github.com/huacnlee/disktree)（huacnlee，MIT）及其上游 [tobi/disktree](https://github.com/tobi/disktree)（MIT）：磁盘分析里的标记审阅、批量扫描和索引思路参考了它们。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- [AppCleaner](https://freemacsoft.net/appcleaner/)：卸载流程的交互灵感。
+
+本项目是非官方的第三方图形界面，与 Mole 的作者没有隶属关系。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 wszf

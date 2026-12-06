@@ -1,8 +1,30 @@
-build/
-*.xcodeproj/
-DerivedData/
+# macOS
 .DS_Store
-ops/prompts/
-ops/logs/
+.AppleDouble
+.LSOverride
 
-ops/hc-stage.sh
+# XcodeGen (generated from project.yml)
+*.xcodeproj/
+*.xcworkspace/
+
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/
+Package.resolved
+
+# Logs and local scratch
+*.log
+.env
+.env.*

@@ -47,7 +47,7 @@ final class MoleCoreTests: XCTestCase {
 
     private func loadResearchSample(_ filename: String) throws -> String {
         let url = repoRootURL()
-            .appendingPathComponent("docs/research")
+            .appendingPathComponent("Tests/Fixtures/mole-samples")
             .appendingPathComponent(filename)
         return try String(contentsOf: url, encoding: .utf8)
     }
@@ -76,7 +76,7 @@ final class MoleCoreTests: XCTestCase {
         XCTAssertEqual(ByteSizeParser.formatDecimal(314_300_000), "314 MB")
     }
 
-    // MARK: - JSON Parsers against docs/research/*
+    // MARK: - JSON Parsers against Tests/Fixtures/mole-samples/*
 
     func testStatusJSONParserOnResearchSample() throws {
         let raw = try loadResearchSample("mole_status.json")
@@ -232,15 +232,15 @@ final class MoleCoreTests: XCTestCase {
         let sample = """
         ○ DRY RUN MODE, No installer files will be removed
         Select Installers to Remove · 0B, 0 selected
-        ➤ ○ Antigravity.dmg                           235.3MB | Downloads 
+        ➤ ○ Example.dmg                           235.3MB | Downloads 
           ○ Example-0.2.0-macOS-arm64.zip              2.3MB | Downloads 
           ○ sample-installer-1.0.dmg          122.9MB | Downloads 
         """
         let report = InstallerDryRunTextParser.parse(sample, homeDirectory: "/Users/test")
         XCTAssertEqual(report.items.count, 3)
-        XCTAssertEqual(report.items[0].fileName, "Antigravity.dmg")
+        XCTAssertEqual(report.items[0].fileName, "Example.dmg")
         XCTAssertEqual(report.items[0].sizeBytes, 235_300_000)
-        XCTAssertEqual(report.items[0].resolvedPath, "/Users/test/Downloads/Antigravity.dmg")
+        XCTAssertEqual(report.items[0].resolvedPath, "/Users/test/Downloads/Example.dmg")
         XCTAssertEqual(report.totalBytes, 360_500_000)
     }
 

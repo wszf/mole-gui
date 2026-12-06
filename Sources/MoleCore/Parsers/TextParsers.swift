@@ -488,7 +488,7 @@ public enum InstallerDryRunTextParser {
         var seen = Set<String>()
 
         // Example lines:
-        //   ➤ ○ Antigravity.dmg                           235.3MB | Downloads
+        //   ➤ ○ Example.dmg                           235.3MB | Downloads
         //     ○ Example-0.2.0-macOS-arm64.zip              2.3MB | Downloads
         let pattern = #"^(?:➤\s*)?[○●✓]\s+(.+?)\s+([0-9]+(?:\.[0-9]+)?\s*(?:TB|GB|MB|KB|B))\s*\|\s*(.+)$"#
         let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
