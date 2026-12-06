@@ -12,14 +12,9 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 PageHeaderView(
                     title: "偏好设置",
-                    subtitle: "自定义外观主题、软件更新、Mole 运行时来源与安全保护策略说明"
+                    subtitle: "自定义外观主题、软件更新、索引管理与安全保护策略说明"
                 ) {
-                    Button {
-                        Task { await appState.refreshBinaryInfo(forceReprepare: true) }
-                    } label: {
-                        Label("重新检测 Mole", systemImage: "arrow.clockwise")
-                    }
-                    .buttonStyle(SecondaryGlassButtonStyle())
+                    EmptyView()
                 }
 
                 // Appearance Card
@@ -44,8 +39,8 @@ struct SettingsView: View {
                 // Stage p19: Software Update Card (Sparkle 2)
                 softwareUpdateCard(palette: palette)
 
-                // Stage p18: Mole CLI Runtime Configuration Card
-                moleRuntimeConfigCard(palette: palette)
+                // Stage p20: Read-only Bundled Mole Engine Info Card
+                moleEngineInfoCard(palette: palette)
 
                 // Stage p17: Disk Analysis Persistent Index Management Card
                 diskIndexManagementCard(palette: palette)
@@ -354,213 +349,56 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Stage p18: Mole CLI Runtime Configuration Card
+    // MARK: - Stage p20: Read-only Bundled Mole Engine Info Card
 
-    private func moleRuntimeConfigCard(palette: MolePalette) -> some View {
-        let resolution = appState.moleResolution
-        let sourceColor: Color = {
-            switch resolution?.source {
-            case .bundled: return palette.accentCyan
-            case .system: return palette.accentEnd
-            case .custom: return palette.review
-            case nil: return palette.textMuted
-            }
-        }()
-        let trimmedCustom = appState.customMolePath.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func moleEngineInfoCard(palette: MolePalette) -> some View {
+        let displayVersion = appState.moleVersion ?? appState.bundledMetadata?.version
+        let isReady = appState.moleBinaryPath != nil
+        let tagLabel = appState.bundledSourceTagLabel
+            ?? displayVersion.map { $0.hasPrefix("V") || $0.hasPrefix("v") ? $0 : "V\($0)" }
 
-        return GlassCard(padding: 20, cornerRadius: 18) {
-            VStack(alignment: .leading, spacing: 14) {
-                // Header: Title + Source badge + Version capsule
-                HStack(alignment: .center, spacing: 8) {
-                    Text("Mole CLI 配置")
-                        .font(.system(size: 15.5, weight: .bold))
-                        .foregroundStyle(palette.textPrimary)
-
-                    Spacer(minLength: 8)
-
-                    if let resolution {
-                        Text(resolution.source.badgeTitle)
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(sourceColor)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(sourceColor.opacity(0.16)))
-                            .fixedSize()
+        return GlassCard(padding: 18, cornerRadius: 18) {
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "shippingbox.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(isReady || appState.isCheckingBinary ? palette.accentCyan : palette.accentOrange)
+                        Text("Mole 引擎")
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
                     }
 
-                    if let version = appState.moleVersion {
-                        Text("版本 \(version)")
-                            .font(.system(size: 12, weight: .bold))
+                    if let version = displayVersion, isReady {
+                        Text("内置 Mole \(version) · GPL-3.0")
+                            .font(.system(size: 13, weight: .semibold))
                             .monospacedDigit()
-                            .foregroundStyle(palette.safe)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(palette.safe.opacity(0.15)))
-                            .fixedSize()
+                            .foregroundStyle(palette.textPrimary)
                     } else if appState.isCheckingBinary {
                         HStack(spacing: 6) {
                             MoleSpinner(size: 11)
-                            Text("检测中…")
-                                .font(.system(size: 12, weight: .semibold))
+                            Text("正在准备内置 Mole · GPL-3.0")
+                                .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(palette.bgSubtleSurface))
-                        .fixedSize()
                     } else {
-                        Text("未找到")
-                            .font(.system(size: 12, weight: .bold))
+                        Text("内置 Mole 组件不可用 · 请重新下载 MoleGUI")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.accentOrange)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(palette.accentOrange.opacity(0.15)))
-                            .fixedSize()
                     }
-                }
 
-                // Runtime source selector
-                VStack(alignment: .leading, spacing: 8) {
-                    MoleSegmentedPicker(
-                        options: MoleRuntimePreference.allCases,
-                        selection: $appState.moleRuntimePreference,
-                        label: { $0.displayName }
-                    )
-
-                    if let resolution, let fellBackFrom = resolution.fellBackFrom {
-                        HStack(alignment: .top, spacing: 7) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(palette.accentOrange)
-                                .padding(.top, 1.5)
-                            Text(fallbackWarningText(from: fellBackFrom, to: resolution.source))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(palette.accentOrange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } else if resolution == nil && !appState.isCheckingBinary {
-                        HStack(alignment: .top, spacing: 7) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(palette.accentOrange)
-                                .padding(.top, 1.5)
-                            Text("当前未检测到可用的内置、Homebrew/系统或自定义 Mole 运行时。")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(palette.accentOrange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-
-                // Resolved path + bundled lifecycle note
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("当前解析路径")
-                        .font(.system(size: 12, weight: .semibold))
+                    Text("随 MoleGUI 一起更新")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary)
-                    Text(appState.moleBinaryPath ?? "未检测到可用的 Mole 运行时")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(palette.textPrimary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if resolution?.source == .bundled {
-                        HStack(spacing: 6) {
-                            Image(systemName: "shippingbox.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.accentCyan)
-                            Text("随 MoleGUI 发布，更新请升级 MoleGUI")
-                                .font(.system(size: 12))
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        .padding(.top, 2)
-                    } else if appState.moleRuntimePreference == .automatic && !trimmedCustom.isEmpty {
-                        HStack(spacing: 8) {
-                            Text("自动模式检测到已填写自定义路径，当前优先使用自定义路径。")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.textSecondary)
-                            Button("清除自定义路径") {
-                                appState.customMolePath = ""
-                            }
-                            .buttonStyle(SecondaryGlassButtonStyle())
-                            .fixedSize()
-                        }
-                        .padding(.top, 2)
-                    }
                 }
 
-                // Custom path field: shown ONLY when preference is `.custom`
-                if appState.moleRuntimePreference == .custom {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("自定义 mo 可执行文件路径")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.textSecondary)
-                        HStack(spacing: 10) {
-                            MoleTextField(
-                                placeholder: "/opt/homebrew/bin/mo",
-                                text: $appState.customMolePath,
-                                font: .system(size: 12.5, design: .monospaced)
-                            )
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(palette.bgSubtleSurface)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(palette.cardBorder, lineWidth: 1)
-                                    )
-                            )
-                            if !appState.customMolePath.isEmpty {
-                                Button("清空") {
-                                    appState.customMolePath = ""
-                                }
-                                .buttonStyle(SecondaryGlassButtonStyle())
-                                .fixedSize()
-                            }
-                        }
-                    }
-                }
+                Spacer(minLength: 12)
 
-                // Per-option availability & version summary
-                VStack(spacing: 7) {
-                    runtimeCandidateRow(
-                        title: "内置",
-                        status: appState.bundledCandidateStatus,
-                        isActive: resolution?.source == .bundled,
-                        palette: palette
-                    )
-                    Divider().overlay(palette.cardBorder.opacity(0.65))
-                    runtimeCandidateRow(
-                        title: "Homebrew·系统",
-                        status: appState.systemCandidateStatus,
-                        isActive: resolution?.source == .system,
-                        palette: palette
-                    )
-                    Divider().overlay(palette.cardBorder.opacity(0.65))
-                    runtimeCandidateRow(
-                        title: "自定义",
-                        status: appState.customCandidateStatus,
-                        isActive: resolution?.source == .custom,
-                        palette: palette
-                    )
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(palette.bgSubtleSurface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .strokeBorder(palette.cardBorder, lineWidth: 1)
-                        )
-                )
-
-                // License & upstream source tag buttons
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Button {
                         appState.openBundledLicense()
                     } label: {
-                        Label("Mole 许可证与源码", systemImage: "doc.text")
+                        Label("许可证", systemImage: "doc.text")
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .buttonStyle(SecondaryGlassButtonStyle())
@@ -570,106 +408,17 @@ struct SettingsView: View {
                     Button {
                         appState.openBundledSourceTag()
                     } label: {
-                        let label = appState.bundledSourceTagLabel.map { "源码标签 \($0)" } ?? "GitHub 源码"
+                        let label = tagLabel.map { "源码（\($0)）" } ?? "源码"
                         Label(label, systemImage: "arrow.up.right.square")
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .buttonStyle(SecondaryGlassButtonStyle())
                     .disabled(appState.bundledSourceTagURL == nil)
                     .fixedSize()
-
-                    Spacer(minLength: 0)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func fallbackWarningText(from preference: MoleRuntimePreference, to source: MoleRuntimeSource) -> String {
-        switch preference {
-        case .bundled:
-            return "内置 Mole 当前不可用，已自动回退到「\(source.displayName)」。"
-        case .system:
-            return "未检测到 Homebrew / 系统版 mo，已自动回退到「\(source.displayName)」。"
-        case .custom:
-            return "自定义 mo 路径不可用，已自动回退到「\(source.displayName)」。"
-        case .automatic:
-            return "已自动切换到「\(source.displayName)」。"
-        }
-    }
-
-    private func runtimeCandidateRow(
-        title: String,
-        status: MoleCandidateStatus,
-        isActive: Bool,
-        palette: MolePalette
-    ) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            Circle()
-                .fill(status.isAvailable ? palette.safe : palette.textMuted.opacity(0.45))
-                .frame(width: 7, height: 7)
-
-            Text(title)
-                .font(.system(size: 12, weight: isActive ? .bold : .semibold))
-                .foregroundStyle(isActive ? palette.textPrimary : palette.textSecondary)
-                .frame(width: 96, alignment: .leading)
-
-            if status.isAvailable {
-                if let version = status.version {
-                    Text("可用 · v\(version)")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.safe)
-                        .fixedSize()
-                } else if status.isProbing {
-                    HStack(spacing: 5) {
-                        MoleSpinner(size: 10)
-                        Text("可用 · 正在探测版本…")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    .fixedSize()
-                } else {
-                    Text("可用")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(palette.safe)
-                        .fixedSize()
-                }
-            } else {
-                Text(status.note ?? "不可用")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.textMuted)
-                    .lineLimit(1)
-            }
-
-            if let path = status.path, status.isAvailable {
-                Text(abbreviatedDisplayPath(path))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(palette.textMuted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Spacer(minLength: 4)
-
-            if isActive {
-                Text("当前使用")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(palette.accentCyan)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(palette.accentCyan.opacity(0.15)))
-                    .fixedSize()
-            }
-        }
-    }
-
-    private func abbreviatedDisplayPath(_ path: String) -> String {
-        let home = NSHomeDirectory()
-        if path.hasPrefix(home + "/") {
-            return "~" + path.dropFirst(home.count)
-        }
-        return path
     }
 
     // MARK: - Stage p17: Disk Analysis Index Management Card

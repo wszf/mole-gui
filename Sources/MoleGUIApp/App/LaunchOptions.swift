@@ -108,8 +108,7 @@ struct LaunchOptions: Sendable {
     let p17AuditDir: String?
     let p17FixtureDir: String?
     let p17IndexDir: String?
-    let p18AuditDir: String?
-    let noSystemMole: Bool
+    let p20AuditDir: String?
     let updateFeedURLOverride: String?
     let checkForUpdatesOnLaunch: Bool
     let checkForUpdatesInBackgroundOnLaunch: Bool
@@ -117,7 +116,6 @@ struct LaunchOptions: Sendable {
     let snapshotHeight: Double
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> LaunchOptions {
-        let noSystemMole = arguments.contains("--no-system-mole") || arguments.contains("-MoleGUINoSystemMole")
         #if DEBUG
         var page: NavigationPage?
         var appearance: AppAppearance?
@@ -160,7 +158,7 @@ struct LaunchOptions: Sendable {
         var p17AuditDir: String?
         var p17FixtureDir: String?
         var p17IndexDir: String?
-        var p18AuditDir: String?
+        var p20AuditDir: String?
         let updateDebugHooks = DebugHookConfig.parseUpdateDebugHooks(arguments: arguments, isDebugBuild: true)
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
@@ -378,8 +376,8 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
-            if arg == "-MoleGUIP18AuditDir", idx + 1 < arguments.count {
-                p18AuditDir = arguments[idx + 1]
+            if arg == "-MoleGUIP20AuditDir", idx + 1 < arguments.count {
+                p20AuditDir = arguments[idx + 1]
                 idx += 2
                 continue
             }
@@ -435,8 +433,7 @@ struct LaunchOptions: Sendable {
             p17AuditDir: p17AuditDir,
             p17FixtureDir: p17FixtureDir,
             p17IndexDir: p17IndexDir,
-            p18AuditDir: p18AuditDir,
-            noSystemMole: noSystemMole,
+            p20AuditDir: p20AuditDir,
             updateFeedURLOverride: updateDebugHooks.feedURLOverride,
             checkForUpdatesOnLaunch: updateDebugHooks.checkForUpdatesOnLaunch,
             checkForUpdatesInBackgroundOnLaunch: updateDebugHooks.checkForUpdatesInBackgroundOnLaunch,
@@ -486,8 +483,7 @@ struct LaunchOptions: Sendable {
             p17AuditDir: nil,
             p17FixtureDir: nil,
             p17IndexDir: nil,
-            p18AuditDir: nil,
-            noSystemMole: noSystemMole,
+            p20AuditDir: nil,
             updateFeedURLOverride: nil,
             checkForUpdatesOnLaunch: false,
             checkForUpdatesInBackgroundOnLaunch: false,
@@ -521,7 +517,7 @@ struct LaunchOptions: Sendable {
             || p15AuditDir != nil
             || p16AuditDir != nil
             || p17AuditDir != nil
-            || p18AuditDir != nil
+            || p20AuditDir != nil
         #else
         return false
         #endif

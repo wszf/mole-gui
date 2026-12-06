@@ -115,7 +115,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p15AuditDir != nil
             || state.launchOptions.p16AuditDir != nil
             || state.launchOptions.p17AuditDir != nil
-            || state.launchOptions.p18AuditDir != nil
+            || state.launchOptions.p20AuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -154,8 +154,8 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p18Dir = appState.launchOptions.p18AuditDir {
-        await runP18BundledRuntimeAudit(toDirectory: p18Dir, appState: appState)
+    if let p20Dir = appState.launchOptions.p20AuditDir {
+        await runP20BundledOnlyAudit(toDirectory: p20Dir, appState: appState)
     } else if let p17Dir = appState.launchOptions.p17AuditDir,
        let fixtureDir = appState.launchOptions.p17FixtureDir,
        let indexDir = appState.launchOptions.p17IndexDir {
@@ -1858,10 +1858,10 @@ private func runP17DiskIndexAudit(
     exit(allViolations.isEmpty ? 0 : 3)
 }
 
-/// Stage p18 live layout & traffic-light audit for Settings -> "Mole CLI 配置" (bundled runtime,
-/// `--no-system-mole`, fallback warning, custom path field, dark + light modes).
+/// Stage p20 live layout & traffic-light audit for bundled-only Mole engine Settings view
+/// (read-only "Mole 引擎" card, Sparkle "软件更新" card, dark + light modes, 1180x760 & 1100x640).
 @MainActor
-private func runP18BundledRuntimeAudit(toDirectory dirPath: String, appState: AppState) async {
+private func runP20BundledOnlyAudit(toDirectory dirPath: String, appState: AppState) async {
     let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
     try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
 
@@ -1887,28 +1887,23 @@ private func runP18BundledRuntimeAudit(toDirectory dirPath: String, appState: Ap
     }
 
     appState.selectedPage = .settings
-    appState.moleRuntimePreference = .automatic
     await appState.refreshBinaryInfo(forceReprepare: true)
 
     let probeDeadline = Date().addingTimeInterval(12.0)
-    while (appState.isCheckingBinary || appState.isProbingRuntimeCandidates) && Date() < probeDeadline {
+    while appState.isCheckingBinary && Date() < probeDeadline {
         try? await Task.sleep(for: .milliseconds(100))
     }
     try? await Task.sleep(for: .milliseconds(350))
 
-    let res = appState.moleResolution
     let updater = appState.updaterService
-    logLines.append("P18_INITIAL: noSystemMole=\(appState.launchOptions.noSystemMole) source=\(res?.source.rawValue ?? "nil") path=\(res?.path ?? "nil") version=\(appState.moleVersion ?? "nil") fellBack=\(res?.fellBackFrom?.rawValue ?? "nil") bundledVer=\(appState.bundledCandidateStatus.version ?? "nil") systemAvail=\(appState.systemCandidateStatus.isAvailable) systemVer=\(appState.systemCandidateStatus.version ?? "nil") license=\(appState.bundledLicenseFileURL?.path ?? "nil") tag=\(appState.bundledSourceTagURL?.absoluteString ?? "nil")")
-    logLines.append("P19_UPDATER: version=\(updater.formattedVersion) canCheck=\(updater.canCheckForUpdates) autoCheck=\(updater.automaticallyChecksForUpdates) autoDownload=\(updater.automaticallyDownloadsUpdates) lastCheck=\(updater.formattedLastCheckDate) feed=\(updater.effectiveFeedURLString ?? "nil")")
+    logLines.append("P20_INITIAL: path=\(appState.moleBinaryPath ?? "nil") version=\(appState.moleVersion ?? "nil") bundledAvail=\(appState.bundledPreparation?.isAvailable ?? false) fallbackCopy=\(appState.bundledPreparation?.usedFallbackCopy ?? false) license=\(appState.bundledLicenseFileURL?.path ?? "nil") tag=\(appState.bundledSourceTagURL?.absoluteString ?? "nil")")
+    logLines.append("P20_UPDATER: version=\(updater.formattedVersion) canCheck=\(updater.canCheckForUpdates) autoCheck=\(updater.automaticallyChecksForUpdates) autoDownload=\(updater.automaticallyDownloadsUpdates) lastCheck=\(updater.formattedLastCheckDate) feed=\(updater.effectiveFeedURLString ?? "nil")")
 
-    if res?.source != .bundled {
-        allViolations.append("Expected automatic preference to resolve bundled Mole, got \(res?.source.rawValue ?? "nil")")
+    if appState.moleBinaryPath == nil || appState.bundledPreparation?.isAvailable != true {
+        allViolations.append("Expected bundled Mole runtime to be prepared and resolved")
     }
     if appState.moleVersion == nil {
         allViolations.append("Expected bundled Mole --version to succeed")
-    }
-    if appState.launchOptions.noSystemMole && appState.systemCandidateStatus.isAvailable {
-        allViolations.append("Expected systemCandidateStatus.isAvailable == false under --no-system-mole")
     }
     if appState.bundledLicenseFileURL == nil || appState.bundledSourceTagURL == nil {
         allViolations.append("Expected bundled LICENSE and SOURCE.txt tag URL to be resolved")
@@ -1923,96 +1918,36 @@ private func runP18BundledRuntimeAudit(toDirectory dirPath: String, appState: Ap
         allViolations.append("Expected UpdaterService feedURL to be configured")
     }
 
-    check("P18_SETTINGS_BUNDLED_1180x760")
+    check("P20_SETTINGS_BUNDLED_1180x760")
 
     renderDebugSnapshot(
         appState: appState,
         colorScheme: .dark,
         width: 1180,
         height: 760,
-        to: dirURL.appendingPathComponent("p19_settings_dark.png").path
+        to: dirURL.appendingPathComponent("p20_settings_dark.png").path
     )
     renderDebugSnapshot(
         appState: appState,
         colorScheme: .light,
         width: 1180,
         height: 760,
-        to: dirURL.appendingPathComponent("p19_settings_light.png").path
-    )
-
-    // Verify toggling auto-check off disables the auto-download toggle cleanly without shifting layout,
-    // then restore original Sparkle preference cleanly.
-    let hadAutoCheckDefault = UserDefaults.standard.object(forKey: "SUEnableAutomaticChecks") != nil
-    let originalAutoCheck = updater.automaticallyChecksForUpdates
-    updater.automaticallyChecksForUpdates = false
-    try? await Task.sleep(for: .milliseconds(200))
-    check("P19_SETTINGS_AUTOCHECK_OFF_1180x760")
-    renderDebugSnapshot(
-        appState: appState,
-        colorScheme: .dark,
-        width: 1180,
-        height: 760,
-        to: dirURL.appendingPathComponent("p19_settings_autocheck_off_dark.png").path
-    )
-    updater.automaticallyChecksForUpdates = originalAutoCheck
-    if !hadAutoCheckDefault {
-        UserDefaults.standard.removeObject(forKey: "SUEnableAutomaticChecks")
-    }
-    try? await Task.sleep(for: .milliseconds(150))
-
-    // Verify fallback warning when requesting system under --no-system-mole (or custom with bogus path)
-    if appState.launchOptions.noSystemMole {
-        appState.moleRuntimePreference = .system
-        try? await Task.sleep(for: .milliseconds(350))
-        let fbDeadline = Date().addingTimeInterval(6.0)
-        while appState.isCheckingBinary && Date() < fbDeadline {
-            try? await Task.sleep(for: .milliseconds(80))
-        }
-        try? await Task.sleep(for: .milliseconds(250))
-        logLines.append("P18_FALLBACK_SYSTEM: source=\(appState.moleResolution?.source.rawValue ?? "nil") fellBack=\(appState.moleResolution?.fellBackFrom?.rawValue ?? "nil")")
-        if appState.moleResolution?.fellBackFrom != .system || appState.moleResolution?.source != .bundled {
-            allViolations.append("Expected .system under --no-system-mole to fall back to .bundled with fellBackFrom == .system")
-        }
-        check("P18_SETTINGS_FALLBACK_1180x760")
-        renderDebugSnapshot(
-            appState: appState,
-            colorScheme: .dark,
-            width: 1180,
-            height: 760,
-            to: dirURL.appendingPathComponent("p18_settings_fallback_dark.png").path
-        )
-    }
-
-    // Verify custom preference shows custom text field + fallback when empty
-    appState.moleRuntimePreference = .custom
-    try? await Task.sleep(for: .milliseconds(350))
-    let customDeadline = Date().addingTimeInterval(6.0)
-    while appState.isCheckingBinary && Date() < customDeadline {
-        try? await Task.sleep(for: .milliseconds(80))
-    }
-    try? await Task.sleep(for: .milliseconds(250))
-    check("P18_SETTINGS_CUSTOM_1180x760")
-    renderDebugSnapshot(
-        appState: appState,
-        colorScheme: .dark,
-        width: 1180,
-        height: 760,
-        to: dirURL.appendingPathComponent("p18_settings_custom_dark.png").path
+        to: dirURL.appendingPathComponent("p20_settings_light.png").path
     )
 
     if let window {
         window.setContentSize(NSSize(width: 1100, height: 640))
         try? await Task.sleep(for: .milliseconds(300))
-        check("P18_SETTINGS_1100x640")
+        check("P20_SETTINGS_1100x640")
         window.setContentSize(NSSize(width: 1180, height: 760))
         try? await Task.sleep(for: .milliseconds(200))
     }
 
     let summary = allViolations.isEmpty
-        ? "P18_AUDIT_PASSED (0 layout/traffic-light/runtime violations across bundled, fallback, custom, dark+light Settings states)"
-        : "P18_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+        ? "P20_AUDIT_PASSED (0 layout/traffic-light/runtime violations across bundled-only Settings dark+light & 1180x760/1100x640)"
+        : "P20_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
     let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
-    try? report.write(to: dirURL.appendingPathComponent("p18-audit.log"), atomically: true, encoding: .utf8)
+    try? report.write(to: dirURL.appendingPathComponent("p20-audit.log"), atomically: true, encoding: .utf8)
 
     appState.cancelAllTasks()
     MoleProcessRegistry.shared.terminateAllSynchronously()
@@ -2385,7 +2320,7 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
             case .history:
                 return appState.historyStore.snapshot != nil
             case .settings:
-                return !appState.isCheckingBinary && !appState.isProbingRuntimeCandidates
+                return !appState.isCheckingBinary
             default:
                 return true
             }

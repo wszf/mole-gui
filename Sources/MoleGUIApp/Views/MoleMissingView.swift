@@ -4,135 +4,108 @@ struct MoleMissingView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var appState: AppState
 
-    @State private var showInstallLog = true
+    @State private var showDiagnostics = false
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
 
-        ScrollView {
+        MoleScrollContainer {
             VStack(spacing: 24) {
                 GlassCard(padding: 32, cornerRadius: 22) {
                     VStack(spacing: 18) {
                         SquircleIcon(
-                            symbol: "terminal.fill",
-                            colors: [palette.accentStart, palette.accentEnd, palette.accentCyan],
+                            symbol: "exclamationmark.triangle.fill",
+                            colors: [Color(hex: 0xFF8A2B), palette.accentOrange],
                             size: 64,
                             iconScale: 0.46
                         )
 
-                        Text("未检测到 Mole CLI")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                        Text("App 内置组件损坏，请重新下载 MoleGUI")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
                             .foregroundStyle(palette.textPrimary)
+                            .multilineTextAlignment(.center)
 
-                        Text("MoleGUI 默认内置开箱即用的 Mole 运行时，但当前未找到可用的内置运行时，且系统中也未检测到 mo。若应用包不完整或已损坏，请重新下载完整版 MoleGUI；若是源码开发者构建，请先运行 ./Scripts/fetch-mole.sh 再运行 ./Scripts/build.sh，或通过 Homebrew 安装 Mole。")
+                        Text("MoleGUI 内置的 Mole 引擎缺失、不完整或无法完成初始化。请前往 GitHub Releases 重新下载完整版 MoleGUI，或点击「重试」重新准备内置组件。")
                             .font(.system(size: 13.5))
                             .foregroundStyle(palette.textSecondary)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 540)
-
-                        if let reason = appState.bundledPreparation?.unavailableReason {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.accentOrange)
-                                Text(reason)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.accentOrange)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(palette.accentOrange.opacity(0.10))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(palette.accentOrange.opacity(0.28), lineWidth: 1)
-                                    )
-                            )
-                        }
-
-                        VStack(spacing: 8) {
-                            commandCopyBox(
-                                command: "brew install mole",
-                                label: "Homebrew 安装：",
-                                palette: palette
-                            )
-                            commandCopyBox(
-                                command: "./Scripts/fetch-mole.sh && ./Scripts/build.sh",
-                                label: "开发者构建：",
-                                palette: palette
-                            )
-                        }
+                            .frame(maxWidth: 520)
 
                         HStack(spacing: 12) {
                             Button {
-                                appState.installMoleViaHomebrew()
+                                appState.openLatestReleasesPage()
                             } label: {
-                                Label(appState.isInstallingViaBrew ? "正在通过 Homebrew 安装…" : "使用 Homebrew 安装 Mole", systemImage: "arrow.down.circle.fill")
+                                Label("重新下载 MoleGUI", systemImage: "arrow.down.circle.fill")
                             }
                             .buttonStyle(PrimaryGradientButtonStyle())
-                            .disabled(appState.isInstallingViaBrew)
+                            .fixedSize()
 
                             Button {
-                                Task { await appState.bootstrap() }
+                                Task { await appState.retryBundledRuntimePreparation() }
                             } label: {
-                                Label("重新检测", systemImage: "arrow.clockwise")
+                                HStack(spacing: 6) {
+                                    if appState.isCheckingBinary {
+                                        MoleSpinner(size: 12)
+                                        Text("正在重试…")
+                                    } else {
+                                        Image(systemName: "arrow.clockwise")
+                                        Text("重试")
+                                    }
+                                }
                             }
                             .buttonStyle(SecondaryGlassButtonStyle())
+                            .disabled(appState.isCheckingBinary)
+                            .fixedSize()
+                        }
 
-                            Button {
-                                appState.selectedPage = .settings
-                            } label: {
-                                Text("指定路径…")
+                        if let reason = appState.bundledPreparation?.unavailableReason, !reason.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        showDiagnostics.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: showDiagnostics ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text("诊断信息")
+                                            .font(.system(size: 12, weight: .medium))
+                                    }
+                                    .foregroundStyle(palette.textMuted)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if showDiagnostics {
+                                    Text(reason)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(palette.bgSubtleSurface)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                                                )
+                                        )
+                                }
                             }
-                            .buttonStyle(SecondaryGlassButtonStyle())
+                            .frame(maxWidth: 520, alignment: .leading)
+                            .padding(.top, 4)
                         }
                     }
                     .frame(maxWidth: .infinity)
                 }
-
-                if !appState.brewInstallLog.isEmpty {
-                    TerminalLogCard(
-                        title: "Homebrew 安装输出",
-                        logText: appState.brewInstallLog,
-                        isRunning: appState.isInstallingViaBrew,
-                        isExpanded: $showInstallLog
-                    )
-                }
             }
             .padding(32)
-            .frame(maxWidth: 760)
+            .frame(maxWidth: 740)
             .frame(maxWidth: .infinity)
         }
-    }
-
-    private func commandCopyBox(command: String, label: String, palette: MolePalette) -> some View {
-        HStack(spacing: 10) {
-            Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(hex: 0xABA4BC))
-            Text(command)
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Color(hex: 0xE4E9F5))
-                .textSelection(.enabled)
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-                appState.showToast("已复制 \(command)")
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .foregroundStyle(palette.accentCyan)
-            }
-            .buttonStyle(.plain)
-            .help("复制命令")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(hex: 0x09071A))
-        )
     }
 }

@@ -326,8 +326,7 @@ struct MainWindowView: View {
             // Pinned Mini Disk Ring + Mole CLI version
             SidebarDiskFooter(
                 disk: appState.statusStore.snapshot?.primaryDisk,
-                moleVersion: appState.moleVersion,
-                moleSource: appState.moleResolution?.source
+                moleVersion: appState.moleVersion
             ) {
                 appState.selectedPage = .overview
             }
