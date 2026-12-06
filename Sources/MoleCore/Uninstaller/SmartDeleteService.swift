@@ -417,6 +417,15 @@ public actor SmartDeleteWatcherEngine {
 
     // MARK: - Private Helpers
 
+    /// Xcode 16 / Swift 6.0 rejects `Task { await self?... }` inside `setEventHandler`
+    /// because the closure is treated as a `sending` parameter.
+    nonisolated private static func hopScheduleDebouncedScan(_ engine: SmartDeleteWatcherEngine?) {
+        guard let engine else { return }
+        Task {
+            await engine.scheduleDebouncedScan()
+        }
+    }
+
     private func stopInternal() {
         isRunning = false
         debounceTask?.cancel()
@@ -438,9 +447,7 @@ public actor SmartDeleteWatcherEngine {
             queue: watchQueue
         )
         source.setEventHandler { [weak self] in
-            Task {
-                await self?.scheduleDebouncedScan()
-            }
+            Self.hopScheduleDebouncedScan(self)
         }
         source.setCancelHandler {
             Darwin.close(fd)
