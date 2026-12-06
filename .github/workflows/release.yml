@@ -123,12 +123,21 @@ jobs:
           security import "${P12}" -k "${KC}" -P "${SIGNING_CERT_PASSWORD}" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "${KC_PASS}" "${KC}" > /dev/null
           rm -f "${P12}"
+          # The runner is ephemeral: put the keychain on the search list so codesign can resolve the identity.
+          EXISTING="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "${KC}" ${EXISTING}
           IDENTITY="$(security find-identity -p codesigning "${KC}" | awk '/^ +1\)/ {print $2}')"
           if [[ -z "${IDENTITY}" ]]; then
             echo "No code signing identity found in the imported certificate." >&2
             exit 1
           fi
           echo "Signing identity: ${IDENTITY}"
+          # Fail fast: prove the identity can sign before the long build.
+          cp /usr/bin/true "${RUNNER_TEMP}/sign-probe"
+          codesign --force --keychain "${KC}" --sign "${IDENTITY}" "${RUNNER_TEMP}/sign-probe"
+          codesign --verify --strict "${RUNNER_TEMP}/sign-probe"
+          rm -f "${RUNNER_TEMP}/sign-probe"
           {
             echo "SIGN_IDENTITY=${IDENTITY}"
             echo "SIGN_KEYCHAIN=${KC}"
