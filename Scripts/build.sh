@@ -55,6 +55,18 @@ mkdir -p "$ROOT_DIR/build/$CONFIG"
 rm -rf "$APP_DST"
 cp -R "$APP_SRC" "$APP_DST"
 
+# Signing: ad-hoc by default. Release CI passes SIGN_IDENTITY (+ SIGN_KEYCHAIN) for a stable self-signed
+# certificate, so the designated requirement ("identifier + certificate hash") stays the same across
+# builds and macOS keeps TCC grants such as Full Disk Access after an update.
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+cs() {
+  if [[ -n "${SIGN_KEYCHAIN:-}" ]]; then
+    codesign --force --keychain "$SIGN_KEYCHAIN" --sign "$SIGN_IDENTITY" "$@"
+  else
+    codesign --force --sign "$SIGN_IDENTITY" "$@"
+  fi
+}
+
 RES_DIR="$APP_DST/Contents/Resources"
 if [[ "${SKIP_MOLE_RUNTIME:-0}" != "1" ]]; then
   echo "==> Bundling Mole runtime into $RES_DIR/mole..."
@@ -63,15 +75,19 @@ if [[ "${SKIP_MOLE_RUNTIME:-0}" != "1" ]]; then
   rm -f "$RES_DIR/mole"/.fetched-*
   # Nested Mach-O helpers must carry their own valid signature before the app is sealed.
   for helper in "$RES_DIR/mole/bin/analyze-go" "$RES_DIR/mole/bin/status-go"; do
-    codesign --force --sign - "$helper"
+    cs "$helper"
   done
 fi
 # GPL/MIT notices travel with the app.
 cp "$ROOT_DIR/LICENSE" "$RES_DIR/LICENSE-MoleGUI.txt"
 cp "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$RES_DIR/THIRD_PARTY_NOTICES.md"
 
-echo "==> Ad-hoc signing $APP_DST..."
-codesign --force --deep --sign - "$APP_DST"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "==> Ad-hoc signing $APP_DST..."
+else
+  echo "==> Signing $APP_DST with identity $SIGN_IDENTITY..."
+fi
+cs --deep "$APP_DST"
 codesign --verify --deep --strict "$APP_DST"
 
 # Convenience symlink/copy at build/MoleGUI.app pointing to latest build

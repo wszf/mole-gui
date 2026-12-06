@@ -33,6 +33,12 @@ pb() { /usr/libexec/PlistBuddy -c "Print :$1" "$PLIST" 2>/dev/null || true; }
 echo "verify-bundle: version $(pb CFBundleShortVersionString) build $(pb CFBundleVersion)"
 
 codesign --verify --deep --strict "$APP"
+DR="$(codesign -d -r- "$APP" 2>&1 | grep '^designated' || true)"
+echo "verify-bundle: $DR"
+if [[ "${EXPECT_STABLE_SIGNATURE:-0}" == "1" ]]; then
+  [[ "$DR" == *'certificate root = H"'* ]] || fail "expected a certificate-based designated requirement, got: $DR"
+  [[ "$DR" != *cdhash* ]] || fail "designated requirement is cdhash-based (ad-hoc)"
+fi
 for h in analyze-go status-go; do
   file "$M/bin/$h" | grep -q "Mach-O 64-bit executable arm64" || fail "$h is not an arm64 executable"
   codesign --verify --strict "$M/bin/$h"
