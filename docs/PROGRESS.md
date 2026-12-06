@@ -528,3 +528,64 @@ open build/Release/MoleGUI.app
 - **安全与环境确认**：
   - **全程未清空、未修改用户真实 `~/.Trash`，亦未对任何真实用户文件或假夹具执行永久删除**；审核完成后确认假夹具文件 100% 完好，随后仅清理了临时夹具目录 `~/Scratch/molegui-p13-fixture`。
   - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
+
+---
+
+## 15. Stage p14 原生 Swift 并发磁盘扫描器（替代目录级 `mo analyze`）与诚实基准测试
+
+### 15.1 核心架构与扫描语义（`MoleCore`）
+采用纯 Swift 6 + Darwin POSIX/VFS 系统调用实现（无需引入 Rust 构建链与跨语言 FFI，直接编译进 `MoleCore` 且满足 `SWIFT_STRICT_CONCURRENCY=complete`）：
+1. **macOS 批量元数据读取器（`Sources/MoleCore/Analyze/MacOSBulkDirReader.swift`）**：
+   - 使用 `open(..., O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)` 拒绝符号链接目录，通过 `getattrlistbulk(2)` + 每工作线程复用的 64 KB 8 字节对齐缓冲区单次系统调用批量获取目录内全部条目的 `name / dev / objtype / flags / fileid / linkcount / allocsize / datalength`，并使用 `loadUnaligned` 安全解析 4 字节对齐内核记录。
+   - **挂载点设备号准确防护**：对目录条目始终使用 `fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW)` 获取挂载后的真实 `st_dev`，避免 `getattrlistbulk` 返回被覆盖挂载点的父卷 `dev_t` 导致误跨卷。
+   - **无缝降级**：若文件系统在首次 `getattrlistbulk` 返回 `ENOTSUP` / `ENOSYS` / `EINVAL`（或测试指定 `useBulkAPI: false`），在产出任何条目之前透明切换至 `fdopendir` + `readdir` + `fstatat(AT_SYMLINK_NOFOLLOW)`，绝不重复计数。
+2. **有界并发扫描引擎与紧凑内存树（`Sources/MoleCore/Analyze/NativeDiskScanner.swift`、`DiskMeasureMode.swift`）**：
+   - **有界并发（默认 4 工作线程）**：独立并发 `DispatchQueue` 工作池 + `NSCondition` LIFO 目录栈，全部内核系统调用无锁执行，不阻塞 `@MainActor` 亦不占用 Swift 并发协作线程池；每目录扫描完毕后单次加锁合并状态，配合 5 Hz 心跳定时器通过 `AsyncStream<NativeDiskScanProgress>` 流式推送已扫描文件数、目录数、体积、当前目录与已用时，并支持毫秒级协作取消（`NativeDiskScanHandle.cancel()`）。
+   - **统计语义严格正确**：
+     - **硬链接仅计一次**：按 `(st_dev, st_ino)` 集合去重多链接普通文件（`st_nlink > 1`），`allocatedBytes` 与 `apparentBytes` 仅计入一次，绝不重复计费。
+     - **不跟随符号链接**：根目录为符号链接时直接拒绝，遍历中不进入符号链接目录亦不计入目标文件体积。
+     - **不跨设备（`st_dev`）**：忽略与扫描根目录 `st_dev` 不同的挂载卷条目。
+     - **跳过云端占位 / 无本地数据项（`SF_DATALESS`）**：不进入 iCloud 云端占位目录（记录至 `unreadablePaths` 标记不完整，不触发下载），跳过 `SF_DATALESS` 云端占位文件。
+     - **不可读路径诚实汇报**：捕获 `EACCES` / `EPERM` 等读取错误，记录精确路径与原因（上限 200 条 + 准确总计数），将受影响节点标为 `.unavailable` 并将所有上级祖先与根目录标为 `.partial`。
+   - **单次扫描采集全部三种度量指标**：扁平节点数组（`NativeDiskScanTree.Node`，侵入式 `firstChild`/`nextSibling` 链表无每目录字典堆开销）同步保存 `allocatedBytes`（实际占用）、`apparentBytes`（文件大小）与 `fileCount`（文件个数），通过单趟 O(N) 自底向上归约汇总，支持直接投影任意子目录的 Top-N + 聚合桶（`其他 N 项`）快照；切换度量模式或钻取已扫描子树均为 **<1 ms 瞬时响应**（零重扫）。
+3. **Treemap 与模型扩展（`MoleModels.swift`、`SquarifiedTreemap.swift`、`THIRD_PARTY_NOTICES.md`）**：
+   - `AnalyzeEntry` 保留 `size` 为实际占用字节（保证 p12/p13 待删除标记总计始终为真实字节数，绝不将文件数误作字节），新增向后兼容的可选字段 `apparentSize`、`fileCount` 及 `metricValue(for:)`；`AnalyzeSnapshot` 新增 `totalApparentSize`、`totalFileCount`、`unreadablePaths`、`totalUnreadableCount`、`skippedCloudCount`、`isNativeScan`。
+   - `SquarifiedTreemap.layout(..., measureMode:)` 支持按三种度量权重计算面积与聚合桶；`THIRD_PARTY_NOTICES.md` 补充对 `tobi/disktree` `getattrlistbulk` 方案的 MIT 致谢。
+
+### 15.2 磁盘分析界面升级（`MoleGUIApp`）
+- **总览与目录扫描分工（`CoreStores.swift`、`AnalyzeStore+Marking.swift`）**：
+  - 全盘概览（`path == nil`）继续使用 `mo analyze --json` 保留系统聚合分类与 Mole 洞察标签；
+  - 所有目录扫描与下钻（主目录 / 应用程序 / 资源库 / 任意子目录 / `/Volumes/*` 只读外接卷）全面切换为 `LiveNativeDiskScanner`，并维护有界缓存（最多 4 棵根目录树）及删除/撤销后的祖先失效联动；`/Volumes/*` 保持严格只读（允许原生扫描，禁用一切标记与删除）。
+- **页头度量切换、实时进度与不可读路径面板（`AnalyzeView.swift`、`TreemapCanvasView.swift`、`UnreadablePathsSheet.swift`）**：
+  - 在固定页头下方新增紧凑控制条（仍在 `MoleScrollContainer` 之外，严格维持 p10/p11 布局与红绿灯不变量）：左侧提供「实际占用 / 文件大小 / 文件个数」分段控件，中间展示可点击的「不完整 · N 处不可读」徽标（完整扫描时展示原生扫描耗时），右侧保留「矩形树图 / 列表」切换。
+  - 目录扫描中展示原生进度卡片/刷新横幅（实时文件数、目录数、已统计占用、当前目录、耗时与「取消扫描」按钮）。
+  - 新增 `UnreadablePathsSheet` 弹窗列出全部不可读路径、错误码/云端占位说明、访达定位及「完全磁盘访问设置」快捷入口；详情条同时展示三种指标对照（`实际占用 X · 文件大小 Y · N 个文件`）。
+
+### 15.3 诚实只读基准测试（`~/Projects`，Apple Silicon arm64）
+使用独立 Release `-O` 基准程序（直连 `build/DerivedData/Build/Products/Release/MoleCore.framework`，4 工作线程，`getattrlistbulk`）与 `/opt/homebrew/bin/mo analyze --json ~/Projects` 对比，均通过 `/usr/bin/time -l` 实测（只读，未修改任何文件或 Mole 缓存）：
+
+- **测试目录**：`~/Projects`（实测含 **792,711** 个普通文件、**111,092** 个目录、**6,636** 处重复硬链接、总实际占用 **123.91 GB** / 逻辑大小 **122.00 GB**，0 处不可读）。
+- **缓存状态说明**：先执行 1 次只读预热使操作系统 VFS/inode 缓存进入温态（原生扫描冷 VFS 预热首轮 `4.30s`；此后 3 轮均为温 OS VFS 缓存）。值得注意的是，`mo analyze` 自身在 `~/.cache/mole/analyzer/` 维护**持久化磁盘缓存**（首轮 `mo` 命中较少缓存耗时 `4.76s`，随后复跑命中磁盘缓存降至 `0.50s`），而原生 Swift 扫描器每轮均为**无持久化缓存的完整实时遍历**。
+
+| 方案与运行条件 | Run 1 耗时 | Run 2 耗时 | Run 3 耗时 | 中位耗时 | 峰值常驻内存（Peak RSS） | 统计文件数 | 统计总字节 |
+|---|---|---|---|---|---|---|---|
+| `mo analyze --json ~/Projects`（**首次/冷分析器缓存**，仅 1 轮对照） | 4.76s | — | — | 4.76s | 42.41 MB | 414,173 | 122.74 GB (`total_size`) |
+| `mo analyze --json ~/Projects`（**命中 `~/.cache/mole/analyzer` 磁盘缓存**，温 VFS，3 轮） | 0.65s | 0.50s | 0.50s | **0.50s** | **19.75–20.34 MB** | 414,173 | 122.80 GB (`total_size`) |
+| **Native Swift Scanner**（Release `-O`，4 线程，`getattrlistbulk`，无磁盘缓存，温 VFS，3 轮） | 2.03s | 2.06s | 2.03s | **2.03s** | **259.25–260.59 MB** | **792,711** | **123.91 GB**（实际）/ **122.00 GB**（逻辑） |
+
+**客观结论与权衡（不夸大）**：
+1. **无缓存全量实扫速度与完整度**：在无持久化分析缓存的真实全目录遍历中，原生 Swift 扫描器（温 VFS `2.03s` / 冷 VFS `4.30s`）快于首次 `mo analyze`（`4.76s`），且扫描了全部 `792,711` 个文件（`mo analyze` 仅统计 `414,173` 个文件），同步计算出实际占用、逻辑大小与文件个数三套指标并去重 `6,636` 处硬链接；完成后应用内任意下钻与切换统计模式均为 **<1 ms 内存直出**（无需再次拉起子进程）。
+2. **重复扫描耗时与内存权衡**：当重复扫描同一目录时，`mo analyze` 凭借 `~/.cache/mole/analyzer` 持久化磁盘缓存更快（`0.50s`）；且因为 `mo analyze --json` 只保留单层汇总（33 条顶层结果），其峰值 RSS 仅约 `20 MB`，而原生扫描器因在内存中保留全部 ~90.4 万个文件/目录节点用于瞬时下钻，峰值 RSS 约为 `260 MB`。后续若需扫描数百万文件的整盘根目录，可借鉴 DiskTree `index.rs` 将叶子节点落盘至临时 SQLite 索引以进一步压低常驻内存。
+
+### 15.4 构建、单元测试、实机布局审计与安全复核
+- **构建与单测**：`./Scripts/build.sh Debug`、`./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**；`./Scripts/test.sh` 全部 **85/85** 单元测试通过（零运行时 QoS 优先级反转警告；`NativeDiskScannerTests` 新增 9 项隔离临时目录/合成测试，覆盖 `getattrlistbulk` 与 `fstatat` 降级逐字段一致、>64KB 多缓冲区目录、硬链接单次计数、符号链接不跟随与根链接拒绝、16 MiB 稀疏文件实际占用 vs 文件大小排序差异、文件个数模式与树图面积/聚合桶、`chmod 000` 不可读目录与不完整标记、`SF_DATALESS` 云端占位与跨设备隔离、以及进度流与协作取消）。
+- **实机假夹具布局审计与截图（仅只读扫描 `~/Scratch/molegui-p14-fixture/`，零删除/零触碰废纸篓）**：
+  - 使用 Debug 构建执行 `-MoleGUIP14AuditDir` + `-MoleGUIP14FixtureDir ~/Scratch/molegui-p14-fixture`，依次检查 `1180×760` 与 `1100×640` 下的实际占用、文件个数、文件大小、打开/关闭不可读路径弹窗及原生红绿灯命中，输出 **`P14_AUDIT_PASSED (0 layout/traffic-light violations across allocated/apparent/count/incomplete states)`**。
+  - 已保存并人工逐张核验 4 张 2x Retina 验收截图至 `docs/screenshots/`：
+    - `docs/screenshots/p14_measure_allocated_dark.png`（深色：实际占用模式，页头三模式分段控件、`不完整 · 1 处不可读` 徽标、硬链接去重后的 `build-cache`、`restricted-vault` 灰色斜纹、详情条三指标同显）
+    - `docs/screenshots/p14_measure_allocated_light.png`（浅色模式对比验收）
+    - `docs/screenshots/p14_measure_count_dark.png`（深色：瞬时切换至文件个数模式，`many-tiny-configs` 280 个文件成为主色块，总计 `340+ 个文件` 全局一致）
+    - `docs/screenshots/p14_incomplete_dark.png`（深色：不可读路径清单弹窗，精确列出 `~/Scratch/molegui-p14-fixture/restricted-vault`、`errno 13` 与完全磁盘访问设置入口）
+- **安全与环境确认**：
+  - 全程未执行任何清理、移至废纸篓或永久删除操作，未触碰用户真实 `~/.Trash` 或任何真实用户文件；验证结束后已恢复 `restricted-vault` 权限并仅删除了 `~/Scratch/molegui-p14-fixture/` 目录。
+  - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束时无残留 Debug `MoleGUI` 或 `mo` 子进程。
