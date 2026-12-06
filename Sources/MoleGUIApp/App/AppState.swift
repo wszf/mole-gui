@@ -188,6 +188,7 @@ final class AppState {
         }
         #if DEBUG
         self.analyzeStore.debugForceReduceMotion = launchOptions.forceReduceMotion
+        self.analyzeStore.persistsLastDirectory = !launchOptions.isAutomatedDebugRun
         #endif
         applyWindowAppearance()
     }
@@ -298,13 +299,14 @@ final class AppState {
             #endif
         case .analyze:
             #if DEBUG
-            if launchOptions.p12AnalyzeAuditDir != nil || launchOptions.p13AuditDir != nil {
+            if launchOptions.p12AnalyzeAuditDir != nil
+                || launchOptions.p13AuditDir != nil
+                || launchOptions.p14AuditDir != nil
+                || launchOptions.p15AuditDir != nil {
                 break
             }
             #endif
-            if analyzeStore.snapshot == nil && !analyzeStore.isScanning {
-                analyzeStore.scan(path: nil)
-            }
+            analyzeStore.autoScanOnOpenIfNeeded()
         case .uninstall:
             if let tab = launchOptions.uninstallTab {
                 uninstallStore.activeTab = tab

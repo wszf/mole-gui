@@ -98,6 +98,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p12AnalyzeAuditDir != nil
             || state.launchOptions.p13AuditDir != nil
             || state.launchOptions.p14AuditDir != nil
+            || state.launchOptions.p15AuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -136,7 +137,10 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p14Dir = appState.launchOptions.p14AuditDir,
+    if let p15Dir = appState.launchOptions.p15AuditDir,
+       let fixtureDir = appState.launchOptions.p15FixtureDir {
+        await runP15NavigationPolishAudit(toDirectory: p15Dir, fixtureDir: fixtureDir, appState: appState)
+    } else if let p14Dir = appState.launchOptions.p14AuditDir,
        let fixtureDir = appState.launchOptions.p14FixtureDir {
         await runP14NativeScannerAudit(toDirectory: p14Dir, fixtureDir: fixtureDir, appState: appState)
     } else if let p13Dir = appState.launchOptions.p13AuditDir,
@@ -1316,6 +1320,179 @@ private func runP14NativeScannerAudit(
         : "P14_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
     let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
     try? report.write(to: dirURL.appendingPathComponent("p14-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
+/// Stage p15 live navigation-polish audit (read-only against isolated dummy fixture `~/Scratch/molegui-p15-fixture`).
+/// Verifies p10/p11 layout & traffic-light invariants across deep collapsed breadcrumbs, zoomed+panned treemap,
+/// 80-item list paging + directory-wide filtering, keyboard selection/drill-down/ascend, and captures
+/// `p15_breadcrumbs_dark.png`, `p15_breadcrumbs_light.png`, `p15_zoom_dark.png`, and `p15_list_paging_dark.png`.
+@MainActor
+private func runP15NavigationPolishAudit(toDirectory dirPath: String, fixtureDir: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let shotsDir = dirURL.appendingPathComponent("screenshots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    func check(_ label: String) {
+        let v = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: v)
+        logLines.append(v.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(v.joined(separator: "; "))")
+    }
+
+    // 1. Scan isolated p15 fixture root (read-only)
+    appState.selectedPage = .analyze
+    appState.analyzeStore.displayMode = .treemap
+    appState.analyzeStore.jumpToRoot(fixtureDir)
+    let scanDeadline = Date().addingTimeInterval(15.0)
+    while (appState.analyzeStore.isScanning || appState.analyzeStore.snapshot == nil) && Date() < scanDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(300))
+    check("P15_ROOT_1180x760")
+
+    guard let rootSnap = appState.analyzeStore.snapshot, rootSnap.isNativeScan, !rootSnap.entries.isEmpty else {
+        logLines.append("ERROR: p15 fixture scan failed (err=\(appState.analyzeStore.errorMessage ?? "nil"))")
+        try? logLines.joined(separator: "\n").write(to: dirURL.appendingPathComponent("p15-audit.log"), atomically: true, encoding: .utf8)
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    // 2. Navigate into deeply nested path to verify middle-collapse breadcrumbs
+    let deepPath = (fixtureDir as NSString)
+        .appendingPathComponent("deep-workspace/alpha-platform/beta-services/gamma-runtime/delta-bundles/epsilon-assets")
+    appState.analyzeStore.navigateToPath(deepPath, direction: .drillDown)
+    try? await Task.sleep(for: .milliseconds(350))
+    let deepCrumbs = appState.analyzeStore.breadcrumbs
+    let collapsedCheck = AnalyzeBreadcrumbBuilder.collapse(crumbs: deepCrumbs, availableWidth: 460)
+    logLines.append("DEEP_BREADCRUMBS: total=\(deepCrumbs.count) hidden=\(collapsedCheck.hidden.count) tail=\(collapsedCheck.tail.count)")
+    if !collapsedCheck.hasHidden {
+        allViolations.append("Expected middle-collapsed breadcrumbs for deep path (\(deepCrumbs.count) segments)")
+    }
+    appState.analyzeStore.selectedEntry = appState.analyzeStore.snapshot?.entries.first
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P15_BREADCRUMBS_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p15_breadcrumbs_dark.png").path
+    )
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p15_breadcrumbs_light.png").path
+    )
+
+    // Verify compact 1100x640 window layout invariants under deep breadcrumbs
+    if let window {
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(300))
+        check("P15_BREADCRUMBS_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    // Verify Alt+Up parent navigation ascends cleanly
+    appState.analyzeStore.navigateUp()
+    try? await Task.sleep(for: .milliseconds(250))
+    let expectedParent = (deepPath as NSString).deletingLastPathComponent
+    if appState.analyzeStore.currentPath != expectedParent {
+        allViolations.append("navigateUp expected \(expectedParent), got \(appState.analyzeStore.currentPath ?? "nil")")
+    }
+    check("P15_ASCEND_1180x760")
+
+    // 3. Return to root, zoom treemap to 225% + pan offset, capture p15_zoom_dark.png
+    appState.analyzeStore.navigateToPath(fixtureDir, direction: .ascend)
+    try? await Task.sleep(for: .milliseconds(300))
+    var zoomedCam = TreemapCameraState()
+    let viewport = CGSize(width: 840, height: 360)
+    zoomedCam.zoomIn(in: viewport)
+    zoomedCam.zoomIn(in: viewport) // 2.25x
+    zoomedCam.pan(by: CGSize(width: -260, height: -60), in: viewport)
+    appState.analyzeStore.camera = zoomedCam
+    appState.analyzeStore.selectedEntry = appState.analyzeStore.snapshot?.entries.dropFirst(2).first ?? appState.analyzeStore.snapshot?.entries.first
+    try? await Task.sleep(for: .milliseconds(300))
+    check("P15_ZOOM_1180x760")
+    logLines.append("ZOOM_STATE: scale=\(appState.analyzeStore.camera.scale) offset=\(appState.analyzeStore.camera.offset)")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p15_zoom_dark.png").path
+    )
+
+    // 4. Enter large-catalog (215+ items), switch to List view, verify 80-item paging & filter
+    let catalogPath = (fixtureDir as NSString).appendingPathComponent("large-catalog")
+    appState.analyzeStore.navigateToPath(catalogPath, direction: .drillDown)
+    appState.analyzeStore.displayMode = .list
+    try? await Task.sleep(for: .milliseconds(300))
+    let page0 = appState.analyzeStore.currentListPage
+    logLines.append("LIST_PAGE0: range=\(page0.displayRangeText) count=\(page0.entries.count) total=\(page0.totalMatchingCount) pages=\(page0.totalPages)")
+    if page0.entries.count != 80 || page0.totalPages < 3 {
+        allViolations.append("Expected 80 items on page 0 and >= 3 pages, got count=\(page0.entries.count) pages=\(page0.totalPages)")
+    }
+
+    // Advance to page 2 (items 81-160) for clear pagination visual proof
+    appState.analyzeStore.goToNextListPage()
+    appState.analyzeStore.selectedEntry = appState.analyzeStore.currentListPage.entries.first
+    try? await Task.sleep(for: .milliseconds(300))
+    let page1 = appState.analyzeStore.currentListPage
+    logLines.append("LIST_PAGE1: range=\(page1.displayRangeText) pageIndex=\(page1.pageIndex)")
+    check("P15_LIST_PAGING_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p15_list_paging_dark.png").path
+    )
+
+    // Verify directory-wide filter finds item from page 3 (index > 160)
+    appState.analyzeStore.setListFilterQuery("special-archive")
+    try? await Task.sleep(for: .milliseconds(200))
+    let filteredPage = appState.analyzeStore.currentListPage
+    logLines.append("LIST_FILTER: query=special-archive matched=\(filteredPage.totalMatchingCount) unfiltered=\(filteredPage.totalUnfilteredCount)")
+    if filteredPage.totalMatchingCount < 1 {
+        allViolations.append("Directory-wide filter failed to find special-archive item beyond page 1")
+    }
+    appState.analyzeStore.setListFilterQuery("")
+    check("P15_AFTER_FILTER_CLEAR_1180x760")
+
+    if let window {
+        _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p15_live_theme_dark.png").path)
+    }
+
+    let summary = allViolations.isEmpty
+        ? "P15_AUDIT_PASSED (0 layout/traffic-light violations across breadcrumbs/zoom/paging/filter/ascend states)"
+        : "P15_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p15-audit.log"), atomically: true, encoding: .utf8)
 
     appState.cancelAllTasks()
     MoleProcessRegistry.shared.terminateAllSynchronously()

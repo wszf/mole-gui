@@ -101,6 +101,8 @@ struct LaunchOptions: Sendable {
     let p13FixtureDir: String?
     let p14AuditDir: String?
     let p14FixtureDir: String?
+    let p15AuditDir: String?
+    let p15FixtureDir: String?
     let snapshotWidth: Double
     let snapshotHeight: Double
 
@@ -140,6 +142,8 @@ struct LaunchOptions: Sendable {
         var p13FixtureDir: String?
         var p14AuditDir: String?
         var p14FixtureDir: String?
+        var p15AuditDir: String?
+        var p15FixtureDir: String?
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
 
@@ -321,6 +325,16 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIP15AuditDir", idx + 1 < arguments.count {
+                p15AuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIP15FixtureDir", idx + 1 < arguments.count {
+                p15FixtureDir = DebugHookConfig.validatedExtraWatchDirectory(arguments[idx + 1])
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
                 if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
                     snapshotWidth = w
@@ -366,6 +380,8 @@ struct LaunchOptions: Sendable {
             p13FixtureDir: p13FixtureDir,
             p14AuditDir: p14AuditDir,
             p14FixtureDir: p14FixtureDir,
+            p15AuditDir: p15AuditDir,
+            p15FixtureDir: p15FixtureDir,
             snapshotWidth: snapshotWidth,
             snapshotHeight: snapshotHeight
         )
@@ -405,6 +421,8 @@ struct LaunchOptions: Sendable {
             p13FixtureDir: nil,
             p14AuditDir: nil,
             p14FixtureDir: nil,
+            p15AuditDir: nil,
+            p15FixtureDir: nil,
             snapshotWidth: 1180,
             snapshotHeight: 760
         )
@@ -432,6 +450,7 @@ struct LaunchOptions: Sendable {
             || p12AnalyzeAuditDir != nil
             || p13AuditDir != nil
             || p14AuditDir != nil
+            || p15AuditDir != nil
         #else
         return false
         #endif

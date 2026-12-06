@@ -2,14 +2,29 @@ import AppKit
 import MoleCore
 import SwiftUI
 
-/// Scoped macOS keyboard monitor that captures bare Space key presses on Disk Analysis
-/// without requiring explicit focus on a tile or row, and never interferes with TextFields or modal sheets.
-private struct AnalyzeSpaceKeyMonitor: NSViewRepresentable {
+/// Scoped macOS keyboard monitor for Disk Analysis navigation:
+/// - `Cmd+=` / `Cmd+-` / `Cmd+0`: treemap zoom in / out / reset
+/// - `Alt+↑`: go up to parent directory
+/// - Arrow keys (`↑`/`↓`/`←`/`→`): move selection in treemap or list
+/// - `Enter` / `Return`: enter selected directory
+/// - `Space`: toggle mark for removal (p12)
+/// Never interferes with modal sheets or typing inside TextFields (except `Esc` to exit filter input and `Cmd+=/−/0` zoom).
+private struct AnalyzeKeyboardMonitor: NSViewRepresentable {
+    enum Action {
+        case spaceMark
+        case arrow(AnalyzeArrowDirection)
+        case enterDirectory
+        case ascendParent
+        case zoomIn
+        case zoomOut
+        case zoomReset
+    }
+
     let isEnabled: Bool
-    let onSpacePressed: @MainActor () -> Void
+    let onAction: @MainActor (Action) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isEnabled: isEnabled, onSpacePressed: onSpacePressed)
+        Coordinator(isEnabled: isEnabled, onAction: onAction)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -20,7 +35,7 @@ private struct AnalyzeSpaceKeyMonitor: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.isEnabled = isEnabled
-        context.coordinator.onSpacePressed = onSpacePressed
+        context.coordinator.onAction = onAction
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -29,41 +44,99 @@ private struct AnalyzeSpaceKeyMonitor: NSViewRepresentable {
 
     final class Coordinator {
         var isEnabled: Bool
-        var onSpacePressed: @MainActor () -> Void
+        var onAction: @MainActor (Action) -> Void
         private var monitor: Any?
 
-        init(isEnabled: Bool, onSpacePressed: @escaping @MainActor () -> Void) {
+        init(isEnabled: Bool, onAction: @escaping @MainActor (Action) -> Void) {
             self.isEnabled = isEnabled
-            self.onSpacePressed = onSpacePressed
+            self.onAction = onAction
         }
 
         func install() {
             guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, self.isEnabled else { return event }
-                // Bare Space key (keyCode 49), ignoring repeats with modifiers
-                guard event.keyCode == 49 else { return event }
-                let forbiddenModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
-                guard event.modifierFlags.intersection(forbiddenModifiers).isEmpty else { return event }
 
-                // Local NSEvent monitors always run on the main thread; check keyWindow safely on MainActor.
-                let shouldPassThrough: Bool = MainActor.assumeIsolated {
-                    if let keyWindow = NSApp.keyWindow {
-                        if !keyWindow.sheets.isEmpty { return true }
-                        if let responder = keyWindow.firstResponder,
-                           responder is NSTextView || responder is NSTextField {
-                            return true
-                        }
+                let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+
+                let windowState: (hasSheet: Bool, isEditingText: Bool) = MainActor.assumeIsolated {
+                    guard let keyWindow = NSApp.keyWindow else { return (false, false) }
+                    let hasSheet = !keyWindow.sheets.isEmpty
+                    let responder = keyWindow.firstResponder
+                    let editing = (responder is NSTextView) || (responder is NSTextField)
+                    return (hasSheet, editing)
+                }
+
+                if windowState.hasSheet { return event }
+
+                // Zoom shortcuts: Cmd+= / Cmd++ / Cmd+- / Cmd+0 (safe even if filter box has focus)
+                if mods.contains(.command), !mods.contains(.control), !mods.contains(.option) {
+                    let chars = event.charactersIgnoringModifiers ?? ""
+                    if event.keyCode == 24 || event.keyCode == 69 || chars == "=" || chars == "+" {
+                        self.dispatch(.zoomIn)
+                        return nil
                     }
-                    return false
+                    if event.keyCode == 27 || event.keyCode == 78 || chars == "-" {
+                        self.dispatch(.zoomOut)
+                        return nil
+                    }
+                    if event.keyCode == 29 || event.keyCode == 82 || chars == "0" {
+                        self.dispatch(.zoomReset)
+                        return nil
+                    }
+                    return event
                 }
-                if shouldPassThrough { return event }
 
-                let handler = self.onSpacePressed
-                Task { @MainActor in
-                    handler()
+                // When editing in the filter TextField, allow Esc to blur back to page navigation,
+                // and let all normal typing/arrow/space keys pass through to the text field.
+                if windowState.isEditingText {
+                    if event.keyCode == 53 && mods.isEmpty {
+                        _ = MainActor.assumeIsolated {
+                            NSApp.keyWindow?.makeFirstResponder(nil)
+                        }
+                        return nil
+                    }
+                    return event
                 }
-                return nil
+
+                // Alt+↑ (Option + Up Arrow) -> go up to parent directory
+                if event.keyCode == 126 && mods == .option {
+                    self.dispatch(.ascendParent)
+                    return nil
+                }
+
+                // Remaining shortcuts require no modifier keys
+                guard mods.isEmpty else { return event }
+
+                switch event.keyCode {
+                case 49: // Space
+                    self.dispatch(.spaceMark)
+                    return nil
+                case 36, 76: // Return / Numpad Enter
+                    self.dispatch(.enterDirectory)
+                    return nil
+                case 126: // Up Arrow
+                    self.dispatch(.arrow(.up))
+                    return nil
+                case 125: // Down Arrow
+                    self.dispatch(.arrow(.down))
+                    return nil
+                case 123: // Left Arrow
+                    self.dispatch(.arrow(.left))
+                    return nil
+                case 124: // Right Arrow
+                    self.dispatch(.arrow(.right))
+                    return nil
+                default:
+                    return event
+                }
+            }
+        }
+
+        private func dispatch(_ action: Action) {
+            let handler = self.onAction
+            Task { @MainActor in
+                handler(action)
             }
         }
 
@@ -81,24 +154,19 @@ private struct AnalyzeSpaceKeyMonitor: NSViewRepresentable {
 }
 
 struct AnalyzeView: View {
-    enum DisplayMode: String, CaseIterable, Identifiable {
-        case treemap = "矩形树图"
-        case list = "列表"
-        var id: String { rawValue }
-    }
-
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.moleStaticSnapshotMode) private var staticSnapshotMode
     @Bindable var appState: AppState
 
-    @State private var displayMode: DisplayMode = .treemap
     @State private var hoveredEntry: AnalyzeEntry?
+    @State private var treemapViewportSize: CGSize = CGSize(width: 820, height: 360)
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
         let store = appState.analyzeStore
         let snapshot = store.snapshot
         let effectiveMode = store.effectiveMeasureMode
+        let listPage = store.currentListPage
         let scrollResetToken = OperationPageScrollToken.analyze(
             showsProgress: store.showsOperationProgressStage,
             removalResultID: store.removalResult?.id,
@@ -109,7 +177,7 @@ struct AnalyzeView: View {
             // Pinned Page Header (p10 invariant: never scrolls out of viewport)
             PageHeaderView(
                 title: "磁盘空间分析",
-                subtitle: "原生并发引擎扫描目录空间；双击目录深入分析，空格键或右键标记待删除"
+                subtitle: "原生并发引擎扫描；点击选中/再点或回车进入，方向键切换，⌥↑ 返回上级，空格标记删除"
             ) {
                 if store.markedCount > 0 && !store.showsOperationProgressStage {
                     Button {
@@ -144,7 +212,7 @@ struct AnalyzeView: View {
 
                 if store.isScanning {
                     Button {
-                        store.cancelScanOnly()
+                        store.cancelScanOnly(userInitiated: true)
                     } label: {
                         Label("取消扫描", systemImage: "xmark")
                     }
@@ -204,6 +272,27 @@ struct AnalyzeView: View {
                             Divider()
                         }
 
+                        if store.displayMode == .treemap {
+                            Button {
+                                zoomTreemapIn()
+                            } label: {
+                                Label("放大矩形树图 (⌘+)", systemImage: "plus.magnifyingglass")
+                            }
+                            Button {
+                                zoomTreemapOut()
+                            } label: {
+                                Label("缩小矩形树图 (⌘-)", systemImage: "minus.magnifyingglass")
+                            }
+                            .disabled(!store.camera.isZoomed)
+                            Button {
+                                resetTreemapZoom()
+                            } label: {
+                                Label("重置缩放与平移 (⌘0)", systemImage: "1.magnifyingglass")
+                            }
+                            .disabled(!store.camera.isZoomed)
+                            Divider()
+                        }
+
                         Button {
                             appState.openTrashInFinder()
                         } label: {
@@ -222,14 +311,14 @@ struct AnalyzeView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("更多选项（含清空废纸篓）")
+                    .help("更多选项（含缩放控制与清空废纸篓）")
                 }
             }
             .padding(.horizontal, 26)
             .padding(.top, 22)
             .padding(.bottom, 10)
 
-            // Pinned Measure-Mode & View-Mode Control Strip (Stage p14)
+            // Pinned Measure-Mode & View-Mode Control Strip (Stage p14 + p15)
             HStack(spacing: 12) {
                 MoleSegmentedPicker(
                     options: DiskMeasureMode.allCases,
@@ -316,8 +405,14 @@ struct AnalyzeView: View {
 
                 Spacer(minLength: 8)
 
-                MoleSegmentedPicker(options: DisplayMode.allCases, selection: $displayMode)
-                    .fixedSize()
+                MoleSegmentedPicker(
+                    options: AnalyzeDisplayMode.allCases,
+                    selection: Binding(
+                        get: { store.displayMode },
+                        set: { store.displayMode = $0 }
+                    )
+                )
+                .fixedSize()
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 12)
@@ -343,7 +438,7 @@ struct AnalyzeView: View {
                             }
                         )
                     } else {
-                        // Breadcrumbs + Quick Roots Bar
+                        // Breadcrumbs (with middle-collapse overflow menu) + Up Button + Quick Roots Bar
                         breadcrumbsCard(store: store, palette: palette)
 
                         // Post-Removal Result Card (p6/p12 Trash + p13 Permanent Delete & Empty Trash)
@@ -473,7 +568,7 @@ struct AnalyzeView: View {
                                         FlowingProgressBar()
                                             .frame(maxWidth: 320)
                                         Button {
-                                            store.cancelScanOnly()
+                                            store.cancelScanOnly(userInitiated: true)
                                         } label: {
                                             Label("取消扫描", systemImage: "xmark")
                                         }
@@ -483,15 +578,47 @@ struct AnalyzeView: View {
                                     .frame(maxWidth: .infinity)
                                 }
                             }
+                        } else if snapshot == nil && store.didUserCancelScan {
+                            // Stage p15: Calm empty state honoring user cancellation without restarting
+                            GlassCard(padding: 36, cornerRadius: 18) {
+                                VStack(spacing: 12) {
+                                    Image(systemName: "hand.raised.circle")
+                                        .font(.system(size: 30, weight: .medium))
+                                        .foregroundStyle(palette.textSecondary)
+                                    Text("已取消磁盘分析扫描")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    Text("不会自动重新开始扫描。你可以点击「重新分析」或选择上方目录继续。")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(2)
+                                    Button {
+                                        store.scan(path: store.currentPath, forceRefresh: true)
+                                    } label: {
+                                        Label("开始分析", systemImage: "arrow.clockwise")
+                                    }
+                                    .buttonStyle(PrimaryGradientButtonStyle())
+                                    .padding(.top, 4)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
                         } else if let snapshot {
                             let activeTotal = snapshot.totalMetricValue(for: effectiveMode)
-                            if displayMode == .treemap {
-                                // Main Treemap Card
+                            let transitionKey = "\(store.currentPath ?? "__overview__")|\(store.navigationEpoch)|\(effectiveMode.rawValue)"
+
+                            if store.displayMode == .treemap {
+                                // Main Treemap Card with pinch zoom, drag pan, Cmd+/-/0, and animated directory transitions
                                 GlassCard(padding: 14, cornerRadius: 20) {
                                     VStack(alignment: .leading, spacing: 12) {
                                         TreemapCanvasView(
                                             entries: snapshot.entries,
                                             measureMode: effectiveMode,
+                                            transitionKey: transitionKey,
+                                            navigationDirection: store.navigationDirection,
+                                            camera: Binding(
+                                                get: { store.camera },
+                                                set: { store.camera = $0 }
+                                            ),
                                             hoveredEntry: $hoveredEntry,
                                             selectedEntry: Binding(
                                                 get: { store.selectedEntry },
@@ -505,6 +632,9 @@ struct AnalyzeView: View {
                                             },
                                             markedCount: store.markedCount,
                                             markedTotalDisplay: store.markedTotalDisplay,
+                                            onViewportSizeChange: { newSize in
+                                                treemapViewportSize = newSize
+                                            },
                                             onDrillDown: { entry in
                                                 hoveredEntry = nil
                                                 store.drillDown(to: entry)
@@ -532,35 +662,15 @@ struct AnalyzeView: View {
                                 }
                             }
 
-                            // Entries List Card
-                            GlassCard(padding: 18, cornerRadius: 18) {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    HStack {
-                                        Text(displayMode == .list ? "目录与文件明细（按空格键标记待删除）" : "最大占用明细（双击目录可下钻 · 空格键标记）")
-                                            .font(.system(size: 15, weight: .bold))
-                                            .foregroundStyle(palette.textPrimary)
-                                        Spacer()
-                                        Text("共 \(snapshot.entries.count) 项 · \(effectiveMode.rawValue) \(effectiveMode.format(activeTotal, includePlus: snapshot.hasIncompleteTotal))")
-                                            .font(.system(size: 12))
-                                            .monospacedDigit()
-                                            .foregroundStyle(palette.textSecondary)
-                                    }
-
-                                    Divider().overlay(palette.cardBorder)
-
-                                    VStack(spacing: 7) {
-                                        ForEach(Array(snapshot.entries.enumerated()), id: \.element.id) { idx, entry in
-                                            analyzeRow(
-                                                entry: entry,
-                                                index: idx,
-                                                total: activeTotal,
-                                                measureMode: effectiveMode,
-                                                palette: palette
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            // Entries List Card (Stage p15: 80-item paging + directory-wide filter box)
+                            entriesListCard(
+                                snapshot: snapshot,
+                                listPage: listPage,
+                                activeTotal: activeTotal,
+                                measureMode: effectiveMode,
+                                store: store,
+                                palette: palette
+                            )
                         }
                     }
                 }
@@ -571,7 +681,7 @@ struct AnalyzeView: View {
         }
         .background {
             if !staticSnapshotMode {
-                AnalyzeSpaceKeyMonitor(
+                AnalyzeKeyboardMonitor(
                     isEnabled: appState.selectedPage == .analyze
                         && !store.showingReviewSheet
                         && !store.showingPermanentDeleteSheet
@@ -579,8 +689,8 @@ struct AnalyzeView: View {
                         && !store.showsOperationProgressStage
                         && appState.pendingConfirmation == nil
                         && !appState.showingEmptyTrashSheet
-                ) {
-                    handleSpaceKeyMark()
+                ) { action in
+                    handleKeyboardAction(action)
                 }
             }
         }
@@ -664,6 +774,204 @@ struct AnalyzeView: View {
         }
     }
 
+    // MARK: - Entries List Card with 80-Item Paging & Filter Box (Stage p15)
+
+    private func entriesListCard(
+        snapshot: AnalyzeSnapshot,
+        listPage: AnalyzeListPage,
+        activeTotal: Int64,
+        measureMode: DiskMeasureMode,
+        store: AnalyzeStore,
+        palette: MolePalette
+    ) -> some View {
+        GlassCard(padding: 18, cornerRadius: 18) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.displayMode == .list ? "目录与文件明细（每页 80 项 · 方向键切换 · 空格标记）" : "目录与文件明细（点击选中/再点或回车进入 · 空格标记）")
+                            .font(.system(size: 14.5, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+
+                        let summaryLine: String = {
+                            let totalText = "\(measureMode.rawValue) \(measureMode.format(activeTotal, includePlus: snapshot.hasIncompleteTotal))"
+                            if listPage.isFiltered {
+                                return "筛选匹配 \(listPage.totalMatchingCount) 项（全目录共 \(listPage.totalUnfilteredCount) 项） · 目录总计 \(totalText)"
+                            }
+                            if listPage.totalPages > 1 {
+                                return "显示第 \(listPage.displayRangeText) 项 / 共 \(listPage.totalMatchingCount) 项 · \(totalText)"
+                            }
+                            return "共 \(listPage.totalMatchingCount) 项 · \(totalText)"
+                        }()
+                        Text(summaryLine)
+                            .font(.system(size: 11.5))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    // Directory-wide Filter Box
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(listPage.isFiltered ? palette.accentCyan : palette.textMuted)
+
+                        if staticSnapshotMode {
+                            Text(store.listFilterQuery.isEmpty ? "筛选当前目录名称…" : store.listFilterQuery)
+                                .font(.system(size: 12))
+                                .foregroundStyle(store.listFilterQuery.isEmpty ? palette.textMuted : palette.textPrimary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            TextField(
+                                "筛选当前目录名称…",
+                                text: Binding(
+                                    get: { store.listFilterQuery },
+                                    set: { store.setListFilterQuery($0) }
+                                )
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.textPrimary)
+                        }
+
+                        if !store.listFilterQuery.isEmpty {
+                            Button {
+                                store.setListFilterQuery("")
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                            .help("清除筛选")
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(width: 224)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(palette.bgSubtleSurface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(
+                                        listPage.isFiltered ? palette.accentCyan.opacity(0.55) : palette.cardBorder,
+                                        lineWidth: 1
+                                    )
+                            )
+                    )
+                }
+
+                if listPage.totalPages > 1 {
+                    listPaginationBar(listPage: listPage, store: store, palette: palette)
+                }
+
+                Divider().overlay(palette.cardBorder)
+
+                if listPage.entries.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: listPage.isFiltered ? "line.3.horizontal.decrease.circle" : "folder")
+                            .font(.system(size: 24))
+                            .foregroundStyle(palette.textMuted)
+                        Text(listPage.isFiltered ? "当前目录中未找到包含「\(listPage.filterQuery)」的项目" : "当前目录为空")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        if listPage.isFiltered {
+                            Button("清除筛选") {
+                                store.setListFilterQuery("")
+                            }
+                            .buttonStyle(SecondaryGlassButtonStyle())
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                } else {
+                    LazyVStack(spacing: 7) {
+                        ForEach(Array(listPage.entries.enumerated()), id: \.element.id) { idx, entry in
+                            analyzeRow(
+                                entry: entry,
+                                index: listPage.startIndex + idx,
+                                total: activeTotal,
+                                measureMode: measureMode,
+                                palette: palette
+                            )
+                        }
+                    }
+                }
+
+                if listPage.totalPages > 1 {
+                    Divider().overlay(palette.cardBorder)
+                    listPaginationBar(listPage: listPage, store: store, palette: palette)
+                }
+            }
+        }
+    }
+
+    private func listPaginationBar(
+        listPage: AnalyzeListPage,
+        store: AnalyzeStore,
+        palette: MolePalette
+    ) -> some View {
+        HStack(spacing: 10) {
+            Text("当前页：第 \(listPage.displayRangeText) 项（每页 \(listPage.pageSize) 项，共 \(listPage.totalMatchingCount) 项）")
+                .font(.system(size: 11.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                Button {
+                    hoveredEntry = nil
+                    store.goToPreviousListPage()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text("上一页")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                }
+                .buttonStyle(SecondaryGlassButtonStyle())
+                .disabled(!listPage.canGoPrevious)
+                .opacity(listPage.canGoPrevious ? 1 : 0.45)
+                .fixedSize()
+
+                Text("第 \(listPage.pageIndex + 1) / \(listPage.totalPages) 页")
+                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(palette.bgSubtleSurface)
+                    )
+                    .fixedSize()
+
+                Button {
+                    hoveredEntry = nil
+                    store.goToNextListPage()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("下一页")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                }
+                .buttonStyle(SecondaryGlassButtonStyle())
+                .disabled(!listPage.canGoNext)
+                .opacity(listPage.canGoNext ? 1 : 0.45)
+                .fixedSize()
+            }
+        }
+    }
+
     // MARK: - Native Scan Progress Cards (Stage p14)
 
     private func nativeScanHeroProgressCard(
@@ -730,7 +1038,7 @@ struct AnalyzeView: View {
                         .lineLimit(1)
                     Spacer()
                     Button {
-                        store.cancelScanOnly()
+                        store.cancelScanOnly(userInitiated: true)
                     } label: {
                         Label("取消扫描", systemImage: "xmark.circle")
                             .font(.system(size: 12.5, weight: .semibold))
@@ -763,7 +1071,7 @@ struct AnalyzeView: View {
             }
             Spacer(minLength: 8)
             Button {
-                store.cancelScanOnly()
+                store.cancelScanOnly(userInitiated: true)
             } label: {
                 Label("取消", systemImage: "xmark")
                     .font(.system(size: 11.5, weight: .semibold))
@@ -804,39 +1112,117 @@ struct AnalyzeView: View {
         )
     }
 
-    // MARK: - Breadcrumbs Bar
+    // MARK: - Breadcrumbs Bar with Middle-Collapse Overflow Menu (Stage p15)
 
     private func breadcrumbsCard(store: AnalyzeStore, palette: MolePalette) -> some View {
-        GlassCard(padding: 12, cornerRadius: 14) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    ForEach(Array(store.pathStack.enumerated()), id: \.offset) { index, path in
-                        if index > 0 {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(palette.textMuted)
-                        }
-                        let isLast = index == store.pathStack.count - 1
-                        Button {
-                            hoveredEntry = nil
-                            store.navigateToBreadcrumb(index: index)
-                        } label: {
-                            Text(breadcrumbTitle(for: path))
-                                .font(.system(size: 12.5, weight: isLast ? .bold : .medium))
-                                .foregroundStyle(isLast ? palette.textPrimary : palette.textSecondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(isLast ? palette.accentEnd.opacity(0.22) : Color.clear)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+        let crumbs = store.breadcrumbs
 
-                Spacer(minLength: 8)
+        return GlassCard(padding: 12, cornerRadius: 14) {
+            HStack(spacing: 10) {
+                // Ascend Parent button (Alt+↑)
+                Button {
+                    hoveredEntry = nil
+                    store.navigateUp()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(store.canNavigateUp ? palette.textPrimary : palette.textMuted)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(palette.bgSubtleSurface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(!store.canNavigateUp)
+                .opacity(store.canNavigateUp ? 1 : 0.45)
+                .fixedSize()
+                .help("返回上级目录 (⌥↑)")
+
+                // Responsive middle-collapsing breadcrumb trail (explicit fixed height prevents layout bloat)
+                GeometryReader { geo in
+                    let collapsed = AnalyzeBreadcrumbBuilder.collapse(
+                        crumbs: crumbs,
+                        availableWidth: max(180, geo.size.width)
+                    )
+                    HStack(spacing: 5) {
+                        if let root = collapsed.root {
+                            breadcrumbButton(
+                                crumb: root,
+                                isLast: collapsed.tail.isEmpty && !collapsed.hasHidden,
+                                store: store,
+                                palette: palette
+                            )
+                        }
+
+                        if collapsed.hasHidden {
+                            breadcrumbChevron(palette: palette)
+
+                            let overflowBadge = HStack(spacing: 3) {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text("\(collapsed.hidden.count)")
+                                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(palette.accentCyan)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(palette.accentCyan.opacity(0.14))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(palette.accentCyan.opacity(0.35), lineWidth: 1)
+                                    )
+                            )
+
+                            if staticSnapshotMode {
+                                overflowBadge
+                                    .fixedSize()
+                            } else {
+                                Menu {
+                                    ForEach(collapsed.hidden) { hiddenCrumb in
+                                        Button {
+                                            hoveredEntry = nil
+                                            store.navigateToPath(hiddenCrumb.path, direction: .ascend)
+                                        } label: {
+                                            Label(
+                                                hiddenCrumb.path ?? hiddenCrumb.title,
+                                                systemImage: hiddenCrumb.path == nil ? "internaldrive" : "folder"
+                                            )
+                                        }
+                                    }
+                                } label: {
+                                    overflowBadge
+                                }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                .help("展开已折叠的 \(collapsed.hidden.count) 级父目录")
+                            }
+                        }
+
+                        ForEach(Array(collapsed.tail.enumerated()), id: \.element.id) { idx, crumb in
+                            breadcrumbChevron(palette: palette)
+                            breadcrumbButton(
+                                crumb: crumb,
+                                isLast: idx == collapsed.tail.count - 1,
+                                store: store,
+                                palette: palette
+                            )
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                    .frame(width: max(0, geo.size.width), height: 28, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
 
                 HStack(spacing: 6) {
                     quickRootButton("总览", path: nil, palette: palette)
@@ -844,8 +1230,45 @@ struct AnalyzeView: View {
                     quickRootButton("应用程序", path: "/Applications", palette: palette)
                     quickRootButton("资源库", path: "\(NSHomeDirectory())/Library", palette: palette)
                 }
+                .fixedSize()
             }
         }
+    }
+
+    private func breadcrumbChevron(palette: MolePalette) -> some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(palette.textMuted)
+            .fixedSize()
+    }
+
+    private func breadcrumbButton(
+        crumb: AnalyzeBreadcrumb,
+        isLast: Bool,
+        store: AnalyzeStore,
+        palette: MolePalette
+    ) -> some View {
+        Button {
+            guard !isLast else { return }
+            hoveredEntry = nil
+            store.navigateToPath(crumb.path, direction: .ascend)
+        } label: {
+            Text(crumb.title)
+                .font(.system(size: 12.5, weight: isLast ? .bold : .medium))
+                .foregroundStyle(isLast ? palette.textPrimary : palette.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 156, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isLast ? palette.accentEnd.opacity(0.22) : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(crumb.path ?? "全盘概览")
     }
 
     // MARK: - Inspector Strip
@@ -863,6 +1286,7 @@ struct AnalyzeView: View {
                 let markState = store.markState(for: entry)
                 let refusal = markState.isMarked ? nil : store.refusalReason(for: entry)
                 let entryMetric = entry.metricValue(for: measureMode)
+                let isSelectedDir = store.selectedEntry?.id == entry.id && entry.isDir && !entry.isAggregate
 
                 Image(systemName: entry.isAggregate ? "square.stack.3d.down.right.fill" : (entry.isDir ? "folder.fill" : "doc.fill"))
                     .foregroundStyle(markState.isMarked ? palette.review : palette.accentCyan)
@@ -873,6 +1297,15 @@ struct AnalyzeView: View {
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
+
+                        if isSelectedDir {
+                            Text("再点或按 ⏎ 进入")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.accentCyan)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(palette.accentCyan.opacity(0.14)))
+                        }
 
                         if markState == .markedDirectly {
                             Text("已标记删除")
@@ -1002,7 +1435,7 @@ struct AnalyzeView: View {
                     .help("在访达中显示")
                 }
             } else {
-                Text("悬停或点击色块查看详情，按空格键标记删除，双击文件夹可下钻分析")
+                Text("点击选中色块，再次点击或按回车进入目录；双指捏合缩放、⌘+/⌘-/⌘0 调整视角，空格键标记删除")
                     .font(.system(size: 12.5))
                     .foregroundStyle(palette.textSecondary)
                 Spacer()
@@ -1162,7 +1595,7 @@ struct AnalyzeView: View {
             .buttonStyle(.plain)
             .help("在访达中显示")
 
-            if entry.isDir {
+            if entry.isDir && !entry.isAggregate {
                 Button {
                     hoveredEntry = nil
                     store.drillDown(to: entry)
@@ -1181,15 +1614,15 @@ struct AnalyzeView: View {
                 .fill(
                     isMarked
                         ? palette.review.opacity(colorScheme == .dark ? 0.16 : 0.12)
-                        : ((isHovered || isSelected) ? palette.accentEnd.opacity(0.14) : palette.bgSubtleSurface.opacity(0.5))
+                        : ((isHovered || isSelected) ? palette.accentEnd.opacity(0.16) : palette.bgSubtleSurface.opacity(0.5))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .strokeBorder(
-                            isMarked
-                                ? palette.review.opacity(0.45)
-                                : (isSelected ? palette.accentCyan.opacity(0.50) : Color.clear),
-                            lineWidth: 1
+                            isSelected
+                                ? palette.accentCyan.opacity(0.85)
+                                : (isMarked ? palette.review.opacity(0.45) : Color.clear),
+                            lineWidth: isSelected ? 1.5 : 1
                         )
                 )
         )
@@ -1201,17 +1634,17 @@ struct AnalyzeView: View {
                 hoveredEntry = nil
             }
         }
-        .onTapGesture(count: 2) {
-            if entry.isDir {
+        // Stage p15: Click to select; click selected again (or double-click) immediately enters directory!
+        .onTapGesture {
+            if isSelected && entry.isDir && !entry.isAggregate {
                 hoveredEntry = nil
                 store.drillDown(to: entry)
+            } else {
+                store.selectedEntry = entry
             }
         }
-        .onTapGesture(count: 1) {
-            store.selectedEntry = entry
-        }
         .contextMenu {
-            if entry.isDir {
+            if entry.isDir && !entry.isAggregate {
                 Button {
                     hoveredEntry = nil
                     store.drillDown(to: entry)
@@ -1249,16 +1682,112 @@ struct AnalyzeView: View {
                 }
             }
 
-            Divider()
-            Button {
-                TerminalHandoff.revealInFinder(path: entry.path)
-            } label: {
-                Label("在访达中显示", systemImage: "magnifyingglass")
+            if !entry.isAggregate && !entry.path.isEmpty {
+                Divider()
+                Button {
+                    TerminalHandoff.revealInFinder(path: entry.path)
+                } label: {
+                    Label("在访达中显示", systemImage: "magnifyingglass")
+                }
             }
         }
     }
 
-    // MARK: - Actions & Helpers
+    // MARK: - Keyboard Navigation & Zoom Actions (Stage p15)
+
+    private func handleKeyboardAction(_ action: AnalyzeKeyboardMonitor.Action) {
+        switch action {
+        case .spaceMark:
+            handleSpaceKeyMark()
+        case .arrow(let direction):
+            handleArrowSelection(direction)
+        case .enterDirectory:
+            handleEnterSelectedDirectory()
+        case .ascendParent:
+            hoveredEntry = nil
+            appState.analyzeStore.navigateUp()
+        case .zoomIn:
+            zoomTreemapIn()
+        case .zoomOut:
+            zoomTreemapOut()
+        case .zoomReset:
+            resetTreemapZoom()
+        }
+    }
+
+    private func handleArrowSelection(_ direction: AnalyzeArrowDirection) {
+        let store = appState.analyzeStore
+        guard let snapshot = store.snapshot else { return }
+
+        if store.displayMode == .treemap {
+            let bounds = CGRect(
+                origin: .zero,
+                size: CGSize(
+                    width: max(200, treemapViewportSize.width),
+                    height: max(180, treemapViewportSize.height)
+                )
+            )
+            let tiles = SquarifiedTreemap.layout(
+                entries: snapshot.entries,
+                in: bounds,
+                maxTiles: 40,
+                measureMode: store.effectiveMeasureMode
+            )
+            if let next = AnalyzeKeyboardSelectionNavigator.moveInTreemap(
+                currentID: store.selectedEntry?.id,
+                direction: direction,
+                tiles: tiles
+            ) {
+                store.selectedEntry = next
+                hoveredEntry = nil
+            }
+        } else {
+            let entries = store.currentListPage.entries
+            if let next = AnalyzeKeyboardSelectionNavigator.moveInList(
+                currentID: store.selectedEntry?.id,
+                direction: direction,
+                entries: entries
+            ) {
+                store.selectedEntry = next
+                hoveredEntry = nil
+            }
+        }
+    }
+
+    private func handleEnterSelectedDirectory() {
+        let store = appState.analyzeStore
+        guard let selected = store.selectedEntry else { return }
+        if selected.isDir && !selected.isAggregate {
+            hoveredEntry = nil
+            store.drillDown(to: selected)
+        } else if selected.isAggregate {
+            appState.showToast("聚合项包含多个较小项目，请切换至下方列表分页查看")
+        }
+    }
+
+    private func zoomTreemapIn() {
+        let store = appState.analyzeStore
+        guard store.displayMode == .treemap else { return }
+        var next = store.camera
+        next.zoomIn(in: treemapViewportSize)
+        store.camera = next
+    }
+
+    private func zoomTreemapOut() {
+        let store = appState.analyzeStore
+        guard store.displayMode == .treemap else { return }
+        var next = store.camera
+        next.zoomOut(in: treemapViewportSize)
+        store.camera = next
+    }
+
+    private func resetTreemapZoom() {
+        let store = appState.analyzeStore
+        guard store.displayMode == .treemap else { return }
+        var next = store.camera
+        next.reset()
+        store.camera = next
+    }
 
     private func handleSpaceKeyMark() {
         let store = appState.analyzeStore
@@ -1319,11 +1848,5 @@ struct AnalyzeView: View {
                 .fill(active ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.bgSubtleSurface))
         )
         .buttonStyle(.plain)
-    }
-
-    private func breadcrumbTitle(for path: String?) -> String {
-        guard let path else { return "全盘概览" }
-        if path == "/" { return "/" }
-        return (path as NSString).lastPathComponent
     }
 }

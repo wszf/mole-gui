@@ -436,6 +436,12 @@ final class CleanStore {
     }
 }
 
+enum AnalyzeDisplayMode: String, CaseIterable, Identifiable {
+    case treemap = "矩形树图"
+    case list = "列表"
+    var id: String { rawValue }
+}
+
 @MainActor
 @Observable
 final class AnalyzeStore {
@@ -445,6 +451,7 @@ final class AnalyzeStore {
     let permanentDeleteExecutor: AnalyzePermanentDeleting
     let trashRestorer: AnalyzeTrashRestoring
     let pathValidator: AnalyzePathValidator
+    let lastDirectoryStore: AnalyzeLastDirectoryStore
 
     var activeTask: Task<Void, Never>?
     var activeScanHandle: NativeDiskScanHandle?
@@ -466,6 +473,18 @@ final class AnalyzeStore {
     var nativeTreeOrder: [String] = []
     var lastNativeScanDuration: TimeInterval?
     var showingUnreadablePathsSheet = false
+
+    // Stage p15: Navigation polish (zoom/pan, transitions, breadcrumbs, 80-item list paging + filter, last dir)
+    var displayMode: AnalyzeDisplayMode = .treemap
+    var camera: TreemapCameraState = TreemapCameraState()
+    var navigationDirection: AnalyzeNavigationDirection = .none
+    var navigationEpoch: Int = 0
+    var allCurrentEntries: [AnalyzeEntry] = []
+    var listFilterQuery: String = ""
+    var listPageIndex: Int = 0
+    var didUserCancelScan: Bool = false
+    var hasPerformedInitialOpenScan: Bool = false
+    var persistsLastDirectory: Bool = true
 
     // Stage p12 + p13: Mark for removal + Review + Move to Trash / Permanent Delete state
     var markSession: AnalyzeMarkSession = AnalyzeMarkSession()
@@ -494,13 +513,15 @@ final class AnalyzeStore {
         trashExecutor: AnalyzeTrashExecuting = LiveAnalyzeTrashExecutor(),
         permanentDeleteExecutor: AnalyzePermanentDeleting = LiveAnalyzeTrashExecutor(),
         trashRestorer: AnalyzeTrashRestoring = LiveAnalyzeTrashRestorer(),
-        pathValidator: AnalyzePathValidator? = nil
+        pathValidator: AnalyzePathValidator? = nil,
+        lastDirectoryStore: AnalyzeLastDirectoryStore = AnalyzeLastDirectoryStore()
     ) {
         self.runner = runner
         self.nativeScanner = nativeScanner
         self.trashExecutor = trashExecutor
         self.permanentDeleteExecutor = permanentDeleteExecutor
         self.trashRestorer = trashRestorer
+        self.lastDirectoryStore = lastDirectoryStore
         if let pathValidator {
             self.pathValidator = pathValidator
         } else {
@@ -512,6 +533,24 @@ final class AnalyzeStore {
 
     var currentPath: String? {
         pathStack.last ?? nil
+    }
+
+    var breadcrumbs: [AnalyzeBreadcrumb] {
+        AnalyzeBreadcrumbBuilder.buildTrail(for: currentPath, homeDirectory: pathValidator.homeDirectory)
+    }
+
+    var canNavigateUp: Bool {
+        AnalyzeBreadcrumbBuilder.parentTarget(for: currentPath, homeDirectory: pathValidator.homeDirectory).canAscend
+    }
+
+    var currentListPage: AnalyzeListPage {
+        let source = allCurrentEntries.isEmpty ? (snapshot?.entries ?? []) : allCurrentEntries
+        return AnalyzeListPagination.paginate(
+            entries: source,
+            filterQuery: listFilterQuery,
+            pageIndex: listPageIndex,
+            pageSize: AnalyzeListPagination.defaultPageSize
+        )
     }
 
     var effectiveMeasureMode: DiskMeasureMode {
@@ -536,24 +575,64 @@ final class AnalyzeStore {
         debugForceReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    func setListFilterQuery(_ query: String) {
+        guard listFilterQuery != query else { return }
+        listFilterQuery = query
+        listPageIndex = 0
+    }
+
+    func setListPageIndex(_ index: Int) {
+        let total = currentListPage.totalPages
+        listPageIndex = min(max(0, index), max(0, total - 1))
+    }
+
+    func goToPreviousListPage() {
+        setListPageIndex(listPageIndex - 1)
+    }
+
+    func goToNextListPage() {
+        setListPageIndex(listPageIndex + 1)
+    }
+
     func setMeasureMode(_ mode: DiskMeasureMode) {
         guard measureMode != mode else { return }
         measureMode = mode
+        camera.reset()
+        listPageIndex = 0
         guard let path = currentPath else { return }
         let norm = NativeDiskScanTree.normalizePath(path)
         if let projected = projectFromCachedNativeTrees(path: norm, mode: mode) {
-            snapshot = projected
-            cache[norm] = projected
+            snapshot = projected.snapshot
+            allCurrentEntries = projected.allEntries
+            cache[norm] = projected.snapshot
             selectedEntry = nil
         }
     }
 
+    /// Restores the last browsed directory from UserDefaults (if still valid) and auto-scans on first open.
+    /// Respects user cancellation so cancelled scans do not restart behind the user's back.
+    func autoScanOnOpenIfNeeded() {
+        guard snapshot == nil, !isScanning, !didUserCancelScan, !hasPerformedInitialOpenScan else {
+            return
+        }
+        hasPerformedInitialOpenScan = true
+        let restoredPath = persistsLastDirectory ? lastDirectoryStore.loadValidDirectory() : nil
+        pathStack = AnalyzeBreadcrumbBuilder
+            .buildTrail(for: restoredPath, homeDirectory: pathValidator.homeDirectory)
+            .map(\.path)
+        navigationDirection = .none
+        scan(path: restoredPath)
+    }
+
     func cancel() {
-        cancelScanOnly()
+        cancelScanOnly(userInitiated: false)
         cancelRemovalTasks()
     }
 
-    func cancelScanOnly() {
+    func cancelScanOnly(userInitiated: Bool = true) {
+        if userInitiated {
+            didUserCancelScan = true
+        }
         activeScanHandle?.cancel()
         activeScanHandle = nil
         scanProgressTask?.cancel()
@@ -578,6 +657,7 @@ final class AnalyzeStore {
     }
 
     func scan(path: String?, forceRefresh: Bool = false) {
+        didUserCancelScan = false
         // Machine overview keeps using `mo analyze --json` for curated macOS categories & cleanable insights.
         guard let rawPath = path else {
             scanOverview(forceRefresh: forceRefresh)
@@ -590,11 +670,17 @@ final class AnalyzeStore {
         let key = "__overview__"
         if !forceRefresh, let cached = cache[key] {
             snapshot = cached
+            allCurrentEntries = cached.entries
+            listPageIndex = 0
+            camera.reset()
             selectedEntry = nil
             errorMessage = nil
+            if persistsLastDirectory {
+                lastDirectoryStore.save(nil)
+            }
             return
         }
-        cancelScanOnly()
+        cancelScanOnly(userInitiated: false)
         isScanning = true
         errorMessage = nil
         let runner = self.runner
@@ -606,8 +692,14 @@ final class AnalyzeStore {
                 let parsed = try AnalyzeJSONParser.parse(res.stdout)
                 self?.cache[key] = parsed
                 self?.snapshot = parsed
+                self?.allCurrentEntries = parsed.entries
+                self?.listPageIndex = 0
+                self?.camera.reset()
                 self?.selectedEntry = nil
                 self?.isScanning = false
+                if self?.persistsLastDirectory == true {
+                    self?.lastDirectoryStore.save(nil)
+                }
             } catch is CancellationError {
                 self?.isScanning = false
             } catch MoleRunnerError.cancelled {
@@ -622,14 +714,20 @@ final class AnalyzeStore {
     private func scanDirectoryNatively(path rawPath: String, forceRefresh: Bool) {
         let normPath = NativeDiskScanTree.normalizePath(rawPath)
         if !forceRefresh, let projected = projectFromCachedNativeTrees(path: normPath, mode: measureMode) {
-            snapshot = projected
-            cache[normPath] = projected
+            snapshot = projected.snapshot
+            allCurrentEntries = projected.allEntries
+            cache[normPath] = projected.snapshot
+            listPageIndex = 0
+            camera.reset()
             selectedEntry = nil
             errorMessage = nil
+            if persistsLastDirectory {
+                lastDirectoryStore.save(normPath)
+            }
             return
         }
 
-        cancelScanOnly()
+        cancelScanOnly(userInitiated: false)
         isScanning = true
         errorMessage = nil
         scanProgress = NativeDiskScanProgress(
@@ -671,14 +769,21 @@ final class AnalyzeStore {
 
                 store.storeNativeTree(tree)
                 let projected = tree.snapshot(at: normPath, mode: store.measureMode)
+                let allEntries = tree.allDirectEntries(at: normPath, mode: store.measureMode) ?? projected?.entries ?? []
                 if let projected {
                     store.cache[normPath] = projected
                     store.snapshot = projected
                 }
+                store.allCurrentEntries = allEntries
+                store.listPageIndex = 0
+                store.camera.reset()
                 store.lastNativeScanDuration = tree.scanDuration
                 store.selectedEntry = nil
                 store.scanProgress = nil
                 store.isScanning = false
+                if store.persistsLastDirectory {
+                    store.lastDirectoryStore.save(normPath)
+                }
             } catch is CancellationError {
                 guard let store = self else { return }
                 store.scanProgressTask?.cancel()
@@ -698,11 +803,15 @@ final class AnalyzeStore {
         }
     }
 
-    private func projectFromCachedNativeTrees(path normPath: String, mode: DiskMeasureMode) -> AnalyzeSnapshot? {
+    private func projectFromCachedNativeTrees(
+        path normPath: String,
+        mode: DiskMeasureMode
+    ) -> (snapshot: AnalyzeSnapshot, allEntries: [AnalyzeEntry])? {
         // Prefer exact root match, then most specific enclosing tree
         if let exact = nativeTrees[normPath], let snap = exact.snapshot(at: normPath, mode: mode) {
             lastNativeScanDuration = exact.scanDuration
-            return snap
+            let all = exact.allDirectEntries(at: normPath, mode: mode) ?? snap.entries
+            return (snap, all)
         }
         let matchingTrees = nativeTrees.values
             .filter { $0.contains(path: normPath) }
@@ -710,7 +819,8 @@ final class AnalyzeStore {
         for tree in matchingTrees {
             if let snap = tree.snapshot(at: normPath, mode: mode) {
                 lastNativeScanDuration = tree.scanDuration
-                return snap
+                let all = tree.allDirectEntries(at: normPath, mode: mode) ?? snap.entries
+                return (snap, all)
             }
         }
         return nil
@@ -736,22 +846,63 @@ final class AnalyzeStore {
         }
     }
 
+    func navigateToPath(_ targetPath: String?, direction: AnalyzeNavigationDirection? = nil) {
+        let normalizedTarget = targetPath.map { NativeDiskScanTree.normalizePath($0) }
+        let previous = currentPath
+        if previous == normalizedTarget, snapshot != nil {
+            return
+        }
+
+        let resolvedDirection: AnalyzeNavigationDirection
+        if let direction {
+            resolvedDirection = direction
+        } else if normalizedTarget == nil {
+            resolvedDirection = .ascend
+        } else if let prev = previous, let next = normalizedTarget {
+            if next.hasPrefix(prev == "/" ? "/" : prev + "/") {
+                resolvedDirection = .drillDown
+            } else if prev.hasPrefix(next == "/" ? "/" : next + "/") {
+                resolvedDirection = .ascend
+            } else {
+                resolvedDirection = .jump
+            }
+        } else {
+            resolvedDirection = .drillDown
+        }
+
+        navigationDirection = resolvedDirection
+        navigationEpoch += 1
+        listFilterQuery = ""
+        listPageIndex = 0
+        camera.reset()
+        selectedEntry = nil
+        pathStack = AnalyzeBreadcrumbBuilder
+            .buildTrail(for: normalizedTarget, homeDirectory: pathValidator.homeDirectory)
+            .map(\.path)
+        scan(path: normalizedTarget)
+    }
+
     func drillDown(to entry: AnalyzeEntry) {
         guard entry.isDir, !entry.isAggregate, !entry.path.isEmpty else { return }
-        if pathStack.last != entry.path {
-            pathStack.append(entry.path)
-        }
-        scan(path: entry.path)
+        navigateToPath(entry.path, direction: .drillDown)
+    }
+
+    func navigateUp() {
+        let parent = AnalyzeBreadcrumbBuilder.parentTarget(
+            for: currentPath,
+            homeDirectory: pathValidator.homeDirectory
+        )
+        guard parent.canAscend else { return }
+        navigateToPath(parent.targetPath, direction: .ascend)
     }
 
     func navigateToBreadcrumb(index: Int) {
-        guard index >= 0, index < pathStack.count else { return }
-        pathStack = Array(pathStack.prefix(index + 1))
-        scan(path: currentPath)
+        let crumbs = breadcrumbs
+        guard index >= 0, index < crumbs.count else { return }
+        navigateToPath(crumbs[index].path, direction: .ascend)
     }
 
     func jumpToRoot(_ path: String?) {
-        pathStack = path == nil ? [nil] : [nil, path]
-        scan(path: path)
+        navigateToPath(path, direction: .jump)
     }
 }

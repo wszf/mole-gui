@@ -441,9 +441,7 @@ struct MainWindowView: View {
         case .uninstall:
             appState.uninstallStore.loadItemsIfNeeded(for: appState.uninstallStore.activeTab)
         case .analyze:
-            if appState.analyzeStore.snapshot == nil && !appState.analyzeStore.isScanning {
-                appState.analyzeStore.scan(path: nil)
-            }
+            appState.analyzeStore.autoScanOnOpenIfNeeded()
         case .purge:
             if appState.purgeStore.report == nil && !appState.purgeStore.isScanning {
                 appState.purgeStore.startDryRunScan()
