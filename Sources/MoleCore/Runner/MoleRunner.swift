@@ -4,6 +4,7 @@ import Foundation
 public enum MoleRunnerError: Error, LocalizedError, Sendable {
     case binaryNotFound
     case blockedUnsafeArguments([String])
+    case blockedForBundledRuntime
     case launchFailed(String)
     case nonZeroExit(code: Int32, stderr: String, stdout: String)
     case cancelled
@@ -11,9 +12,11 @@ public enum MoleRunnerError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .binaryNotFound:
-            return "未找到 Mole CLI（mo），请先通过 Homebrew 安装：brew install mole"
+            return "未找到可用的 Mole 运行时（内置运行时缺失且未检测到系统 mo），请重新安装 MoleGUI 或执行 brew install mole"
         case .blockedUnsafeArguments(let args):
             return "安全拦截：禁止对外部卷或受保护目标执行危险参数（\(args.joined(separator: " "))）"
+        case .blockedForBundledRuntime:
+            return "内置的 Mole 随 MoleGUI 一起更新，请升级 MoleGUI"
         case .launchFailed(let msg):
             return "启动 Mole 进程失败：\(msg)"
         case .nonZeroExit(let code, let stderr, _):
@@ -45,6 +48,7 @@ public struct MoleCommandResult: Sendable, Equatable {
 
 public protocol MoleRunning: Sendable {
     func binaryPath() -> String?
+    func resolution() -> MoleRuntimeResolution?
     func run(
         arguments: [String],
         onOutput: (@Sendable (String) -> Void)?
@@ -52,6 +56,10 @@ public protocol MoleRunning: Sendable {
 }
 
 public extension MoleRunning {
+    func resolution() -> MoleRuntimeResolution? {
+        binaryPath().map { MoleRuntimeResolution(path: $0, source: .system, fellBackFrom: nil) }
+    }
+
     func run(arguments: [String]) async throws -> MoleCommandResult {
         try await run(arguments: arguments, onOutput: nil)
     }
@@ -381,11 +389,37 @@ public enum ProcessGroupExecutor {
 // MARK: - LiveMoleRunner
 
 public final class LiveMoleRunner: MoleRunning, @unchecked Sendable {
-    private let lock = NSLock()
-    private var customBinaryPath: String?
+    /// Subcommands refused when running against the bundled Mole copy.
+    public static let blockedBundledSubcommands: Set<String> = ["update", "remove", "touchid"]
 
-    public init(customBinaryPath: String? = nil) {
+    private let lock = NSLock()
+    private var preference: MoleRuntimePreference
+    private var customBinaryPath: String?
+    private var bundledDirectory: URL?
+    private var disableSystemRuntime: Bool
+    private let systemCandidates: [String]?
+    private let pathEnv: String?
+
+    public init(
+        preference: MoleRuntimePreference = .automatic,
+        customBinaryPath: String? = nil,
+        bundledDirectory: URL? = nil,
+        disableSystemRuntime: Bool = false,
+        systemCandidates: [String]? = nil,
+        pathEnv: String? = ProcessInfo.processInfo.environment["PATH"]
+    ) {
+        self.preference = preference
         self.customBinaryPath = customBinaryPath
+        self.bundledDirectory = bundledDirectory
+        self.disableSystemRuntime = disableSystemRuntime
+        self.systemCandidates = systemCandidates
+        self.pathEnv = pathEnv
+    }
+
+    public func setPreference(_ preference: MoleRuntimePreference) {
+        lock.withLock {
+            self.preference = preference
+        }
     }
 
     public func setCustomBinaryPath(_ path: String?) {
@@ -394,9 +428,101 @@ public final class LiveMoleRunner: MoleRunning, @unchecked Sendable {
         }
     }
 
+    public func setBundledDirectory(_ directory: URL?) {
+        lock.withLock {
+            bundledDirectory = directory
+        }
+    }
+
+    public func setDisableSystemRuntime(_ disabled: Bool) {
+        lock.withLock {
+            disableSystemRuntime = disabled
+        }
+    }
+
+    public func resolution() -> MoleRuntimeResolution? {
+        let snapshot = lock.withLock {
+            (preference, customBinaryPath, bundledDirectory, disableSystemRuntime, systemCandidates, pathEnv)
+        }
+        return MoleBinaryLocator.resolve(
+            preference: snapshot.0,
+            customPath: snapshot.1,
+            bundledDirectory: snapshot.2,
+            systemCandidates: snapshot.4,
+            pathEnv: snapshot.5,
+            disableSystem: snapshot.3
+        )
+    }
+
     public func binaryPath() -> String? {
-        let preferred = lock.withLock { customBinaryPath }
-        return MoleBinaryLocator.locate(preferredPath: preferred)
+        resolution()?.path
+    }
+
+    /// Returns true if the first non-option subcommand is forbidden for the bundled runtime (`update`, `remove`, `touchid`).
+    public static func isBlockedForBundledRuntime(_ arguments: [String]) -> Bool {
+        for arg in arguments {
+            let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed == "--" { continue }
+            if trimmed.hasPrefix("-") { continue }
+            return blockedBundledSubcommands.contains(trimmed.lowercased())
+        }
+        return false
+    }
+
+    /// Parses the version string from `mo --version` stdout.
+    public static func parseVersionOutput(_ stdout: String) -> String? {
+        let cleaned = ANSIStripper.clean(stdout)
+        let lines = cleaned.components(separatedBy: .newlines)
+        if let line = lines.first(where: { $0.localizedCaseInsensitiveContains("Mole version") }) {
+            let range = line.range(of: "Mole version", options: .caseInsensitive)
+            let suffix = range.map { String(line[$0.upperBound...]) } ?? line
+            let version = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !version.isEmpty {
+                return version
+            }
+        }
+        let firstLine = lines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+        return firstLine
+    }
+
+    /// Runs `<executablePath> --version` in a clean environment and returns the parsed version string.
+    public static func probeVersion(
+        executablePath: String,
+        disableSystemPATH: Bool = false
+    ) async -> String? {
+        guard MoleBinaryLocator.isExecutableFile(atPath: executablePath) else {
+            return nil
+        }
+        let env = buildChildEnvironment(disableSystemPATH: disableSystemPATH)
+        do {
+            let result = try await ProcessGroupExecutor.run(
+                executablePath: executablePath,
+                arguments: ["--version"],
+                environment: env,
+                onOutput: nil
+            )
+            guard result.exitCode == 0 else { return nil }
+            return parseVersionOutput(result.stdout)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func buildChildEnvironment(disableSystemPATH: Bool) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        if disableSystemPATH {
+            env["PATH"] = MoleBinaryLocator.sanitizedSystemlessPATH
+        } else {
+            let currentPATH = env["PATH"] ?? ""
+            env["PATH"] = MoleBinaryLocator.defaultSearchPATH + (currentPATH.isEmpty ? "" : ":\(currentPATH)")
+        }
+        env["NO_COLOR"] = "1"
+        env["TERM"] = "dumb"
+        env["CLICOLOR"] = "0"
+        return env
     }
 
     public func run(
@@ -406,19 +532,18 @@ public final class LiveMoleRunner: MoleRunning, @unchecked Sendable {
         guard PathSafety.validateArguments(arguments) else {
             throw MoleRunnerError.blockedUnsafeArguments(arguments)
         }
-        guard let executablePath = binaryPath() else {
+        guard let resolved = resolution() else {
             throw MoleRunnerError.binaryNotFound
         }
+        if resolved.source == .bundled && Self.isBlockedForBundledRuntime(arguments) {
+            throw MoleRunnerError.blockedForBundledRuntime
+        }
 
-        var env = ProcessInfo.processInfo.environment
-        let currentPATH = env["PATH"] ?? ""
-        env["PATH"] = MoleBinaryLocator.defaultSearchPATH + (currentPATH.isEmpty ? "" : ":\(currentPATH)")
-        env["NO_COLOR"] = "1"
-        env["TERM"] = "dumb"
-        env["CLICOLOR"] = "0"
+        let noSystem = lock.withLock { disableSystemRuntime }
+        let env = Self.buildChildEnvironment(disableSystemPATH: noSystem)
 
         return try await ProcessGroupExecutor.run(
-            executablePath: executablePath,
+            executablePath: resolved.path,
             arguments: arguments,
             environment: env,
             onOutput: onOutput
