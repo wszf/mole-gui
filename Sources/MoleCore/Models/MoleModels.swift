@@ -654,9 +654,16 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
     public let insight: Bool
     public let cleanable: Bool
     public let isAggregate: Bool
+    /// Optional precomputed display-only category (e.g., incorporating direct-child `.git` hints from native scans).
+    public let category: DiskItemCategory?
 
     public var isExternalVolume: Bool {
         PathSafety.isExternalVolume(path)
+    }
+
+    /// Display-only category for UI badges, legend, filtering, and category coloring.
+    public var resolvedCategory: DiskItemCategory {
+        DiskItemClassifier.classify(entry: self)
     }
 
     public func metricValue(for mode: DiskMeasureMode) -> Int64 {
@@ -678,6 +685,7 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         case isDir = "is_dir"
         case insight, cleanable
         case isAggregate = "is_aggregate"
+        case category
     }
 
     public init(
@@ -690,7 +698,8 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         cleanable: Bool = false,
         isAggregate: Bool = false,
         apparentSize: Int64? = nil,
-        fileCount: Int64? = nil
+        fileCount: Int64? = nil,
+        category: DiskItemCategory? = nil
     ) {
         self.scanStatus = scanStatus
         self.name = name
@@ -702,6 +711,7 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         self.insight = insight
         self.cleanable = cleanable
         self.isAggregate = isAggregate
+        self.category = category
     }
 
     public init(from decoder: Decoder) throws {
@@ -717,6 +727,7 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         insight = try c.decodeIfPresent(Bool.self, forKey: .insight) ?? false
         cleanable = try c.decodeIfPresent(Bool.self, forKey: .cleanable) ?? false
         isAggregate = try c.decodeIfPresent(Bool.self, forKey: .isAggregate) ?? false
+        category = try c.decodeIfPresent(DiskItemCategory.self, forKey: .category)
     }
 }
 

@@ -286,6 +286,48 @@ public struct NativeDiskScanTree: Sendable {
         return unreadablePaths.filter { $0.path == norm || $0.path.hasPrefix(prefix) }
     }
 
+    /// Collects significant marker direct-child names (such as `.git`, `HEAD`, `objects`, `refs`,
+    /// or project manifests) in O(children) directly from the in-memory scan tree (zero filesystem I/O).
+    public func directoryHintNames(of parentIndex: Int32) -> Set<String> {
+        guard parentIndex >= 0, Int(parentIndex) < nodes.count else { return [] }
+        guard nodes[Int(parentIndex)].isDir else { return [] }
+        var hints: Set<String> = []
+        var cursor = nodes[Int(parentIndex)].firstChild
+        while cursor >= 0, Int(cursor) < nodes.count {
+            let lower = nodes[Int(cursor)].name.lowercased()
+            if DiskItemClassifier.significantDirectoryHintNames.contains(lower) {
+                hints.insert(lower)
+            }
+            cursor = nodes[Int(cursor)].nextSibling
+        }
+        return hints
+    }
+
+    private func makeEntry(for nodeIndex: Int32, path childPath: String) -> AnalyzeEntry {
+        let node = nodes[Int(nodeIndex)]
+        let hints = node.isDir ? directoryHintNames(of: nodeIndex) : []
+        let category = DiskItemClassifier.classify(
+            path: childPath,
+            name: node.name,
+            isDir: node.isDir,
+            directChildNames: hints,
+            isAggregate: false
+        )
+        return AnalyzeEntry(
+            scanStatus: node.scanStatus,
+            name: node.name,
+            path: childPath,
+            size: node.allocatedBytes,
+            isDir: node.isDir,
+            insight: false,
+            cleanable: false,
+            isAggregate: false,
+            apparentSize: node.apparentBytes,
+            fileCount: node.fileCount,
+            category: category
+        )
+    }
+
     /// Returns all direct children of `rawPath` sorted by `mode`, without truncation,
     /// so directory-wide list filtering and 80-item pagination can reach every single item.
     public func allDirectEntries(
@@ -304,20 +346,7 @@ public struct NativeDiskScanTree: Sendable {
         for idx in sortedIndices {
             let node = nodes[Int(idx)]
             let childPath = norm == "/" ? "/\(node.name)" : "\(norm)/\(node.name)"
-            entries.append(
-                AnalyzeEntry(
-                    scanStatus: node.scanStatus,
-                    name: node.name,
-                    path: childPath,
-                    size: node.allocatedBytes,
-                    isDir: node.isDir,
-                    insight: false,
-                    cleanable: false,
-                    isAggregate: false,
-                    apparentSize: node.apparentBytes,
-                    fileCount: node.fileCount
-                )
-            )
+            entries.append(makeEntry(for: idx, path: childPath))
         }
         return entries
     }
@@ -367,20 +396,7 @@ public struct NativeDiskScanTree: Sendable {
 
             for idx in direct {
                 let node = nodes[Int(idx)]
-                entries.append(
-                    AnalyzeEntry(
-                        scanStatus: node.scanStatus,
-                        name: node.name,
-                        path: makeChildPath(node.name),
-                        size: node.allocatedBytes,
-                        isDir: node.isDir,
-                        insight: false,
-                        cleanable: false,
-                        isAggregate: false,
-                        apparentSize: node.apparentBytes,
-                        fileCount: node.fileCount
-                    )
-                )
+                entries.append(makeEntry(for: idx, path: makeChildPath(node.name)))
             }
 
             var tailAlloc: Int64 = 0
@@ -407,26 +423,14 @@ public struct NativeDiskScanTree: Sendable {
                     cleanable: false,
                     isAggregate: true,
                     apparentSize: tailApparent,
-                    fileCount: tailFiles
+                    fileCount: tailFiles,
+                    category: .other
                 )
             )
         } else {
             for idx in sortedIndices {
                 let node = nodes[Int(idx)]
-                entries.append(
-                    AnalyzeEntry(
-                        scanStatus: node.scanStatus,
-                        name: node.name,
-                        path: makeChildPath(node.name),
-                        size: node.allocatedBytes,
-                        isDir: node.isDir,
-                        insight: false,
-                        cleanable: false,
-                        isAggregate: false,
-                        apparentSize: node.apparentBytes,
-                        fileCount: node.fileCount
-                    )
-                )
+                entries.append(makeEntry(for: idx, path: makeChildPath(node.name)))
             }
         }
 

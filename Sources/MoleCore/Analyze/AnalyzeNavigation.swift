@@ -407,6 +407,7 @@ public struct AnalyzeListPage: Sendable, Equatable {
     public let startIndex: Int
     public let endIndex: Int
     public let filterQuery: String
+    public let categoryFilter: DiskItemCategory?
 
     public init(
         entries: [AnalyzeEntry],
@@ -417,7 +418,8 @@ public struct AnalyzeListPage: Sendable, Equatable {
         totalPages: Int,
         startIndex: Int,
         endIndex: Int,
-        filterQuery: String
+        filterQuery: String,
+        categoryFilter: DiskItemCategory? = nil
     ) {
         self.entries = entries
         self.pageIndex = pageIndex
@@ -428,10 +430,11 @@ public struct AnalyzeListPage: Sendable, Equatable {
         self.startIndex = startIndex
         self.endIndex = endIndex
         self.filterQuery = filterQuery
+        self.categoryFilter = categoryFilter
     }
 
     public var isFiltered: Bool {
-        !filterQuery.isEmpty
+        !filterQuery.isEmpty || categoryFilter != nil
     }
 
     public var canGoPrevious: Bool {
@@ -451,24 +454,32 @@ public struct AnalyzeListPage: Sendable, Equatable {
 public enum AnalyzeListPagination {
     public static let defaultPageSize: Int = 80
 
-    /// Filters across the entire directory entry list (not just one page) and slices into 80-item pages.
+    /// Filters across the entire directory entry list (by optional text query and/or category filter)
+    /// and slices into 80-item pages.
     public static func paginate(
         entries: [AnalyzeEntry],
         filterQuery: String,
         pageIndex: Int,
-        pageSize: Int = defaultPageSize
+        pageSize: Int = defaultPageSize,
+        categoryFilter: DiskItemCategory? = nil
     ) -> AnalyzeListPage {
         let safePageSize = max(1, pageSize)
         let trimmed = filterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let unfilteredRealCount = entries.filter { !$0.isAggregate }.count
         let filtered: [AnalyzeEntry]
-        if trimmed.isEmpty {
+        if trimmed.isEmpty && categoryFilter == nil {
             filtered = entries
         } else {
             filtered = entries.filter { entry in
                 guard !entry.isAggregate else { return false }
-                return entry.name.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                if let categoryFilter, entry.resolvedCategory != categoryFilter {
+                    return false
+                }
+                if !trimmed.isEmpty {
+                    return entry.name.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                }
+                return true
             }
         }
 
@@ -488,7 +499,8 @@ public enum AnalyzeListPagination {
             totalPages: totalPages,
             startIndex: start,
             endIndex: end,
-            filterQuery: trimmed
+            filterQuery: trimmed,
+            categoryFilter: categoryFilter
         )
     }
 }
