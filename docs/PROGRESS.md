@@ -57,3 +57,59 @@
 - **实机布局与红绿灯审计及截图**：
   - 使用 Debug 应用执行 `--no-system-mole -MoleGUIP18AuditDir ~/Scratch/mole-gui-shots`，`P18_AUDIT_PASSED`（`1180×760` 与 `1100×640` 窗口下 0 布局/红绿灯违规，自动解析内置 `1.75.0`，`--no-system-mole` 下系统项禁选并正确触发回退警告）。
   - 验收截图已保存并人工核验于 `~/Scratch/mole-gui-shots/p18_*.png`（含深色/浅色内置态、回退告警态、自定义输入框态及含 Homebrew 双版本探测态）。
+
+---
+
+## Stage p19：接入 Sparkle 2 应用内自动更新
+
+### 1. 设计与实现概览
+
+- **更新服务封装（`Sources/MoleGUIApp/Services/UpdaterService.swift`）**：
+  - 使用 `@preconcurrency import Sparkle` 与 `@MainActor @Observable final class UpdaterService` 封装 `SPUStandardUpdaterController(startingUpdater: true, updaterDelegate:, userDriverDelegate: nil)`，在 Swift 6.0 严格并发（含 Xcode 16.4 CI）下 0 警告编译通过。
+  - 通过独立强持有的 `@MainActor` 代理 `MoleUpdaterDelegateProxy` 实现 `SPUUpdaterDelegate`（避免 `SPUStandardUpdaterController` 弱引用导致代理释放），并通过 KVO（`NSKeyValueObservation`）在主线程同步 `canCheckForUpdates`、`automaticallyChecksForUpdates`、`automaticallyDownloadsUpdates` 与 `lastUpdateCheckDate`，同时暴露 `currentVersion`（`CFBundleShortVersionString`）、`buildNumber`（`CFBundleVersion`）与 `checkForUpdates()`。
+  - 在 `updaterWillRelaunchApplication(_:)` 回调中触发 `appState.cancelAllTasks()`，确保 Sparkle 准备重启替换应用包前干净终止所有运行中任务与子进程。
+  - 保护自定义无标题栏窗口的外观刷新逻辑：`AppState.applyWindowAppearance()` 仅修改 `titleVisibility == .hidden` 且非 `NSPanel` / 非 Sparkle（`SU*`/`SPU*`）的主窗口背景色，确保 Sparkle 原生弹窗与进度框在深浅模式下均正常显示。
+
+- **应用菜单与设置页 UI**：
+  - **应用菜单（`Sources/MoleGUIApp/App/MoleGUIApp.swift`）**：在 `CommandGroup(after: .appInfo)` 下新增「检查更新…」（位于「关于 MoleGUI」正下方），独立 `CheckForUpdatesCommandView` 观察 `updaterService.canCheckForUpdates` 并在不可检查时禁用。
+  - **设置页「软件更新」卡片（`Sources/MoleGUIApp/Views/SettingsView.swift`）**：沿用 `GlassCard` 与 DESIGN.md 深浅配色，放置于「界面外观」卡片下方、紧邻「Mole CLI 配置」：
+    - 顶部展示标题、自动检查状态胶囊（`每日自动检查` / `仅手动检查`）与主渐变按钮「立即检查更新」（检查中显示加载态并禁用）；
+    - 信息栏展示 `当前版本`（如 `1.1.0（build 86）`）与 `上次检查时间`（本地化中文相对/绝对时间，未检查时显示 `尚未检查`）；
+    - 提供「自动检查更新」与「自动下载并安装更新」开关（关闭前者时，后者及文字清晰置灰禁用且保留原偏好值）；`MoleSwitch` 同步补齐 `@Environment(\.isEnabled)` 禁用态视觉反馈；
+    - 底部注明「更新通过 EdDSA 签名校验，来源 GitHub Releases」。
+  - **纯格式化工具（`Sources/MoleCore/Utilities/UpdateSettingsFormatter.swift`）**：抽离版本文案与上次检查时间格式化函数，便于纯单元测试覆盖。
+
+- **跨更新内置 Mole 运行时保护（`Sources/MoleCore/Runner/BundledMoleRuntime.swift`）**：
+  - Sparkle 替换应用包后，新包内含新版本 `Contents/Resources/mole`；在只读/AppTranslocation 回退复制路径下，`BundledMoleRuntime` 按 `~/Library/Application Support/MoleGUI/mole-runtime/<VERSION>-<CFBundleVersion>/` 建目录。
+  - 新增单元测试 `testBundledPrepareCreatesFreshFallbackCopyWhenBuildNumberChanges` 验证即便内置 Mole `VERSION` 未变、仅 `CFBundleVersion` 递增（如 `100` → `101`），也会创建全新目录副本并载入新包内容，不会复用旧构建副本。
+
+### 2. Debug 端到端测试钩子（仅 `#if DEBUG` 生效）
+
+在 `Sources/MoleCore/Safety/DebugHookConfig.swift` 与 `Sources/MoleGUIApp/App/LaunchOptions.swift` 中实现，**Release 构建完全编译剔除并无条件忽略**：
+
+- `-MoleGUIFeedURL <url>`：通过 `SPUUpdaterDelegate.feedURLString(for:)` 动态覆盖更新源（仅接受合法 `http`、`https`、`file` URL，配合 `Info.plist` 中的 `NSAllowsLocalNetworking` 支持本地 `http://127.0.0.1:<port>/appcast.xml` 端到端联调）。
+- `-MoleGUICheckForUpdatesOnLaunch`：应用启动约 2 秒后自动调用 `updaterService.checkForUpdates()` 弹出交互式检查窗口。
+- `-MoleGUICheckForUpdatesInBackgroundOnLaunch`：应用启动约 2 秒后自动调用 `updaterService.checkForUpdatesInBackground()` 触发静默后台检查。
+- 自动化截图/布局审计模式（`isAutomatedDebugRun == true`）下通过 `updater(_:mayPerform:)` 拦截非显式触发的后台定时检查，避免无头审计期间向 GitHub 发起多余请求，同时保持 `canCheckForUpdates == true` 与正常按钮状态。
+
+### 3. 发布流程、版本号与签名私钥管理
+
+- **自动发布链路（`.github/workflows/release.yml`）**：
+  1. 推送 `vX.Y.Z` tag（需与 `Sources/MoleGUIApp/Resources/Info.plist` 中的 `CFBundleShortVersionString` 一致）；
+  2. CI 检出完整 Git 历史（`fetch-depth: 0`），运行 `./Scripts/build.sh Release` 与 `./Scripts/verify-bundle.sh`；
+  3. 打包 `MoleGUI-<VERSION>-macos-arm64.zip` 与 `.sha256` 后，从 GitHub Secret `SPARKLE_PRIVATE_KEY` 通过标准输入传给 Sparkle 的 `generate_appcast --ed-key-file -`（私钥绝不落盘或打印）完成 EdDSA 签名并生成 `appcast.xml`；
+  4. 将 zip、sha256 与 `appcast.xml` 一并上传至 GitHub Release；客户端从 `https://github.com/wszf/mole-gui/releases/latest/download/appcast.xml` 读取更新。
+- **单调递增构建号**：`CFBundleVersion`（`CURRENT_PROJECT_VERSION`）由 `Scripts/build.sh` 自动设为 `git rev-list --count HEAD`（支持 `BUILD_NUMBER` 覆盖），保证每次新提交/发版严格递增，满足 Sparkle 版本比较要求。
+- **私钥备份提醒**：EdDSA 私钥同时保存在本机登录钥匙串账号 `molegui-wszf-mole-gui` 中，如需备份请运行：
+  ```bash
+  build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account molegui-wszf-mole-gui -x <备份文件路径>
+  ```
+  **切勿将私钥文件提交到 Git 仓库。**
+
+### 4. 测试、构建与实机审计验收
+
+- **单元测试（`./Scripts/test.sh`）**：全部 **132/132** 通过（原有 127 项 + `UpdateSettingsTests` 新增 4 项 + `BundledMoleRuntimeTests` 新增 1 项，0 Swift 警告），覆盖版本与上次检查时间中文格式化、Debug 钩子参数解析与 URL 校验、Release 构建无条件忽略更新钩子、以及新构建号触发内置 Mole 回退副本重建。
+- **Debug 构建（`./Scripts/build.sh Debug`，未构建或干扰正在运行的 Release 应用）**：0 Swift 警告 / 0 错误，输出 `build/Debug/MoleGUI.app`（`CFBundleVersion=86`，ad-hoc 严格签名通过）。
+- **布局与红绿灯审计及截图**：
+  - 执行 `./build/Debug/MoleGUI.app/Contents/MacOS/MoleGUI --no-system-mole -MoleGUIP18AuditDir ~/Scratch/mole-gui-shots`，`P18_AUDIT_PASSED`（含新增「软件更新」卡片、`1180×760` 与 `1100×640`、开启与关闭「自动检查更新」状态，0 布局/红绿灯违规），且已验证 `-MoleGUIFeedURL http://127.0.0.1:18999/appcast.xml` 成功覆盖 `updater.feedURL`。
+  - 深色、浅色与自动检查关闭态验收截图保存并人工核验于 `~/Scratch/mole-gui-shots/p19_settings_*.png`。

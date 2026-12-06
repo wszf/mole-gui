@@ -41,6 +41,14 @@
 
 从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载最新的 `MoleGUI-*-macos-arm64.zip`，解压后即可使用——**内置 Mole 1.75.0，开箱即用，无需安装 Homebrew**；如已通过 Homebrew 安装 `mole`，也可在「偏好设置 → Mole CLI 配置」中切换为 Homebrew 版或自定义路径。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+ 与 Apple silicon。
 
+## 自动更新
+
+从 `1.1.0` 起内置 [Sparkle 2](https://sparkle-project.org/) 应用内自动更新：
+
+- 默认每天自动检查一次 GitHub Releases 上的更新源，所有更新包均经过 EdDSA 签名校验。
+- 可随时在应用菜单「MoleGUI → 检查更新…」或「偏好设置 → 软件更新」中手动检查，也可关闭自动检查或开启后台自动下载安装。
+- `1.0.0` 版本不包含自动更新模块，需从 Releases 手动下载一次 `1.1.0`，之后即可在应用内自动更新。
+
 ## 环境要求
 
 ### 直接使用
@@ -93,6 +101,7 @@ DESIGN.md             界面设计规范
 
 - [Mole](https://github.com/tw93/mole)（tw93，GPL-3.0）：所有清理能力都来自它。MoleGUI 将未修改的 Mole 1.75.0 作为独立的 GPL-3.0 程序随应用包一并分发（仅作为外部子进程调用，不链接其代码）；对应完整源码位于 [https://github.com/tw93/Mole/tree/V1.75.0](https://github.com/tw93/Mole/tree/V1.75.0)，完整许可证与来源说明附于应用包内（`Contents/Resources/mole/LICENSE` 与 `SOURCE.txt`），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - [disktree](https://github.com/huacnlee/disktree)（huacnlee，MIT）及其上游 [tobi/disktree](https://github.com/tobi/disktree)（MIT）：磁盘分析里的标记审阅、批量扫描和索引思路参考了它们。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- [Sparkle](https://sparkle-project.org/)（MIT）：提供应用内自动更新与 EdDSA 签名校验能力。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - [AppCleaner](https://freemacsoft.net/appcleaner/)：卸载流程的交互灵感。
 
 本项目是非官方的第三方图形界面，与 Mole 的作者没有隶属关系。
