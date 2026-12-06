@@ -353,6 +353,67 @@ final class BundledMoleRuntimeTests: XCTestCase {
         XCTAssertFalse(BundledMoleRuntime.anyQuarantinedFile(in: expectedDest))
     }
 
+    func testBundledPrepareCreatesFreshFallbackCopyWhenBuildNumberChanges() async throws {
+        // Simulate Sparkle replacing the app bundle with a newer CFBundleVersion (100 -> 101)
+        // even when the bundled Mole VERSION stays 1.75.0 (or advances to 1.76.0).
+        let oldBundle = try makeBundledRuntimeFixture(named: "update-old-bundle", version: "1.75.0")
+        try makeDummyExecutable(
+            at: oldBundle.appendingPathComponent("mo"),
+            script: "#!/bin/sh\necho \"payload-build-100\"\n"
+        )
+        setQuarantine(at: oldBundle.appendingPathComponent("bin/analyze-go"))
+
+        let newBundle = try makeBundledRuntimeFixture(named: "update-new-bundle", version: "1.75.0")
+        try makeDummyExecutable(
+            at: newBundle.appendingPathComponent("mo"),
+            script: "#!/bin/sh\necho \"payload-build-101\"\n"
+        )
+        setQuarantine(at: newBundle.appendingPathComponent("bin/analyze-go"))
+
+        let supportDir = tempRoot.appendingPathComponent("AppSupportUpdate", isDirectory: true)
+        let oldPrefix = oldBundle.resolvingSymlinksInPath().path
+        let newPrefix = newBundle.resolvingSymlinksInPath().path
+
+        let oldRuntime = BundledMoleRuntime(
+            sourceDirectory: oldBundle,
+            supportBaseDirectory: supportDir,
+            bundleVersion: "100",
+            removeQuarantine: { path in
+                let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                if resolved.hasPrefix(oldPrefix) { return false }
+                return BundledMoleRuntime.defaultRemoveQuarantineAttribute(atPath: path)
+            }
+        )
+        let oldResult = await oldRuntime.prepare()
+        let oldDest = supportDir.appendingPathComponent("mole-runtime/1.75.0-100", isDirectory: true)
+        XCTAssertEqual(oldResult.status, .available(directory: oldDest, usedFallbackCopy: true))
+        let oldMoText = try String(contentsOf: oldDest.appendingPathComponent("mo"), encoding: .utf8)
+        XCTAssertTrue(oldMoText.contains("payload-build-100"))
+
+        // After Sparkle updates the app to build 101, fallback copy must land in a fresh 1.75.0-101 directory
+        // with the updated bundle payload instead of reusing 1.75.0-100.
+        let newRuntime = BundledMoleRuntime(
+            sourceDirectory: newBundle,
+            supportBaseDirectory: supportDir,
+            bundleVersion: "101",
+            removeQuarantine: { path in
+                let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                if resolved.hasPrefix(newPrefix) { return false }
+                return BundledMoleRuntime.defaultRemoveQuarantineAttribute(atPath: path)
+            }
+        )
+        let newResult = await newRuntime.prepare()
+        let newDest = supportDir.appendingPathComponent("mole-runtime/1.75.0-101", isDirectory: true)
+        XCTAssertEqual(newResult.status, .available(directory: newDest, usedFallbackCopy: true))
+        XCTAssertNotEqual(newDest, oldDest)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newDest.appendingPathComponent(".ready").path))
+        XCTAssertFalse(BundledMoleRuntime.anyQuarantinedFile(in: newDest))
+        XCTAssertTrue(BundledMoleRuntime.hasExecutableLayout(at: newDest))
+        let newMoText = try String(contentsOf: newDest.appendingPathComponent("mo"), encoding: .utf8)
+        XCTAssertTrue(newMoText.contains("payload-build-101"))
+        XCTAssertFalse(newMoText.contains("payload-build-100"))
+    }
+
     func testBundledPrepareReturnsUnavailableWhenHelperMissing() async throws {
         let incomplete = try makeBundledRuntimeFixture(named: "missing-helper", includeAnalyzeHelper: false)
         let result = await BundledMoleRuntime.prepare(
