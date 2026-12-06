@@ -39,7 +39,7 @@
 
 ## 下载
 
-从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载：推荐 `MoleGUI-*-macos-arm64.dmg`（打开后把 `MoleGUI.app` 拖进「应用程序」），也可以下载 `MoleGUI-*-macos-arm64.zip` 解压后使用，两者都附有 `.sha256` 校验文件。**内置 Mole 1.75.0 并始终运行内置引擎，开箱即用，无需安装 Homebrew**。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+ 与 Apple silicon。
+从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载：推荐 `MoleGUI-*-macos-arm64.dmg`（打开后把 `MoleGUI.app` 拖进「应用程序」），也可以下载 `MoleGUI-*-macos-arm64.zip` 解压后使用，两者都附有 `.sha256` 校验文件。**内置 Mole 1.75.0 并始终运行内置引擎，开箱即用，无需安装 Homebrew**。发布版使用项目自签名证书签名（同一张证书，更新后系统授权一般会保留）、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+ 与 Apple silicon。
 
 ## 自动更新
 
@@ -71,7 +71,7 @@ brew install xcodegen
 open build/Release/MoleGUI.app
 ```
 
-项目文件由 `project.yml` 生成，不提交 `.xcodeproj`。构建使用 ad-hoc 签名，没有开发者证书；第一次打开如果被 Gatekeeper 拦截，可以在“系统设置 → 隐私与安全性”里放行。
+项目文件由 `project.yml` 生成，不提交 `.xcodeproj`。本地构建默认 ad-hoc 签名（可用环境变量 `SIGN_IDENTITY`/`SIGN_KEYCHAIN` 指定证书），没有 Apple 开发者证书；第一次打开如果被 Gatekeeper 拦截，可以在“系统设置 → 隐私与安全性”里放行。
 
 ## 安全模型
 

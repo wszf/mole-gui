@@ -17,7 +17,11 @@ ditto "$ROOT_DIR/build/Debug/MoleGUI.app" "$W/old/MoleGUI.app"
 PL="$W/old/MoleGUI.app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0.9" "$PL"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 9000" "$PL"
-codesign --force --deep --sign - "$W/old/MoleGUI.app"
+if [[ -n "${SIGN_KEYCHAIN:-}" ]]; then
+  codesign --force --deep --keychain "$SIGN_KEYCHAIN" --sign "${SIGN_IDENTITY:--}" "$W/old/MoleGUI.app"
+else
+  codesign --force --deep --sign "${SIGN_IDENTITY:--}" "$W/old/MoleGUI.app"
+fi
 
 ZIP="MoleGUI-1.1.0-macos-arm64.zip"
 ditto -c -k --keepParent "$W/new/MoleGUI.app" "$W/serve/$ZIP"
