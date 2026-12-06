@@ -1,5 +1,7 @@
 # MoleGUI
 
+[![CI](https://github.com/wszf/mole-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/wszf/mole-gui/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/wszf/mole-gui)](https://github.com/wszf/mole-gui/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-lightgrey)
 ![Swift 6](https://img.shields.io/badge/Swift-6-orange)
@@ -33,6 +35,11 @@
 | 系统优化 | 偏好设置 |
 |---|---|
 | ![优化](docs/images/optimize.png) | ![设置](docs/images/settings.png) |
+
+
+## 下载
+
+从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载最新的 `MoleGUI-*-macos-arm64.zip`，解压后即可使用。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+、Apple silicon，以及 `brew install mole`。
 
 ## 环境要求
 

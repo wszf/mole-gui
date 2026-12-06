@@ -1,0 +1,153 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+    steps:
+      - name: Check Apple silicon
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          echo "Runner arch: ${arch}"
+          if [[ "${arch}" != "arm64" ]]; then
+            echo "MoleGUI is arm64-only; got ${arch}." >&2
+            exit 1
+          fi
+
+      - name: Select Xcode 16
+        run: |
+          set -euo pipefail
+          candidates=(
+            /Applications/Xcode_16.4.app
+            /Applications/Xcode_16.3.app
+            /Applications/Xcode_16.2.app
+            /Applications/Xcode_16.1.app
+            /Applications/Xcode_16.app
+          )
+          selected=""
+          for app in "${candidates[@]}"; do
+            if [[ -d "${app}" ]]; then
+              selected="${app}"
+              break
+            fi
+          done
+          if [[ -z "${selected}" ]]; then
+            echo "No Xcode 16.x installation found." >&2
+            ls /Applications/Xcode*.app 2>/dev/null || true
+            xcodebuild -version || true
+            exit 1
+          fi
+          sudo xcode-select -s "${selected}"
+          xcode-select -p
+          xcodebuild -version
+
+      - uses: actions/checkout@v7
+
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-${{ runner.os }}-${{ runner.arch }}-xcodegen
+          restore-keys: |
+            brew-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          if command -v xcodegen >/dev/null 2>&1; then
+            xcodegen --version
+          else
+            brew install xcodegen
+          fi
+
+      - name: Verify tag matches Info.plist version
+        run: |
+          set -euo pipefail
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Sources/MoleGUIApp/Resources/Info.plist)"
+          TAG="${GITHUB_REF_NAME}"
+          echo "CFBundleShortVersionString=${VERSION}"
+          echo "Tag=${TAG}"
+          if [[ "${TAG}" != "v${VERSION}" ]]; then
+            echo "Tag ${TAG} does not match Info.plist version ${VERSION} (expected v${VERSION})." >&2
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+
+      - name: Build Release
+        run: ./Scripts/build.sh Release
+
+      - name: Package app
+        run: |
+          set -euo pipefail
+          APP="build/Release/MoleGUI.app"
+          test -d "${APP}"
+          codesign --verify --deep --verbose=2 "${APP}"
+          codesign -dv --verbose=2 "${APP}"
+          ZIP="MoleGUI-${VERSION}-macos-arm64.zip"
+          SUM="${ZIP}.sha256"
+          ditto -c -k --keepParent "${APP}" "${ZIP}"
+          shasum -a 256 "${ZIP}" | tee "${SUM}"
+          ls -lh "${ZIP}" "${SUM}"
+          echo "ZIP=${ZIP}" >> "${GITHUB_ENV}"
+          echo "SUM=${SUM}" >> "${GITHUB_ENV}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="${TAG}" \
+            -f target_commitish="${GITHUB_SHA}" \
+            --jq .body > generated-notes.md
+
+          {
+            cat <<'EOF'
+          ## 系统要求与打开方式
+
+          本构建使用 **ad-hoc 签名**，未经 Apple 公证（unnotarized）。从浏览器下载后，第一次打开可能被 Gatekeeper 拦截，可以任选一种方式放行：
+
+          - 在访达中按住 Control 点击 `MoleGUI.app`，选择「打开」，然后确认。
+          - 或在终端执行：
+
+          ```bash
+          xattr -dr com.apple.quarantine /path/to/MoleGUI.app
+          ```
+
+          运行要求：
+
+          - macOS 14.0 及以上
+          - Apple silicon（arm64）
+          - 已安装 Mole CLI：`brew install mole`
+
+          未安装 `mo` 时，应用会显示引导页。
+
+          ## 变更
+
+          EOF
+            cat generated-notes.md
+          } > release-notes.md
+
+          gh release create "${TAG}" \
+            --title "MoleGUI ${VERSION}" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            "${ZIP}" "${SUM}"

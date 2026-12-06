@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+    steps:
+      - name: Check Apple silicon
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          echo "Runner arch: ${arch}"
+          if [[ "${arch}" != "arm64" ]]; then
+            echo "MoleGUI is arm64-only; got ${arch}." >&2
+            exit 1
+          fi
+
+      - name: Select Xcode 16
+        run: |
+          set -euo pipefail
+          candidates=(
+            /Applications/Xcode_16.4.app
+            /Applications/Xcode_16.3.app
+            /Applications/Xcode_16.2.app
+            /Applications/Xcode_16.1.app
+            /Applications/Xcode_16.app
+          )
+          selected=""
+          for app in "${candidates[@]}"; do
+            if [[ -d "${app}" ]]; then
+              selected="${app}"
+              break
+            fi
+          done
+          if [[ -z "${selected}" ]]; then
+            echo "No Xcode 16.x installation found." >&2
+            ls /Applications/Xcode*.app 2>/dev/null || true
+            xcodebuild -version || true
+            exit 1
+          fi
+          sudo xcode-select -s "${selected}"
+          xcode-select -p
+          xcodebuild -version
+
+      - uses: actions/checkout@v7
+
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-${{ runner.os }}-${{ runner.arch }}-xcodegen
+          restore-keys: |
+            brew-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          if command -v xcodegen >/dev/null 2>&1; then
+            xcodegen --version
+          else
+            brew install xcodegen
+          fi
+
+      - name: Test
+        run: ./Scripts/test.sh
+
+      - name: Build Release
+        run: ./Scripts/build.sh Release
