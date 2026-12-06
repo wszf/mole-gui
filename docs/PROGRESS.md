@@ -150,3 +150,61 @@
 - **布局审计与截图**：
   - 执行 `./build/Debug/MoleGUI.app/Contents/MacOS/MoleGUI -MoleGUIP20AuditDir ~/Scratch/mole-gui-shots`，`P20_AUDIT_PASSED`（`1180×760` 与 `1100×640` 窗口下 0 布局/红绿灯/运行时违规）。
   - 深色与浅色设置页截图已保存并人工核验于 `~/Scratch/mole-gui-shots/p20_settings_dark.png` 与 `~/Scratch/mole-gui-shots/p20_settings_light.png`。
+
+---
+
+## Stage p21：完全磁盘访问权限（Full Disk Access）检测与引导
+
+### 1. 设计与实现概览
+
+macOS 未提供直接弹窗申请完全磁盘访问权限（TCC Full Disk Access）的系统 API，应用需要通过只读探针检测当前授权状态，并清晰引导用户前往系统设置完成开启。
+
+- **只读权限探针与跳转链（`Sources/MoleCore/Permissions/FullDiskAccessChecker.swift`）**：
+  - `FullDiskAccessChecker`（纯 `MoleCore`，无 UI、无副作用、候选路径与探测闭包全可注入）：按优先级依次对以下 TCC 受保护文件执行 `open(path, O_RDONLY)` + 读取 1 字节 + `close`：
+    1. `~/Library/Application Support/com.apple.TCC/TCC.db`
+    2. `~/Library/Safari/Bookmarks.plist`
+    3. `/Library/Application Support/com.apple.TCC/TCC.db`
+  - 判定规则：`EPERM` / `EACCES` ⇒ `.denied`；打开并读取 1 字节成功 ⇒ `.granted`；`ENOENT` ⇒ 继续尝试下一个候选；全部缺失 ⇒ `.unknown`（按不打扰策略处理，不弹横幅）。绝不写入文件、不打印任何文件内容、绝不触碰 `/Volumes` 或 `~/.Trash`。
+  - **系统设置打开回退链（`FullDiskAccessSettingsTargets`）**：集中维护并可单测验证的 URL 顺序：
+    1. `x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`
+    2. `x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles`
+    3. `/System/Applications/System Settings.app`（及旧版 `/System/Applications/System Preferences.app` 兜底）
+    - `AppState.openFullDiskAccessSettings()` 统一调用该回退链（覆盖概览横幅、设置页、磁盘分析不可读面板、SmartDelete 与清空废纸篓弹窗等所有入口）；新增 `AppState.revealAppInFinder()` 调用 `NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])` 方便拖拽添加 App。
+
+- **状态与持久化（`Sources/MoleCore/Permissions/FullDiskAccessState.swift`、`AppState.swift`）**：
+  - `@MainActor @Observable` 的 `FullDiskAccessState` 在应用启动、`NSApplication.didBecomeActiveNotification` 回到前台、进入设置页以及点击「重新检测」时自动刷新状态。
+  - 持久化键值（`UserDefaults`）：
+    - `MoleGUI.fda.lastGrantedBuild`：最近一次确认已授权时的 `CFBundleVersion`；
+    - `MoleGUI.fda.dismissedBuild`：点击「稍后」暂收横幅时的 `CFBundleVersion`（仅对当前构建生效；构建号升级或权限状态发生翻转时自动重新展示）。
+  - `needsReauthorizationHint`：当前未授权且存在历史 `lastGrantedBuild`（典型场景：应用更新/重签后 TCC 授权失效）。
+  - `shouldShowOverviewBanner`：仅在 `status == .denied` 且当前构建未点击「稍后」时展示（`.unknown` 不打扰）。
+
+- **界面引导（`OverviewView.swift`、`SettingsView.swift`）**：
+  - **概览页非阻塞引导横幅**：置于页头下方、Hero 磁盘环上方，不挤压内容且严格保持 p10/p11 窗口与红绿灯不变式；包含橙色盾牌图标、「授予完全磁盘访问权限，扫描更完整」、一句原因说明、主按钮「打开“完全磁盘访问权限”设置」、次按钮「在访达中显示 App」与「稍后」按钮；触发 `needsReauthorizationHint` 时展示醒目的「更新后需要重新授权」提示条。
+  - **设置页「权限」卡片（`GlassCard`）**：位于「界面外观」下方，展示「完全磁盘访问」与状态胶囊（`已授权` 绿 / `未授权` 橙 / `未知` 灰）；未授权时展示 3 步精简操作指引、必要时的更新后重新授权提示，以及「打开“完全磁盘访问权限”设置」「在访达中显示 App」「重新检测」按钮；已授权时隐藏步骤，展示平静的绿色确认提示。
+
+### 2. 子进程权限继承与 DEBUG 验证钩子
+
+- **子进程归因说明**：MoleGUI 均通过 `ProcessGroupExecutor`（`posix_spawn`）派生内置 `mo` 子进程，macOS TCC 会将子进程的文件访问归因于负责进程（MoleGUI.app），因此 MoleGUI 获得完全磁盘访问权限后，内置 `mo` 子进程会自动继承该权限。
+- **仅 `#if DEBUG` 编译生效的验证参数（Release 无条件忽略）**：
+  - `-MoleGUIFDAProbe`：在应用启动时对比进程内 `FullDiskAccessChecker` 与经由 `ProcessGroupExecutor` 启动的只读 1 字节子进程 `/usr/bin/head -c 1 <candidate>`，打印结果后干净退出（不读取或打印文件内容、不触发任何扫描）。本机 Debug 构建实测输出：
+    ```text
+    FDA_PROBE in_process=denied candidate=/Users/wszf/Library/Safari/Bookmarks.plist
+    FDA_PROBE child_process=denied exit_code=1 candidate=/Users/wszf/Library/Safari/Bookmarks.plist match=true
+    ```
+    （`~/Library/Application Support/com.apple.TCC/TCC.db` 返回 `ENOENT` 后，进程内与子进程均按顺序回退至 `~/Library/Safari/Bookmarks.plist` 并一致返回 `denied`，`match=true`。）
+  - `-MoleGUIFDAForceStatus granted|denied|unknown` 与 `-MoleGUIFDAForceLastGrantedBuild <n>`：用于截图和审计模拟不同权限与更新重授权态，且不写入真实 `UserDefaults`。
+  - `-MoleGUIP21AuditDir <dir>`：自动审计概览横幅与设置「权限」卡片的深浅色及 `1180×760` / `1100×640` 布局与红绿灯不变式。
+
+### 3. 测试、构建与实机验收
+
+- **单元测试（`./Scripts/test.sh`）**：全部 **145/145** 通过（原有 133 项 + `FullDiskAccessTests` 新增 12 项，0 Swift 警告），覆盖：
+  - 探针默认候选顺序与安全边界（不含 `/Volumes` 与 `~/.Trash`）、注入探针的 `granted` / `EPERM` / `EACCES` / `ENOENT` 顺延 / 全缺失 `.unknown` 及临时文件 POSIX 1 字节探测；
+  - `FullDiskAccessState` 按构建号暂收横幅、升级构建号重新展示、同构建号权限翻转（`denied → granted → denied` 与 `unknown → denied`）重新展示、跨版本 `needsReauthorizationHint` 与 `.unknown` 不打扰策略；
+  - `FullDiskAccessSettingsTargets` URL 回退链顺序与逐级降级逻辑；
+  - `DebugHookConfig.parseFDADebugHooks` 仅在 Debug 生效、Release 无条件忽略。
+- **Debug 构建（`./Scripts/build.sh Debug`，未构建 Release、未触碰 `/Applications` 或用户正在运行的 Release 应用，未打开系统设置）**：0 Swift 警告 / 0 错误，输出 `build/Debug/MoleGUI.app`（`CFBundleVersion=95`）。
+- **实机探针、布局审计与截图验收**：
+  - `-MoleGUIFDAProbe` 实测 `in_process=denied` 与 `child_process=denied` 一致（`match=true`）。
+  - `-MoleGUIP21AuditDir ~/Scratch/mole-gui-shots` 输出 `P21_AUDIT_PASSED`（0 布局/红绿灯/状态违规），原有 `-MoleGUIP20AuditDir` 回归亦 `P20_AUDIT_PASSED`。
+  - 验收截图已保存并人工核验于 `~/Scratch/mole-gui-shots/p19_fda_*.png`（涵盖概览未授权横幅深/浅色、概览更新后重授权横幅、设置权限卡片未授权深/浅色、重授权态与已授权平静态，以及独立 CLI `-MoleGUIFDAForceStatus` / `-MoleGUIFDAForceLastGrantedBuild` 验证截图）。
