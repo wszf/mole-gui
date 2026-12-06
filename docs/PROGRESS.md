@@ -632,3 +632,37 @@ open build/Release/MoleGUI.app
 - **安全与环境确认**：
   - 全程未执行任何清理、移至废纸篓或永久删除操作，未触碰用户真实 `~/.Trash` 或任何真实用户文件；验证结束后仅删除了临时假夹具目录 `~/Scratch/molegui-p15-fixture/` 与临时审计输出目录 `build/p15-audit/`。
   - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束后无残留 Debug `MoleGUI` 或 `mo` 子进程。
+
+---
+
+## 17. Stage p16 磁盘分析分类着色、类型徽标与图例筛选
+
+### 17.1 纯函数分类引擎与模型扩展（`MoleCore`）
+1. **12 大磁盘文件/目录分类体系（`Sources/MoleCore/Analyze/DiskItemClassifier.swift`）**：
+   - 新增 `DiskItemCategory`（12 类）与 `DiskCategoryBreakdown`，借鉴 DiskTree `src/disk.ts` 的路径分类优先级思路（具体子目录规则优先于宽泛祖先路径），完整覆盖：**代码仓库**（直接包含 `.git` 或项目清单/源码文件）、**Git 对象**（`.git` 目录、`.git/objects`、裸仓 `*.git`）、**缓存**（`Caches`、`.cache`、`node_modules/.cache`、`__pycache__`、`Homebrew/downloads` 等）、**构建产物**（`DerivedData`、`build`、`dist`、`target`、`.next`、`.xcarchive` 等）、**依赖**（`node_modules`、`Pods`、`.venv`、`vendor`、`pkg/mod` 等）、**工具链**（`.rustup`、`.cargo`、`Xcode`、`CoreSimulator`、`SDKs`、`Homebrew` 等）、**媒体**（图片/视频/音频扩展名与媒体资料库）、**压缩包与安装包**（`zip`/`dmg`/`pkg`/`iso`/`tar.gz`/`xip` 等）、**文档**（`pdf`/`docx`/`md`/`txt`/`pages`/`xlsx` 等）、**应用**（`.app`/`.prefPane`/插件与 `/Applications`）、**系统**（`/System`、`/usr`、`/bin`、`/sbin`、`/private/var/db`、`/Library/Apple` 等，自动兼容 macOS `standardizingPath` 将 `/private/var/*` 折叠为 `/var/*`）、**其他**（未归类条目与聚合项）。
+   - **原生扫描树零额外 I/O 传递 `.git` 子目录提示（`NativeDiskScanner.swift`、`MoleModels.swift`）**：`NativeDiskScanTree.directoryHintNames(of:)` 直接遍历内存节点链表收集 `.git`/`HEAD`/`objects`/`refs` 与项目清单标记，在投影 `AnalyzeEntry` 时写入可选 `category` 字段；保持 `AnalyzeEntry` 向后兼容 `mo analyze --json` 解码与既有单测。
+   - **分类汇总与跨页联合筛选（`DiskItemClassifier.summarize`、`AnalyzeNavigation.swift`）**：`summarize(entries:measureMode:)` 按当前统计口径（实际占用 / 文件大小 / 文件个数）汇总各类条目数、体积与占比并剔除聚合项；`AnalyzeListPagination.paginate` 支持 `categoryFilter` 与文本关键词联合跨全目录筛选及 80 项分页。
+   - **安全不变量（仅展示）**：分类完全只读、仅用于界面展示，**绝不**修改 `AnalyzePathValidator`、`AnalyzeMarkSession` 或任何删除校验规则。
+   - **致谢同步**：已更新仓库根目录 `THIRD_PARTY_NOTICES.md` 与 `DESIGN.md` 中的 DiskTree 路径分类参考说明。
+
+### 17.2 界面分类着色、图例筛选与徽标体验（`MoleGUIApp`）
+1. **深/浅双模和谐色板（`Theme.swift`）**：在 `MolePalette.categoryColor(for:)` 中为 12 个分类定制高对比度、与 `DESIGN.md` 一致的深色与浅色色值，保证白色色块文字与彩色胶囊徽标在深/浅模式下均清晰可读。
+2. **类型图例、交互式筛选胶囊与「按类别着色」开关（`AnalyzeClassificationViews.swift`、`CoreStores.swift`、`AnalyzeView.swift`）**：
+   - 新增原生 SwiftUI `WrappingFlowLayout` 自适应多行流式图例栏 `AnalyzeClassificationLegendBar`：展示「全部」与当前目录出现的全部类型胶囊（色点、中文名、当前口径体积、项数），右侧提供「**按类别着色**」开关（也在页头 `⋯` 菜单中提供快捷入口）。
+   - 点击任意类型胶囊即可切换筛选：列表仅保留匹配类型（并与名称筛选框、80 项分页无缝协同），矩形树图同步**高亮匹配色块并将其他非匹配色块淡化去饱和**；再次点击或点击「全部 / 显示全部」一键恢复；切换目录时自动清除筛选。
+3. **全场景分类徽标（`TreemapCanvasView.swift`、`AnalyzeView.swift`）**：
+   - 矩形树图色块内部（中等及以上色块）展示半透明玻璃类型徽标，悬停 Tooltip 附带 `[分类名]`；开启「按类别着色」时色块与列表条按类型着色，关闭时回退至原有 8 色体积排序色板；已标记待删除的琥珀色高亮与不可测量灰色斜纹继续保持最高视觉优先级。
+   - 树图下方详情条（Inspector Strip）与明细列表每一行均展示对应的彩色 `DiskCategoryBadgeView` 胶囊徽标。
+
+### 17.3 构建、单元测试、实机布局审计与安全复核
+- **构建与单测**：`./Scripts/test.sh` 全部 **109/109** 单元测试通过（`DiskClassificationTests` 新增 **17** 项测试，覆盖全部 12 个分类、`node_modules/.cache` 与 `DerivedData` 优先级、`NativeDiskScanTree` `.git` 直接子项提示传播、多口径汇总排序、分类+文本联合分页筛选，以及分类绝不改变 `AnalyzePathValidator` 保护路径拒绝的安全不变量）；`./Scripts/build.sh Debug` 与 `./Scripts/build.sh Release` 均 **0 Swift warnings / 0 errors**。
+- **实机假夹具布局审计与截图（仅只读扫描 `~/Scratch/molegui-p16-fixture/`，零删除/零触碰废纸篓）**：
+  - 使用 Debug 构建执行 `-MoleGUIP16AuditDir` + `-MoleGUIP16FixtureDir ~/Scratch/molegui-p16-fixture`，检出全部 11 类夹具条目（含通过 `.git` 子项自动识别为「代码仓库」的 `nebula-studio`），在 `1180×760` 与 `1100×640` 双尺寸、深/浅色模式、「按类别着色」开/关、树图与列表模式激活「构建产物」筛选及清除筛选全流程中全部通过 p10/p11 几何与红绿灯命中校验：**`P16_AUDIT_PASSED (0 layout/traffic-light violations across classification/light/filter/toggle/list states)`**。
+  - 已保存并人工逐张核验 4 张 2x Retina 验收截图至 `docs/screenshots/`：
+    - `docs/screenshots/p16_classification_dark.png`（深色：按类别着色的 11 类矩形树图、两行自适应图例筛选胶囊、「按类别着色」开关、色块内分类徽标与详情条「代码仓库」徽标）
+    - `docs/screenshots/p16_classification_light.png`（浅色模式对比验收）
+    - `docs/screenshots/p16_filter_dark.png`（深色：点击「构建产物」筛选后，高亮 3 个绿色构建产物色块、淡化其他 11 个非匹配色块，顶部显示已筛选胶囊与「显示全部」入口）
+    - `docs/screenshots/p16_list_filter_dark.png`（深色：列表视图下保留图例筛选卡片，过滤后 3 行列表均带类型色标、分类徽标与匹配计数）
+- **安全与环境确认**：
+  - 全程未执行任何清理、移至废纸篓或永久删除操作，未触碰用户真实 `~/.Trash` 或任何真实用户文件；验证结束后仅删除了临时假夹具目录 `~/Scratch/molegui-p16-fixture/` 与临时审计输出目录 `build/p16-audit/`。
+  - **未终止或干扰用户正在运行的 Release `MoleGUI`（PID `31050` 全程保持存活）**；验证结束后无残留 Debug `MoleGUI` 或 `mo` 子进程。
