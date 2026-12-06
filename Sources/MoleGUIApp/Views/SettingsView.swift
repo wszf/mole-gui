@@ -41,6 +41,9 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                // Stage p17: Disk Analysis Persistent Index Management Card
+                diskIndexManagementCard(palette: palette)
+
                 // Mole Binary Info Card
                 GlassCard(padding: 20, cornerRadius: 18) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -240,9 +243,6 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                // Stage p17: Disk Analysis Persistent Index Management Card
-                diskIndexManagementCard(palette: palette)
-
                 // Safety Guarantees Card
                 GlassCard(padding: 20, cornerRadius: 18, accentTint: palette.safe) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -313,10 +313,10 @@ struct SettingsView: View {
                     .fixedSize()
                 }
 
-                Text("磁盘分析使用紧凑型 SQLite 持久化索引以降低内存占用并加速增量重扫。索引仅存放在 \(indexDirDisplay) 下，自动清理超过 30 天未使用的索引，总容量上限 2 GB（按最旧优先淘汰）。")
+                Text("索引存放在 \(indexDirDisplay) 下，自动清理 30 天未使用的索引，总容量上限 2 GB（按最旧优先淘汰）。")
                     .font(.system(size: 12))
                     .foregroundStyle(palette.textSecondary)
-                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if appState.isLoadingDiskIndexes && appState.diskIndexes.isEmpty {
                     HStack(spacing: 10) {

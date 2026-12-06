@@ -46,6 +46,8 @@ public enum DiskMeasureMode: String, Sendable, Codable, Hashable, CaseIterable, 
     public static func formatCount(_ count: Int64) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSeparator = ","
         formatter.locale = Locale(identifier: "en_US_POSIX")
         return formatter.string(from: NSNumber(value: max(0, count))) ?? "\(max(0, count))"
     }

@@ -1436,11 +1436,11 @@ struct AnalyzeView: View {
                     }
                 }
 
-                Text("索引根目录：\(rootLabel) · 索引体积 \(dbSizeText) · 点击「更新」仅重扫变更目录，或「完整重新扫描」重建索引")
+                Text("范围：\(rootLabel) · 索引体积 \(dbSizeText) · 「更新」仅重扫变更目录，「完整重新扫描」重建索引")
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
             }
 
             Spacer(minLength: 8)
@@ -1539,10 +1539,11 @@ struct AnalyzeView: View {
             Image(systemName: "internaldrive.fill")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(palette.accentCyan)
-            Text("启动卷全盘视角：已对 APFS 固件链接去重（/Users 等仅统计一次，不重复计入 /System/Volumes/Data），已跳过 /Volumes、/dev 与其他挂载卷，/private/var/vm 仅只读计入。")
+            Text("启动卷全盘视角：APFS 固件链接已去重（不重复计入 /System/Volumes/Data），已跳过 /Volumes 与 /dev，/private/var/vm 只读计入。")
                 .font(.system(size: 11.5))
                 .foregroundStyle(palette.textSecondary)
-                .lineLimit(2)
+                .lineLimit(1)
+                .truncationMode(.tail)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)

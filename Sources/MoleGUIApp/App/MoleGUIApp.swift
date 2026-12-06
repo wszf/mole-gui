@@ -100,6 +100,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p14AuditDir != nil
             || state.launchOptions.p15AuditDir != nil
             || state.launchOptions.p16AuditDir != nil
+            || state.launchOptions.p17AuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -138,7 +139,16 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p16Dir = appState.launchOptions.p16AuditDir,
+    if let p17Dir = appState.launchOptions.p17AuditDir,
+       let fixtureDir = appState.launchOptions.p17FixtureDir,
+       let indexDir = appState.launchOptions.p17IndexDir {
+        await runP17DiskIndexAudit(
+            toDirectory: p17Dir,
+            fixtureDir: fixtureDir,
+            indexDir: indexDir,
+            appState: appState
+        )
+    } else if let p16Dir = appState.launchOptions.p16AuditDir,
        let fixtureDir = appState.launchOptions.p16FixtureDir {
         await runP16ClassificationAudit(toDirectory: p16Dir, fixtureDir: fixtureDir, appState: appState)
     } else if let p15Dir = appState.launchOptions.p15AuditDir,
@@ -1651,6 +1661,180 @@ private func runP16ClassificationAudit(toDirectory dirPath: String, fixtureDir: 
     let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
     try? report.write(to: dirURL.appendingPathComponent("p16-audit.log"), atomically: true, encoding: .utf8)
 
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
+/// Stage p17 live SQLite disk-index, cached banner, whole-volume, and Settings index-management audit.
+/// Operates strictly on an isolated temporary index directory (`indexDir`) and dummy fixture (`fixtureDir`),
+/// never touching the user's real `~/Library/Application Support/MoleGUI/index/` or `~/.Trash`.
+@MainActor
+private func runP17DiskIndexAudit(
+    toDirectory dirPath: String,
+    fixtureDir: String,
+    indexDir: String,
+    appState: AppState
+) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let shotsDir = dirURL.appendingPathComponent("screenshots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+
+    // Strictly isolate index storage to the temporary audit directory
+    appState.analyzeStore.closeActiveIndexSession()
+    appState.analyzeStore.indexManager = DiskIndexManager(indexDirectoryURL: URL(fileURLWithPath: indexDir))
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    func check(_ label: String) {
+        let v = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: v)
+        logLines.append(v.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(v.joined(separator: "; "))")
+    }
+
+    // 1. Open pre-indexed whole startup volume `/` (Macintosh HD)
+    appState.selectedPage = .analyze
+    appState.analyzeStore.displayMode = .treemap
+    appState.analyzeStore.colorByCategory = true
+    appState.analyzeStore.setCategoryFilter(nil)
+    appState.analyzeStore.jumpToRoot("/")
+
+    let wholeDeadline = Date().addingTimeInterval(15.0)
+    while (appState.analyzeStore.isScanning || appState.analyzeStore.snapshot == nil) && Date() < wholeDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+
+    if let wholeSnap = appState.analyzeStore.snapshot, wholeSnap.path == "/" {
+        // Show freshly-scanned whole-disk view (no cached banner clutter on the whole-disk hero shot;
+        // cached banner is captured distinctly in step 2)
+        appState.analyzeStore.isViewingCachedIndex = false
+        appState.analyzeStore.selectedEntry = wholeSnap.entries.first
+        try? await Task.sleep(for: .milliseconds(250))
+        logLines.append("WHOLE_DISK: totalAlloc=\(wholeSnap.totalSize) entries=\(wholeSnap.entries.count) unreadable=\(wholeSnap.totalUnreadableCount)")
+        check("P17_WHOLE_DISK_1180x760")
+
+        renderDebugSnapshot(
+            appState: appState,
+            colorScheme: .dark,
+            width: 1180,
+            height: 760,
+            to: shotsDir.appendingPathComponent("p17_whole_disk_dark.png").path
+        )
+
+        if let window {
+            window.setContentSize(NSSize(width: 1100, height: 640))
+            try? await Task.sleep(for: .milliseconds(300))
+            check("P17_WHOLE_DISK_1100x640")
+            window.setContentSize(NSSize(width: 1180, height: 760))
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    } else {
+        allViolations.append("Failed to load whole-disk (/) index snapshot")
+    }
+
+    // 2. Scan fixtureDir to create its SQLite index, close session, then reopen to verify REAL cached-index banner
+    appState.analyzeStore.closeActiveIndexSession()
+    appState.analyzeStore.jumpToRoot(fixtureDir)
+    let fixDeadline = Date().addingTimeInterval(15.0)
+    while (appState.analyzeStore.isScanning || appState.analyzeStore.snapshot == nil) && Date() < fixDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(250))
+
+    // Close active session and reopen `fixtureDir` from persisted SQLite DB -> triggers `isViewingCachedIndex == true`
+    appState.analyzeStore.closeActiveIndexSession()
+    appState.analyzeStore.cache.removeAll()
+    appState.analyzeStore.snapshot = nil
+    appState.analyzeStore.scan(path: fixtureDir, forceRefresh: false)
+    try? await Task.sleep(for: .milliseconds(350))
+
+    if !appState.analyzeStore.isViewingCachedIndex {
+        allViolations.append("Expected isViewingCachedIndex == true when reopening persisted SQLite index")
+    }
+    appState.analyzeStore.selectedEntry = appState.analyzeStore.snapshot?.entries.first
+    logLines.append("CACHED_BANNER: cached=\(appState.analyzeStore.isViewingCachedIndex) root=\(appState.analyzeStore.activeIndexRootPath ?? "nil") dbBytes=\(appState.analyzeStore.activeIndexDatabaseSizeBytes)")
+    check("P17_CACHED_BANNER_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p17_cached_banner_dark.png").path
+    )
+
+    // Verify incremental update action clears cached banner and reuses directories
+    appState.analyzeStore.incrementalUpdateCurrentIndex()
+    let incrDeadline = Date().addingTimeInterval(10.0)
+    while appState.analyzeStore.isScanning && Date() < incrDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(250))
+    if let sum = appState.analyzeStore.lastScanSummary {
+        logLines.append("INCREMENTAL_UPDATE: strategy=\(sum.strategy.rawValue) reused=\(sum.reusedDirectoryCount) rescanned=\(sum.rescannedDirectoryCount)")
+    }
+    check("P17_AFTER_INCREMENTAL_1180x760")
+
+    // 3. Navigate to Settings -> 索引管理 (dark + light)
+    appState.selectedPage = .settings
+    appState.refreshDiskIndexes()
+    let idxDeadline = Date().addingTimeInterval(8.0)
+    while (appState.isLoadingDiskIndexes || appState.diskIndexes.isEmpty) && Date() < idxDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+
+    logLines.append("SETTINGS_INDEXES: count=\(appState.diskIndexes.count) totalBytes=\(appState.totalDiskIndexBytes)")
+    if appState.diskIndexes.count < 2 {
+        allViolations.append("Expected >= 2 indexes listed in Settings (whole-disk + fixture), got \(appState.diskIndexes.count)")
+    }
+    check("P17_SETTINGS_INDEX_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p17_settings_index_dark.png").path
+    )
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p17_settings_index_light.png").path
+    )
+
+    if let window {
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(300))
+        check("P17_SETTINGS_INDEX_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+        _ = captureLiveThemeFramePNG(window: window, to: shotsDir.appendingPathComponent("p17_live_theme_dark.png").path)
+    }
+
+    let summary = allViolations.isEmpty
+        ? "P17_AUDIT_PASSED (0 layout/traffic-light violations across whole-disk/cached-banner/incremental/settings-index dark+light states)"
+        : "P17_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p17-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.analyzeStore.closeActiveIndexSession()
     appState.cancelAllTasks()
     MoleProcessRegistry.shared.terminateAllSynchronously()
     try? await Task.sleep(for: .milliseconds(150))

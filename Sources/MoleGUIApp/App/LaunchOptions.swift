@@ -105,6 +105,9 @@ struct LaunchOptions: Sendable {
     let p15FixtureDir: String?
     let p16AuditDir: String?
     let p16FixtureDir: String?
+    let p17AuditDir: String?
+    let p17FixtureDir: String?
+    let p17IndexDir: String?
     let snapshotWidth: Double
     let snapshotHeight: Double
 
@@ -148,6 +151,9 @@ struct LaunchOptions: Sendable {
         var p15FixtureDir: String?
         var p16AuditDir: String?
         var p16FixtureDir: String?
+        var p17AuditDir: String?
+        var p17FixtureDir: String?
+        var p17IndexDir: String?
         var snapshotWidth: Double = 1180
         var snapshotHeight: Double = 760
 
@@ -349,6 +355,21 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIP17AuditDir", idx + 1 < arguments.count {
+                p17AuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIP17FixtureDir", idx + 1 < arguments.count {
+                p17FixtureDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
+            if arg == "-MoleGUIP17IndexDir", idx + 1 < arguments.count {
+                p17IndexDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
                 if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
                     snapshotWidth = w
@@ -398,6 +419,9 @@ struct LaunchOptions: Sendable {
             p15FixtureDir: p15FixtureDir,
             p16AuditDir: p16AuditDir,
             p16FixtureDir: p16FixtureDir,
+            p17AuditDir: p17AuditDir,
+            p17FixtureDir: p17FixtureDir,
+            p17IndexDir: p17IndexDir,
             snapshotWidth: snapshotWidth,
             snapshotHeight: snapshotHeight
         )
@@ -441,6 +465,9 @@ struct LaunchOptions: Sendable {
             p15FixtureDir: nil,
             p16AuditDir: nil,
             p16FixtureDir: nil,
+            p17AuditDir: nil,
+            p17FixtureDir: nil,
+            p17IndexDir: nil,
             snapshotWidth: 1180,
             snapshotHeight: 760
         )
@@ -470,6 +497,7 @@ struct LaunchOptions: Sendable {
             || p14AuditDir != nil
             || p15AuditDir != nil
             || p16AuditDir != nil
+            || p17AuditDir != nil
         #else
         return false
         #endif
