@@ -57,6 +57,21 @@ final class AppState {
     var pendingConfirmAction: (() -> Void)?
     var pendingConfirmWithModeAction: ((Bool) -> Void)?
 
+    // Stage p13: Shared Empty Trash confirmation & execution state (user-only destructive action)
+    let trashEmptier: TrashEmptying
+    var showingEmptyTrashSheet = false
+    var emptyTrashSummary: TrashSummary?
+    var isInspectingTrash = false
+    var isEmptyingTrash = false
+    var lastTrashEmptyResult: TrashEmptyResult?
+    private var trashInspectTask: Task<Void, Never>?
+    #if DEBUG
+    /// When true, DEBUG screenshot hooks open confirmation sheets with fixture data and
+    /// strictly intercept confirm so real Trash / files can NEVER be touched.
+    var debugEmptyTrashIntercepted = false
+    var debugPermanentDeleteIntercepted = false
+    #endif
+
     // Toast notification
     var toastMessage: String?
     private var toastTask: Task<Void, Never>?
@@ -71,8 +86,12 @@ final class AppState {
     let optimizeStore: OptimizeStore
     let historyStore: HistoryStore
 
-    init(launchOptions: LaunchOptions = .parse()) {
+    init(
+        launchOptions: LaunchOptions = .parse(),
+        trashEmptier: TrashEmptying = LiveTrashEmptier()
+    ) {
         self.launchOptions = launchOptions
+        self.trashEmptier = trashEmptier
         let savedPath = UserDefaults.standard.string(forKey: "MoleGUI.customMolePath") ?? ""
         self.customMolePath = savedPath
         let savedSmartDelete = UserDefaults.standard.object(forKey: "MoleGUI.smartDeleteEnabled") as? Bool ?? false
@@ -174,6 +193,8 @@ final class AppState {
     }
 
     func cancelAllTasks() {
+        trashInspectTask?.cancel()
+        trashInspectTask = nil
         smartDeleteLifecycleTask?.cancel()
         smartDeleteLifecycleTask = nil
         smartDeletePanelController.close()
@@ -277,7 +298,7 @@ final class AppState {
             #endif
         case .analyze:
             #if DEBUG
-            if launchOptions.p12AnalyzeAuditDir != nil {
+            if launchOptions.p12AnalyzeAuditDir != nil || launchOptions.p13AuditDir != nil {
                 break
             }
             #endif
@@ -467,6 +488,9 @@ final class AppState {
             allowlist: uninstallStore.allowlist,
             coordinator: uninstallStore.trashCoordinator,
             restorer: uninstallStore.trashRestorer,
+            trashEmptier: trashEmptier,
+            fallbackTrashBytes: statusStore.snapshot?.trashSize,
+            fallbackTrashIsApprox: statusStore.snapshot?.trashApprox ?? false,
             autoConfirmDummy: shouldAutoConfirm,
             onIgnoreApp: { [weak self] bid in
                 self?.ignoreSmartDeleteBundleID(bid)
@@ -476,6 +500,13 @@ final class AppState {
                 Task {
                     await watcher.recordOwnRemoval(path: path, bundleID: bid)
                 }
+            },
+            onOpenFullDiskAccessSettings: { [weak self] in
+                self?.openFullDiskAccessSettings()
+            },
+            onTrashEmptied: { [weak self] result in
+                guard let self else { return }
+                self.handleTrashEmptyCompleted(result)
             },
             onTrashCompleted: { [weak self] result in
                 guard let self else { return }
@@ -547,6 +578,83 @@ final class AppState {
         pendingConfirmation = request
         pendingConfirmAction = nil
         pendingConfirmWithModeAction = onConfirm
+    }
+
+    // MARK: - Stage p13: Empty Trash Confirmation & Execution (User-only)
+
+    func requestEmptyTrashConfirmation() {
+        guard !isEmptyingTrash else { return }
+        #if DEBUG
+        debugEmptyTrashIntercepted = false
+        #endif
+        trashInspectTask?.cancel()
+        showingEmptyTrashSheet = true
+        isInspectingTrash = true
+        emptyTrashSummary = nil
+
+        let emptier = self.trashEmptier
+        let fallbackBytes = statusStore.snapshot?.trashSize
+        let fallbackApprox = statusStore.snapshot?.trashApprox ?? false
+        trashInspectTask = Task { [weak self] in
+            let summary = await emptier.inspectTrash(
+                fallbackStatusBytes: fallbackBytes,
+                fallbackIsApprox: fallbackApprox
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.emptyTrashSummary = summary
+            self.isInspectingTrash = false
+        }
+    }
+
+    func cancelEmptyTrashConfirmation() {
+        trashInspectTask?.cancel()
+        trashInspectTask = nil
+        isInspectingTrash = false
+        showingEmptyTrashSheet = false
+        #if DEBUG
+        debugEmptyTrashIntercepted = false
+        #endif
+    }
+
+    /// MUST only be called from `EmptyTrashConfirmationSheet`'s explicit user confirm action.
+    func executeConfirmedEmptyTrash() {
+        guard !isEmptyingTrash else { return }
+        #if DEBUG
+        if debugEmptyTrashIntercepted {
+            showingEmptyTrashSheet = false
+            debugEmptyTrashIntercepted = false
+            showToast("调试预览模式：已拦截清空废纸篓操作")
+            return
+        }
+        #endif
+
+        isEmptyingTrash = true
+        let emptier = self.trashEmptier
+        Task { [weak self] in
+            let result = await emptier.emptyTrash()
+            guard let self else { return }
+            self.isEmptyingTrash = false
+            self.showingEmptyTrashSheet = false
+            self.handleTrashEmptyCompleted(result)
+        }
+    }
+
+    func handleTrashEmptyCompleted(_ result: TrashEmptyResult) {
+        lastTrashEmptyResult = result
+        showToast(result.summaryToastMessage)
+        if !result.wasCancelled && !result.accessDenied && (result.isFullSuccess || result.isPartialSuccess) {
+            analyzeStore.markTrashEmptied()
+            analyzeStore.invalidateAllCacheAndRefreshIfNeeded()
+            Task {
+                await statusStore.refreshOnce()
+                historyStore.load()
+            }
+        }
+    }
+
+    func openTrashInFinder() {
+        let trashURL = LiveTrashEmptier.defaultTrashDirectory()
+        NSWorkspace.shared.open(trashURL)
     }
 
     func showToast(_ message: String) {

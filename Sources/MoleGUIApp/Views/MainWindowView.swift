@@ -240,6 +240,32 @@ struct MainWindowView: View {
             )
             .preferredColorScheme(appState.appearance.colorScheme)
         }
+        .sheet(
+            isPresented: Binding(
+                get: { !staticSnapshotMode && appState.launchOptions.screenshotPath == nil && appState.showingEmptyTrashSheet },
+                set: { isPresented in
+                    if !isPresented {
+                        appState.cancelEmptyTrashConfirmation()
+                    }
+                }
+            )
+        ) {
+            EmptyTrashConfirmationSheet(
+                summary: appState.emptyTrashSummary,
+                isInspecting: appState.isInspectingTrash,
+                isEmptying: appState.isEmptyingTrash,
+                onOpenFullDiskAccessSettings: {
+                    appState.openFullDiskAccessSettings()
+                },
+                onCancel: {
+                    appState.cancelEmptyTrashConfirmation()
+                },
+                onConfirmEmptyTrash: {
+                    appState.executeConfirmedEmptyTrash()
+                }
+            )
+            .preferredColorScheme(appState.appearance.colorScheme)
+        }
         .onChange(of: appState.selectedPage) { _, newPage in
             handlePageEntered(newPage)
         }

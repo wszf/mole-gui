@@ -15,6 +15,7 @@ struct CleanSelectionResultCard: View {
     let isBackgroundRescanning: Bool
     let onRevealInTrash: () -> Void
     let onUndoRestore: () -> Void
+    var onEmptyTrash: (() -> Void)? = nil
     let onRescan: () -> Void
 
     @State private var celebrateScale: CGFloat = 0.90
@@ -139,6 +140,33 @@ struct CleanSelectionResultCard: View {
                         .buttonStyle(SecondaryGlassButtonStyle())
                         .fixedSize()
                         .disabled(isRestoring)
+                    }
+
+                    if result.mode == .moveToTrash && restoreResult == nil && result.movedCount > 0, let onEmptyTrash {
+                        Button {
+                            onEmptyTrash()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "trash.slash")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text("清空废纸篓…")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(palette.accentOrange)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.accentOrange.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(palette.accentOrange.opacity(0.38), lineWidth: 1)
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
                     }
 
                     Button {

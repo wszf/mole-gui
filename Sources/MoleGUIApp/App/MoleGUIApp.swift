@@ -96,6 +96,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p10LayoutAuditDir != nil
             || state.launchOptions.p11TrafficAuditDir != nil
             || state.launchOptions.p12AnalyzeAuditDir != nil
+            || state.launchOptions.p13AuditDir != nil
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
             delegate.onDidFinishLaunching = {
@@ -134,7 +135,10 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p12Dir = appState.launchOptions.p12AnalyzeAuditDir,
+    if let p13Dir = appState.launchOptions.p13AuditDir,
+       let fixtureDir = appState.launchOptions.p13FixtureDir {
+        await runP13DestructiveConfirmAudit(toDirectory: p13Dir, fixtureDir: fixtureDir, appState: appState)
+    } else if let p12Dir = appState.launchOptions.p12AnalyzeAuditDir,
        let fixtureDir = appState.launchOptions.p12AnalyzeFixtureDir {
         await runP12AnalyzeMarkAudit(toDirectory: p12Dir, fixtureDir: fixtureDir, appState: appState)
     } else if let p11Dir = appState.launchOptions.p11TrafficAuditDir {
@@ -1005,6 +1009,181 @@ private func runP12AnalyzeMarkAudit(
     exit(allViolations.isEmpty ? 0 : 3)
 }
 
+/// Stage p13 DEBUG-only visual & layout-invariant verification hook.
+/// Strictly READ-ONLY: opens confirmation sheets with fixture numbers, intercepts confirm so
+/// neither Empty Trash nor Permanent Delete can EVER execute, captures screenshots, and cancels them.
+@MainActor
+private func runP13DestructiveConfirmAudit(
+    toDirectory dirPath: String,
+    fixtureDir: String,
+    appState: AppState
+) async {
+    let dirURL = URL(fileURLWithPath: dirPath)
+    let shotsDir = dirURL.appendingPathComponent("screenshots", isDirectory: true)
+    try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    func check(_ label: String) {
+        let v = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: v)
+        logLines.append(v.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(v.joined(separator: "; "))")
+    }
+
+    // 1. Overview with Trash size & Empty Trash entry
+    appState.selectedPage = .overview
+    let statusDeadline = Date().addingTimeInterval(6.0)
+    while appState.statusStore.snapshot == nil && Date() < statusDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    appState.cleanStore.cancel()
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P13_OVERVIEW_1180x760")
+
+    // 2. Open Empty Trash confirmation sheet with fixture numbers (strictly intercepted — cannot execute!)
+    appState.debugEmptyTrashIntercepted = true
+    appState.isInspectingTrash = false
+    appState.emptyTrashSummary = TrashSummary(
+        itemCount: 17,
+        totalBytes: 1_840_000_000,
+        isApproximate: false,
+        accessDenied: false,
+        trashDirectoryPath: "~/.Trash (DEBUG 预览夹具)"
+    )
+    appState.showingEmptyTrashSheet = true
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P13_EMPTY_TRASH_CONFIRM_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p13_empty_trash_confirm_dark.png").path
+    )
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p13_empty_trash_confirm_light.png").path
+    )
+
+    // Cancel Empty Trash confirmation sheet (NEVER confirm!)
+    appState.cancelEmptyTrashConfirmation()
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P13_AFTER_EMPTY_TRASH_CANCEL_1180x760")
+
+    // 3. Switch to Disk Analysis and scan isolated dummy fixture directory (read-only `mo analyze --json`)
+    appState.selectedPage = .analyze
+    appState.analyzeStore.jumpToRoot(fixtureDir)
+    let scanDeadline = Date().addingTimeInterval(20.0)
+    while (appState.analyzeStore.isScanning || appState.analyzeStore.snapshot == nil) && Date() < scanDeadline {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P13_ANALYZE_1180x760")
+
+    if let window {
+        window.setContentSize(NSSize(width: 1100, height: 640))
+        try? await Task.sleep(for: .milliseconds(250))
+        check("P13_ANALYZE_1100x640")
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    guard let snapshot = appState.analyzeStore.snapshot, !snapshot.entries.isEmpty else {
+        logLines.append("ERROR: Fixture scan produced empty snapshot (err=\(appState.analyzeStore.errorMessage ?? "nil"))")
+        try? logLines.joined(separator: "\n").write(to: dirURL.appendingPathComponent("p13-audit.log"), atomically: true, encoding: .utf8)
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    let markableEntries = snapshot.entries.filter { entry in
+        appState.analyzeStore.refusalReason(for: entry) == nil
+            && DebugHookConfig.isAutoConfirmSafeForDummyFixtures(paths: [entry.path])
+    }
+    let targets = Array(markableEntries.prefix(3))
+    guard targets.count >= 2 else {
+        logLines.append("ERROR: Expected >=2 markable dummy fixture entries, found \(markableEntries.count)")
+        try? logLines.joined(separator: "\n").write(to: dirURL.appendingPathComponent("p13-audit.log"), atomically: true, encoding: .utf8)
+        appState.cancelAllTasks()
+        MoleProcessRegistry.shared.terminateAllSynchronously()
+        exit(2)
+    }
+
+    for entry in targets {
+        _ = appState.analyzeStore.toggleMark(for: entry)
+    }
+    appState.analyzeStore.selectedEntry = targets.first
+    try? await Task.sleep(for: .milliseconds(300))
+
+    // 4. Open Review sheet (shows both 「移到废纸篓…」 and 「永久删除…」)
+    appState.analyzeStore.showingReviewSheet = true
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P13_REVIEW_SHEET_1180x760")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p13_review_dark.png").path
+    )
+    appState.analyzeStore.showingReviewSheet = false
+    try? await Task.sleep(for: .milliseconds(250))
+
+    // 5. Open Permanent Delete confirmation sheet (strictly intercepted — cannot execute!)
+    appState.debugPermanentDeleteIntercepted = true
+    appState.analyzeStore.showingPermanentDeleteSheet = true
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P13_PERMANENT_DELETE_CONFIRM_1180x760")
+
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: shotsDir.appendingPathComponent("p13_delete_permanently_confirm_dark.png").path
+    )
+
+    // Cancel Permanent Delete confirmation sheet (NEVER confirm!)
+    appState.analyzeStore.showingPermanentDeleteSheet = false
+    appState.debugPermanentDeleteIntercepted = false
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P13_AFTER_PERMANENT_CANCEL_1180x760")
+
+    // Verify every single fixture file is 100% untouched on disk
+    for entry in targets {
+        if !FileManager.default.fileExists(atPath: entry.path) {
+            allViolations.append("[P13_SAFETY] Fixture unexpectedly missing: \(entry.path)")
+        }
+    }
+
+    let summary = allViolations.isEmpty
+        ? "P13_AUDIT_PASSED (0 layout/traffic-light violations; both destructive sheets previewed, intercepted & cancelled with 0 files touched)"
+        : "P13_AUDIT_FAILED (\(allViolations.count) issues):\n" + allViolations.joined(separator: "\n")
+    let report = summary + "\n\n" + logLines.joined(separator: "\n") + "\n"
+    try? report.write(to: dirURL.appendingPathComponent("p13-audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 3)
+}
+
 /// Renders the exact live SwiftUI MainWindowView hierarchy (sidebar + detail + optional confirmation sheet)
 /// at 2x Retina using ImageRenderer so screenshots work even when macOS Screen Recording blocks `screencapture`.
 private struct DebugSnapshotCanvas: View {
@@ -1065,12 +1244,45 @@ private struct DebugSnapshotCanvas: View {
                             .strokeBorder(palette.cardBorder, lineWidth: 1)
                     )
                     .shadow(color: .black.opacity(0.5), radius: 30, x: 0, y: 14)
+            } else if appState.showingEmptyTrashSheet {
+                Color.black.opacity(0.44)
+                EmptyTrashConfirmationSheet(
+                    summary: appState.emptyTrashSummary,
+                    isInspecting: appState.isInspectingTrash,
+                    isEmptying: appState.isEmptyingTrash,
+                    onOpenFullDiskAccessSettings: {},
+                    onCancel: {},
+                    onConfirmEmptyTrash: {}
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.5), radius: 30, x: 0, y: 14)
+            } else if appState.analyzeStore.showingPermanentDeleteSheet {
+                Color.black.opacity(0.44)
+                PermanentDeleteConfirmationSheet(
+                    items: appState.analyzeStore.markedItems,
+                    totalBytes: appState.analyzeStore.markedTotalBytes,
+                    totalDisplay: appState.analyzeStore.markedTotalDisplay,
+                    homeDirectory: appState.analyzeStore.pathValidator.homeDirectory,
+                    onCancel: {},
+                    onConfirmPermanentDelete: {}
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.5), radius: 30, x: 0, y: 14)
             } else if appState.analyzeStore.showingReviewSheet {
                 Color.black.opacity(0.42)
                 AnalyzeReviewSheet(
                     store: appState.analyzeStore,
                     onClose: {},
-                    onRequestMoveToTrash: {}
+                    onRequestMoveToTrash: {},
+                    onRequestPermanentDelete: {}
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(

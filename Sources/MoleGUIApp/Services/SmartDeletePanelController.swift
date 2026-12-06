@@ -22,9 +22,14 @@ final class SmartDeletePanelController {
         allowlist: UninstallPathAllowlist,
         coordinator: CompositeTrashCoordinator,
         restorer: TrashRestoring = LiveTrashRestorer(),
+        trashEmptier: TrashEmptying = LiveTrashEmptier(),
+        fallbackTrashBytes: Int64? = nil,
+        fallbackTrashIsApprox: Bool = false,
         autoConfirmDummy: Bool = false,
         onIgnoreApp: @escaping @MainActor (String) -> Void,
         onBeforeUndoRestore: @escaping @MainActor (String, String?) -> Void = { _, _ in },
+        onOpenFullDiskAccessSettings: @escaping @MainActor () -> Void = {},
+        onTrashEmptied: @escaping @MainActor (TrashEmptyResult) -> Void = { _ in },
         onTrashCompleted: @escaping @MainActor (TrashRemovalResult) -> Void
     ) {
         activeCandidate = candidate
@@ -34,6 +39,9 @@ final class SmartDeletePanelController {
             allowlist: allowlist,
             coordinator: coordinator,
             restorer: restorer,
+            trashEmptier: trashEmptier,
+            fallbackTrashBytes: fallbackTrashBytes,
+            fallbackTrashIsApprox: fallbackTrashIsApprox,
             autoConfirmDummy: autoConfirmDummy,
             onLater: { [weak self] in
                 self?.close()
@@ -43,6 +51,8 @@ final class SmartDeletePanelController {
                 self?.close()
             },
             onBeforeUndoRestore: onBeforeUndoRestore,
+            onOpenFullDiskAccessSettings: onOpenFullDiskAccessSettings,
+            onTrashEmptied: onTrashEmptied,
             onTrashCompleted: { result in
                 onTrashCompleted(result)
             }
@@ -144,10 +154,15 @@ struct SmartDeletePanelView: View {
     let allowlist: UninstallPathAllowlist
     let coordinator: CompositeTrashCoordinator
     let restorer: TrashRestoring
+    let trashEmptier: TrashEmptying
+    let fallbackTrashBytes: Int64?
+    let fallbackTrashIsApprox: Bool
     let autoConfirmDummy: Bool
     let onLater: () -> Void
     let onIgnoreApp: (String) -> Void
     let onBeforeUndoRestore: (String, String?) -> Void
+    let onOpenFullDiskAccessSettings: () -> Void
+    let onTrashEmptied: (TrashEmptyResult) -> Void
     let onTrashCompleted: (TrashRemovalResult) -> Void
 
     @State private var selectedFileIDs: Set<String>
@@ -156,6 +171,11 @@ struct SmartDeletePanelView: View {
     @State private var isUndoing = false
     @State private var trashResult: TrashRemovalResult?
     @State private var restoreResult: TrashRestoreResult?
+    @State private var showingEmptyTrashSheet = false
+    @State private var emptyTrashSummary: TrashSummary?
+    @State private var isInspectingTrash = false
+    @State private var isEmptyingTrash = false
+    @State private var trashEmptyResult: TrashEmptyResult?
     @State private var didAutoConfirm = false
 
     init(
@@ -164,10 +184,15 @@ struct SmartDeletePanelView: View {
         allowlist: UninstallPathAllowlist,
         coordinator: CompositeTrashCoordinator,
         restorer: TrashRestoring = LiveTrashRestorer(),
+        trashEmptier: TrashEmptying = LiveTrashEmptier(),
+        fallbackTrashBytes: Int64? = nil,
+        fallbackTrashIsApprox: Bool = false,
         autoConfirmDummy: Bool = false,
         onLater: @escaping () -> Void,
         onIgnoreApp: @escaping (String) -> Void,
         onBeforeUndoRestore: @escaping (String, String?) -> Void = { _, _ in },
+        onOpenFullDiskAccessSettings: @escaping () -> Void = {},
+        onTrashEmptied: @escaping (TrashEmptyResult) -> Void = { _ in },
         onTrashCompleted: @escaping (TrashRemovalResult) -> Void
     ) {
         self.candidate = candidate
@@ -175,10 +200,15 @@ struct SmartDeletePanelView: View {
         self.allowlist = allowlist
         self.coordinator = coordinator
         self.restorer = restorer
+        self.trashEmptier = trashEmptier
+        self.fallbackTrashBytes = fallbackTrashBytes
+        self.fallbackTrashIsApprox = fallbackTrashIsApprox
         self.autoConfirmDummy = autoConfirmDummy
         self.onLater = onLater
         self.onIgnoreApp = onIgnoreApp
         self.onBeforeUndoRestore = onBeforeUndoRestore
+        self.onOpenFullDiskAccessSettings = onOpenFullDiskAccessSettings
+        self.onTrashEmptied = onTrashEmptied
         self.onTrashCompleted = onTrashCompleted
         self._selectedFileIDs = State(initialValue: candidate.report.defaultSelectedIDs)
     }
@@ -271,6 +301,20 @@ struct SmartDeletePanelView: View {
                         .background(RoundedRectangle(cornerRadius: 9).fill(palette.bgCard))
                     }
 
+                    if let emptyRes = trashEmptyResult {
+                        HStack(spacing: 6) {
+                            Image(systemName: emptyRes.isFullSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(emptyRes.isFullSuccess ? palette.safe : palette.review)
+                            Text(emptyRes.summaryToastMessage)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(2)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(palette.bgCard))
+                    }
+
                     MoleScrollContainer {
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(result.itemResults) { item in
@@ -355,7 +399,8 @@ struct SmartDeletePanelView: View {
 
             // Footer: Selection summary / Post-Trash Result Actions
             if let result = trashResult {
-                HStack(alignment: .center, spacing: 10) {
+                let trashWasEmptied = trashEmptyResult?.isFullSuccess == true
+                HStack(alignment: .center, spacing: 8) {
                     Button {
                         let urls = result.trashURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
                         if !urls.isEmpty {
@@ -366,7 +411,7 @@ struct SmartDeletePanelView: View {
                     }
                     .buttonStyle(SecondaryGlassButtonStyle())
                     .fixedSize()
-                    .disabled(!result.canRevealInTrash)
+                    .disabled(!result.canRevealInTrash || trashWasEmptied)
 
                     Button {
                         performUndo(result: result)
@@ -375,7 +420,35 @@ struct SmartDeletePanelView: View {
                     }
                     .buttonStyle(SecondaryGlassButtonStyle())
                     .fixedSize()
-                    .disabled(!result.canUndo || isUndoing || restoreResult?.isFullSuccess == true)
+                    .disabled(!result.canUndo || isUndoing || restoreResult?.isFullSuccess == true || trashWasEmptied)
+
+                    if !result.trashedPaths.isEmpty && restoreResult?.isFullSuccess != true && !trashWasEmptied {
+                        Button {
+                            openEmptyTrashSheet()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "trash.slash")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("清空废纸篓…")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(palette.accentOrange)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.accentOrange.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(palette.accentOrange.opacity(0.38), lineWidth: 1)
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .disabled(isEmptyingTrash)
+                    }
 
                     Spacer(minLength: 6)
 
@@ -438,6 +511,21 @@ struct SmartDeletePanelView: View {
             ConfirmationSheetView(request: request) {
                 executeTrashRemoval()
             }
+            .preferredColorScheme(colorScheme)
+        }
+        .sheet(isPresented: $showingEmptyTrashSheet) {
+            EmptyTrashConfirmationSheet(
+                summary: emptyTrashSummary,
+                isInspecting: isInspectingTrash,
+                isEmptying: isEmptyingTrash,
+                onOpenFullDiskAccessSettings: onOpenFullDiskAccessSettings,
+                onCancel: {
+                    showingEmptyTrashSheet = false
+                },
+                onConfirmEmptyTrash: {
+                    executeEmptyTrash()
+                }
+            )
             .preferredColorScheme(colorScheme)
         }
         .task {
@@ -567,6 +655,34 @@ struct SmartDeletePanelView: View {
             let restored = await restorer.restore(records: result.trashedRecords, allowlist: allowlist)
             restoreResult = restored
             isUndoing = false
+        }
+    }
+
+    private func openEmptyTrashSheet() {
+        guard !isEmptyingTrash else { return }
+        showingEmptyTrashSheet = true
+        isInspectingTrash = true
+        emptyTrashSummary = nil
+        let emptier = self.trashEmptier
+        let fbBytes = fallbackTrashBytes
+        let fbApprox = fallbackTrashIsApprox
+        Task {
+            let summary = await emptier.inspectTrash(fallbackStatusBytes: fbBytes, fallbackIsApprox: fbApprox)
+            emptyTrashSummary = summary
+            isInspectingTrash = false
+        }
+    }
+
+    private func executeEmptyTrash() {
+        guard !isEmptyingTrash else { return }
+        isEmptyingTrash = true
+        let emptier = self.trashEmptier
+        Task {
+            let result = await emptier.emptyTrash()
+            isEmptyingTrash = false
+            showingEmptyTrashSheet = false
+            trashEmptyResult = result
+            onTrashEmptied(result)
         }
     }
 

@@ -441,6 +441,7 @@ final class CleanStore {
 final class AnalyzeStore {
     let runner: MoleRunning
     let trashExecutor: AnalyzeTrashExecuting
+    let permanentDeleteExecutor: AnalyzePermanentDeleting
     let trashRestorer: AnalyzeTrashRestoring
     let pathValidator: AnalyzePathValidator
 
@@ -455,10 +456,13 @@ final class AnalyzeStore {
     var errorMessage: String?
     var cache: [String: AnalyzeSnapshot] = [:]
 
-    // Stage p12: Mark for removal + Review + Move to Trash state
+    // Stage p12 + p13: Mark for removal + Review + Move to Trash / Permanent Delete state
     var markSession: AnalyzeMarkSession = AnalyzeMarkSession()
     var selectedEntry: AnalyzeEntry?
     var showingReviewSheet = false
+    var showingPermanentDeleteSheet = false
+    var activeRemovalMode: AnalyzeRemovalMode = .moveToTrash
+    var trashEmptiedSinceLastRemoval = false
 
     var isRemoving = false
     var isCancellingRemoval = false
@@ -476,11 +480,13 @@ final class AnalyzeStore {
     init(
         runner: MoleRunning,
         trashExecutor: AnalyzeTrashExecuting = LiveAnalyzeTrashExecutor(),
+        permanentDeleteExecutor: AnalyzePermanentDeleting = LiveAnalyzeTrashExecutor(),
         trashRestorer: AnalyzeTrashRestoring = LiveAnalyzeTrashRestorer(),
         pathValidator: AnalyzePathValidator? = nil
     ) {
         self.runner = runner
         self.trashExecutor = trashExecutor
+        self.permanentDeleteExecutor = permanentDeleteExecutor
         self.trashRestorer = trashRestorer
         if let pathValidator {
             self.pathValidator = pathValidator

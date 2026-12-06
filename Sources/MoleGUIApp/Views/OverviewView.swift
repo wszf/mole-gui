@@ -78,9 +78,47 @@ struct OverviewView: View {
                                 diskMetricPill(
                                     label: "废纸篓",
                                     value: status.map { ByteSizeParser.formatDecimal($0.trashSize) } ?? "--",
-                                    dotColor: palette.textSecondary,
+                                    dotColor: (status?.trashSize ?? 0) > 0 ? palette.accentOrange : palette.textSecondary,
                                     palette: palette
                                 )
+                            }
+
+                            // Direct Empty Trash action right where Trash size is displayed (Stage p13)
+                            HStack(spacing: 8) {
+                                Button {
+                                    appState.requestEmptyTrashConfirmation()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "trash.slash")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                        Text(appState.isEmptyingTrash ? "正在清空废纸篓…" : "清空废纸篓…")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle((status?.trashSize ?? 0) > 0 ? palette.accentOrange : palette.textSecondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(
+                                                (status?.trashSize ?? 0) > 0
+                                                    ? palette.accentOrange.opacity(colorScheme == .dark ? 0.14 : 0.10)
+                                                    : palette.bgSubtleSurface
+                                            )
+                                            .overlay(
+                                                Capsule(style: .continuous)
+                                                    .strokeBorder(
+                                                        (status?.trashSize ?? 0) > 0
+                                                            ? palette.accentOrange.opacity(0.35)
+                                                            : palette.cardBorder,
+                                                        lineWidth: 1
+                                                    )
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(appState.isEmptyingTrash)
+                                .help("查看当前废纸篓内容并在确认后永久清空")
                             }
                         }
                         .frame(maxWidth: .infinity)

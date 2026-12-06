@@ -593,6 +593,34 @@ struct UninstallView: View {
                 .fixedSize()
                 .disabled(!result.canUndo || store.isUndoingTrash)
 
+                if !result.trashedPaths.isEmpty {
+                    Button {
+                        appState.requestEmptyTrashConfirmation()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "trash.slash")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("清空废纸篓…")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(palette.accentOrange)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.accentOrange.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(palette.accentOrange.opacity(0.38), lineWidth: 1)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .disabled(appState.isEmptyingTrash)
+                }
+
                 Spacer(minLength: 8)
 
                 Button {
@@ -1381,6 +1409,34 @@ struct UninstallView: View {
                     .buttonStyle(SecondaryGlassButtonStyle())
                     .fixedSize()
                     .disabled(store.isUndoingTrash)
+                }
+
+                if !result.trashedPaths.isEmpty {
+                    Button {
+                        appState.requestEmptyTrashConfirmation()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "trash.slash")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("清空废纸篓…")
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(palette.accentOrange)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.accentOrange.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(palette.accentOrange.opacity(0.38), lineWidth: 1)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .disabled(appState.isEmptyingTrash)
                 }
             }
         }

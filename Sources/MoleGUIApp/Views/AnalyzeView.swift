@@ -162,6 +162,54 @@ struct AnalyzeView: View {
                 .buttonStyle(PrimaryGradientButtonStyle())
                 .disabled(store.isScanning || store.isRemoving)
                 .fixedSize()
+
+                // View options & Trash menu (Stage p13: 「清空废纸篓…」 entry in disk-analysis menu)
+                Menu {
+                    if store.markedCount > 0 {
+                        Button {
+                            store.showingReviewSheet = true
+                        } label: {
+                            Label("查看待删除清单（\(store.markedCount) 项 · \(store.markedTotalDisplay)）", systemImage: "checklist")
+                        }
+                        Button {
+                            store.clearAllMarks()
+                            appState.showToast("已清空全部待删除标记")
+                        } label: {
+                            Label("清空全部标记", systemImage: "xmark.bin")
+                        }
+                        Divider()
+                    }
+
+                    Button {
+                        appState.openTrashInFinder()
+                    } label: {
+                        Label("在访达中打开废纸篓", systemImage: "trash")
+                    }
+
+                    Button(role: .destructive) {
+                        appState.requestEmptyTrashConfirmation()
+                    } label: {
+                        Label("清空废纸篓…", systemImage: "trash.slash")
+                    }
+                    .disabled(appState.isEmptyingTrash)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.bgSubtleSurface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(palette.cardBorder, lineWidth: 1)
+                                )
+                        )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("更多选项（含清空废纸篓）")
             }
             .padding(.horizontal, 26)
             .padding(.top, 22)
@@ -171,10 +219,13 @@ struct AnalyzeView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if store.showsOperationProgressStage, let progress = store.removalProgress {
                         // p8 shared first-class in-progress hero stage
+                        let isPermanent = store.activeRemovalMode == .permanentDelete
                         OperationProgressStage(
-                            title: "正在移至废纸篓",
-                            subtitle: "将把已标记的磁盘项目安全移至系统废纸篓（可随时撤销放回）",
-                            style: .trash,
+                            title: isPermanent ? "正在永久删除" : "正在移至废纸篓",
+                            subtitle: isPermanent
+                                ? "正在逐项复核安全校验并永久删除（不进废纸篓，不可恢复）"
+                                : "将把已标记的磁盘项目安全移至系统废纸篓（可随时撤销放回）",
+                            style: isPermanent ? .permanent : .trash,
                             progress: progress,
                             completion: store.completionTransition,
                             isCancelling: store.isCancellingRemoval,
@@ -188,13 +239,14 @@ struct AnalyzeView: View {
                         // Breadcrumbs + Quick Roots Bar
                         breadcrumbsCard(store: store, palette: palette)
 
-                        // Post-Trash Result Card (p6-style with Reveal in Trash + Undo)
+                        // Post-Removal Result Card (p6/p12 Trash + p13 Permanent Delete & Empty Trash)
                         if let result = store.removalResult {
                             AnalyzeRemovalResultCard(
                                 result: result,
                                 restoreResult: store.restoreResult,
                                 isRestoring: store.isRestoring,
                                 isRefreshingMap: store.isScanning,
+                                trashEmptied: store.trashEmptiedSinceLastRemoval,
                                 onRevealInTrash: {
                                     store.revealLastTrashedInTrash()
                                 },
@@ -208,6 +260,9 @@ struct AnalyzeView: View {
                                             }
                                         }
                                     }
+                                },
+                                onEmptyTrash: {
+                                    appState.requestEmptyTrashConfirmation()
                                 },
                                 onDismiss: {
                                     store.dismissRemovalResult()
@@ -368,8 +423,10 @@ struct AnalyzeView: View {
                 AnalyzeSpaceKeyMonitor(
                     isEnabled: appState.selectedPage == .analyze
                         && !store.showingReviewSheet
+                        && !store.showingPermanentDeleteSheet
                         && !store.showsOperationProgressStage
                         && appState.pendingConfirmation == nil
+                        && !appState.showingEmptyTrashSheet
                 ) {
                     handleSpaceKeyMark()
                 }
@@ -388,6 +445,47 @@ struct AnalyzeView: View {
                 },
                 onRequestMoveToTrash: {
                     presentMoveToTrashConfirmation()
+                },
+                onRequestPermanentDelete: {
+                    presentPermanentDeleteConfirmation()
+                }
+            )
+            .preferredColorScheme(appState.appearance.colorScheme)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { !staticSnapshotMode && appState.launchOptions.screenshotPath == nil && store.showingPermanentDeleteSheet },
+                set: { isPresented in
+                    if !isPresented {
+                        store.showingPermanentDeleteSheet = false
+                        #if DEBUG
+                        appState.debugPermanentDeleteIntercepted = false
+                        #endif
+                    }
+                }
+            )
+        ) {
+            PermanentDeleteConfirmationSheet(
+                items: store.markedItems,
+                totalBytes: store.markedTotalBytes,
+                totalDisplay: store.markedTotalDisplay,
+                homeDirectory: store.pathValidator.homeDirectory,
+                onCancel: {
+                    store.showingPermanentDeleteSheet = false
+                    #if DEBUG
+                    appState.debugPermanentDeleteIntercepted = false
+                    #endif
+                },
+                onConfirmPermanentDelete: {
+                    #if DEBUG
+                    if appState.debugPermanentDeleteIntercepted {
+                        store.showingPermanentDeleteSheet = false
+                        appState.debugPermanentDeleteIntercepted = false
+                        appState.showToast("调试预览模式：已拦截永久删除操作")
+                        return
+                    }
+                    #endif
+                    store.executeConfirmedPermanentDelete()
                 }
             )
             .preferredColorScheme(appState.appearance.colorScheme)
@@ -861,6 +959,15 @@ struct AnalyzeView: View {
             appState.requestConfirmation(request) {
                 store.executeConfirmedMoveToTrash()
             }
+        }
+    }
+
+    private func presentPermanentDeleteConfirmation() {
+        let store = appState.analyzeStore
+        guard !store.markedItems.isEmpty else { return }
+        store.showingReviewSheet = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+            store.showingPermanentDeleteSheet = true
         }
     }
 

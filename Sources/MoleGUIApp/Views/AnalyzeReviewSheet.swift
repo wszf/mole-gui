@@ -10,6 +10,7 @@ struct AnalyzeReviewSheet: View {
 
     let onClose: () -> Void
     let onRequestMoveToTrash: () -> Void
+    let onRequestPermanentDelete: () -> Void
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
@@ -56,7 +57,7 @@ struct AnalyzeReviewSheet: View {
                 Image(systemName: "arrow.uturn.backward.circle.fill")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.accentCyan)
-                Text("以下项目将移至系统废纸篓（可随时撤销还原），不会永久删除；清空废纸篓后才会真正释放磁盘空间。")
+                Text("推荐「移到废纸篓」（可随时撤销还原，清空废纸篓后释放空间）；如确认无需保留，也可选择「永久删除…」直接释放磁盘空间。")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(2)
@@ -143,17 +144,44 @@ struct AnalyzeReviewSheet: View {
                 .fixedSize()
 
                 Button {
+                    onRequestPermanentDelete()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash.slash.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("永久删除…")
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(items.isEmpty ? palette.textMuted : palette.accentOrange)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.accentOrange.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(palette.accentOrange.opacity(0.45), lineWidth: 1)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .disabled(items.isEmpty)
+                .help("跳过废纸篓永久删除所选路径（需要独立二次确认，无法恢复）")
+
+                Button {
                     onRequestMoveToTrash()
                 } label: {
                     Label("移到废纸篓…", systemImage: "trash.fill")
                 }
-                .buttonStyle(DestructiveGradientButtonStyle())
+                .buttonStyle(PrimaryGradientButtonStyle())
                 .fixedSize()
                 .disabled(items.isEmpty)
             }
         }
         .padding(22)
-        .frame(width: 640)
+        .frame(width: 680)
         .background(palette.bgCardElevated)
     }
 

@@ -133,6 +133,9 @@ struct CleanView: View {
                                         Task { await appState.statusStore.refreshOnce() }
                                     }
                                 },
+                                onEmptyTrash: {
+                                    appState.requestEmptyTrashConfirmation()
+                                },
                                 onRescan: {
                                     store.startDryRunScan()
                                 }

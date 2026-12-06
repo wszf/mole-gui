@@ -77,6 +77,20 @@ extension AnalyzeStore {
     func dismissRemovalResult() {
         removalResult = nil
         restoreResult = nil
+        trashEmptiedSinceLastRemoval = false
+    }
+
+    func markTrashEmptied() {
+        if let res = removalResult, !res.isPermanentDelete {
+            trashEmptiedSinceLastRemoval = true
+        }
+    }
+
+    func invalidateAllCacheAndRefreshIfNeeded() {
+        cache.removeAll()
+        if snapshot != nil && !isScanning && !isRemoving {
+            scan(path: currentPath, forceRefresh: true)
+        }
     }
 
     // MARK: - Confirmation Sheet Request
@@ -121,14 +135,25 @@ extension AnalyzeStore {
         )
     }
 
-    // MARK: - Execute Move to Trash (MUST only be called from ConfirmationSheetView confirm action)
+    // MARK: - Execute Move to Trash / Permanent Delete (MUST only be called from confirmed sheet actions)
 
     func executeConfirmedMoveToTrash() {
-        let itemsToTrash = markSession.items
-        guard !itemsToTrash.isEmpty, !isRemoving else { return }
+        executeConfirmedRemoval(mode: .moveToTrash)
+    }
+
+    func executeConfirmedPermanentDelete() {
+        executeConfirmedRemoval(mode: .permanentDelete)
+    }
+
+    private func executeConfirmedRemoval(mode: AnalyzeRemovalMode) {
+        let itemsToRemove = markSession.items
+        guard !itemsToRemove.isEmpty, !isRemoving else { return }
 
         showingReviewSheet = false
+        showingPermanentDeleteSheet = false
         cancelRemovalTasks()
+        activeRemovalMode = mode
+        trashEmptiedSinceLastRemoval = false
         isRemoving = true
         isCancellingRemoval = false
         errorMessage = nil
@@ -136,9 +161,9 @@ extension AnalyzeStore {
         restoreResult = nil
         completionTransition = nil
 
-        let totalBytes = itemsToTrash.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes) }
+        let totalBytes = itemsToRemove.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes) }
         let validator = self.pathValidator
-        let executor = self.trashExecutor
+        let isPermanent = (mode == .permanentDelete)
 
         let itemDelayMS: Int = {
             #if DEBUG
@@ -148,17 +173,17 @@ extension AnalyzeStore {
             #endif
         }()
 
-        let first = itemsToTrash.first
+        let first = itemsToRemove.first
         removalProgress = CleanExecutionProgress(
             completed: 0,
-            total: itemsToTrash.count,
+            total: itemsToRemove.count,
             processedBytes: 0,
             totalBytes: totalBytes,
             currentPath: first?.displayPath(homeDirectory: validator.homeDirectory) ?? "",
             currentDisplayName: first?.name ?? "",
             currentItemBytes: first?.sizeBytes,
             currentSection: "磁盘分析",
-            phaseLabel: "正在移至废纸篓（可恢复）",
+            phaseLabel: isPermanent ? "正在永久删除（不可恢复）" : "正在移至废纸篓（可恢复）",
             elapsed: 0,
             currentItemStartedAt: Date(),
             isHeartbeat: false,
@@ -166,12 +191,23 @@ extension AnalyzeStore {
             recentCompletedPaths: []
         )
 
-        let handle = executor.startMoveToTrash(
-            items: itemsToTrash,
-            validator: validator,
-            itemDelayMilliseconds: itemDelayMS,
-            heartbeatIntervalMilliseconds: 200
-        )
+        let handle: AnalyzeRemovalHandle
+        switch mode {
+        case .moveToTrash:
+            handle = trashExecutor.startMoveToTrash(
+                items: itemsToRemove,
+                validator: validator,
+                itemDelayMilliseconds: itemDelayMS,
+                heartbeatIntervalMilliseconds: 200
+            )
+        case .permanentDelete:
+            handle = permanentDeleteExecutor.startPermanentDelete(
+                items: itemsToRemove,
+                validator: validator,
+                itemDelayMilliseconds: itemDelayMS,
+                heartbeatIntervalMilliseconds: 200
+            )
+        }
         activeRemovalHandle = handle
 
         // Single MainActor consumer task — never nests per-item Tasks.
@@ -206,10 +242,23 @@ extension AnalyzeStore {
             store.activeRemovalHandle = nil
 
             let prevBytes = store.removalProgress?.processedBytes ?? 0
-            let finalTotal = store.removalProgress?.total ?? itemsToTrash.count
+            let finalTotal = store.removalProgress?.total ?? itemsToRemove.count
             let finalTotalBytes = store.removalProgress?.totalBytes ?? totalBytes
             let finalElapsed = store.removalProgress?.elapsed ?? 0
             let finalRecent = store.removalProgress?.recentCompletedPaths ?? []
+
+            let donePhaseLabel: String
+            let doneTitle: String
+            let doneSubtitle: String
+            if isPermanent {
+                donePhaseLabel = result.wasCancelled ? "已取消 · 已永久删除 \(result.movedCount) 项" : "永久删除完成"
+                doneTitle = result.wasCancelled ? "已取消 · 已删除 \(result.movedCount) 项" : "已永久删除"
+                doneSubtitle = "已释放 \(result.movedBytesText) · 永久删除，不可撤销"
+            } else {
+                donePhaseLabel = result.wasCancelled ? "已取消 · 已移入 \(result.movedCount) 项" : "已移至废纸篓"
+                doneTitle = result.wasCancelled ? "已取消 · 已移入 \(result.movedCount) 项" : "已移入废纸篓"
+                doneSubtitle = "已处理 \(result.movedCount) 项 · 可随时从废纸篓撤销还原"
+            }
 
             store.removalProgress = CleanExecutionProgress(
                 completed: result.wasCancelled ? result.movedCount : finalTotal,
@@ -219,7 +268,7 @@ extension AnalyzeStore {
                 currentPath: "",
                 currentDisplayName: result.wasCancelled ? "已安全停止" : "已完成",
                 currentSection: "磁盘分析",
-                phaseLabel: result.wasCancelled ? "已取消 · 已移入 \(result.movedCount) 项" : "已移至废纸篓",
+                phaseLabel: donePhaseLabel,
                 elapsed: finalElapsed,
                 isHeartbeat: false,
                 isIndeterminate: false,
@@ -233,9 +282,9 @@ extension AnalyzeStore {
                     itemCount: result.movedCount,
                     wasCancelled: result.wasCancelled,
                     hasFailures: !result.failed.isEmpty,
-                    style: .trash,
-                    title: result.wasCancelled ? "已取消 · 已移入 \(result.movedCount) 项" : "已移入废纸篓",
-                    subtitle: "已处理 \(result.movedCount) 项 · 可随时从废纸篓撤销还原"
+                    style: isPermanent ? .permanent : .trash,
+                    title: doneTitle,
+                    subtitle: doneSubtitle
                 )
                 try? await Task.sleep(for: .milliseconds(750))
             }
