@@ -106,7 +106,7 @@ public final class DiskIndexDatabase: @unchecked Sendable {
     public static let ownPartialFlagBit: Int64 = 1 << 8
 
     public let databaseURL: URL
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
     private var db: OpaquePointer?
 
     // Cached prepared statements for hot paths (finalized on close/deinit)
@@ -644,7 +644,7 @@ public final class DiskIndexDatabase: @unchecked Sendable {
     /// Replaces all direct non-directory file rows and aggregate buckets of `dirID`.
     public func replaceDirectFilesAndAggregates(
         forDirID dirID: Int64,
-        files: [(name: String, flags: Int64, device: UInt64, inode: UInt64, allocated: Int64, apparent: Int64)],
+        files: [(id: Int64?, name: String, flags: Int64, device: UInt64, inode: UInt64, allocated: Int64, apparent: Int64)],
         aggregates: [DiskIndexAggregateBucket]
     ) throws {
         lock.lock()
@@ -668,7 +668,7 @@ public final class DiskIndexDatabase: @unchecked Sendable {
 
         for f in files {
             _ = try insertNodeUnlocked(
-                explicitID: nil,
+                explicitID: f.id,
                 parent: dirID,
                 name: f.name,
                 flags: f.flags,

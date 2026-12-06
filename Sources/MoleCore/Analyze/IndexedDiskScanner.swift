@@ -300,6 +300,7 @@ public struct IndexedDiskScanner: Sendable {
     }
 
     private struct PreparedFileRow: Sendable {
+        let id: Int64?
         let name: String
         let flags: Int64
         let device: UInt64
@@ -705,7 +706,7 @@ public struct IndexedDiskScanner: Sendable {
                             if !item.storedFiles.isEmpty || !item.aggregates.isEmpty {
                                 try db.replaceDirectFilesAndAggregates(
                                     forDirID: item.dirID,
-                                    files: item.storedFiles.map { ($0.name, $0.flags, $0.device, $0.inode, $0.allocated, $0.apparent) },
+                                    files: item.storedFiles.map { ($0.id, $0.name, $0.flags, $0.device, $0.inode, $0.allocated, $0.apparent) },
                                     aggregates: item.aggregates
                                 )
                             }
@@ -1601,20 +1602,24 @@ public struct IndexedDiskScanner: Sendable {
                 dirFlags |= DiskIndexDatabase.ownPartialFlagBit
             }
 
-            // Atomically reserve sequential IDs for child dirs & update progress counters
+            // Atomically reserve sequential IDs for BOTH child dirs AND stored files (guarantees zero ID collisions!)
             let fileCountDelta = Int64(rawFiles.count)
             let skippedCloudDelta = localSkippedCloud
             let hardLinkDupesDelta = localHardLinkDupes
             let unreadableDelta = localUnreadableDelta
             let immutableUnreadable = localUnreadable
             let immutableChildDirs = childDirs
+            let unnumberedStoredFiles = storedFiles
 
-            let (stubs, enqueueList, cappedUnreadable, prog): (
+            let (numberedStoredFiles, stubs, enqueueList, cappedUnreadable, prog): (
+                [PreparedFileRow],
                 [PreparedSubdirStub],
                 [(Int64, String, RawDirEntry)],
                 [UnreadableScanPath],
                 NativeDiskScanProgress?
             ) = countersLock.withLock { c in
+                var localFiles: [PreparedFileRow] = []
+                localFiles.reserveCapacity(unnumberedStoredFiles.count)
                 var localStubs: [PreparedSubdirStub] = []
                 localStubs.reserveCapacity(immutableChildDirs.count)
                 var localEnqueue: [(Int64, String, RawDirEntry)] = []
@@ -1637,6 +1642,22 @@ public struct IndexedDiskScanner: Sendable {
                     }
                 }
 
+                for f in unnumberedStoredFiles {
+                    let fileID = c.nextNodeID
+                    c.nextNodeID += 1
+                    localFiles.append(
+                        PreparedFileRow(
+                            id: fileID,
+                            name: f.name,
+                            flags: f.flags,
+                            device: f.device,
+                            inode: f.inode,
+                            allocated: f.allocated,
+                            apparent: f.apparent
+                        )
+                    )
+                }
+
                 for (entry, cPath, isDataless) in immutableChildDirs {
                     let childID = c.nextNodeID
                     c.nextNodeID += 1
@@ -1654,7 +1675,7 @@ public struct IndexedDiskScanner: Sendable {
                 }
 
                 let p = maybeBuildProgress(&c, rootPath: rootPath, startTime: startTime, interval: progressIntervalSec, isWholeVolume: isWholeVolume)
-                return (localStubs, localEnqueue, localCapped, p)
+                return (localFiles, localStubs, localEnqueue, localCapped, p)
             }
 
             let write = PreparedDirectoryWrite(
@@ -1665,7 +1686,7 @@ public struct IndexedDiskScanner: Sendable {
                 dirInode: dirStat.inode,
                 dirMtimeSec: dirStat.mtimeSec,
                 dirMtimeNsec: dirStat.mtimeNsec,
-                storedFiles: storedFiles,
+                storedFiles: numberedStoredFiles,
                 aggregates: aggregates,
                 subdirs: stubs,
                 unreadableEntries: cappedUnreadable
@@ -1771,6 +1792,7 @@ public struct IndexedDiskScanner: Sendable {
                 )
                 stored.append(
                     PreparedFileRow(
+                        id: nil,
                         name: item.entry.name,
                         flags: flags,
                         device: item.isHardLink ? item.entry.device : 0,
@@ -2110,7 +2132,7 @@ public struct IndexedDiskScanner: Sendable {
             let (storedFiles, aggregates, _, _) = compactDirectFiles(rawFiles, policy: policy)
             try db.replaceDirectFilesAndAggregates(
                 forDirID: dirID,
-                files: storedFiles.map { ($0.name, $0.flags, $0.device, $0.inode, $0.allocated, $0.apparent) },
+                files: storedFiles.map { (nil, $0.name, $0.flags, $0.device, $0.inode, $0.allocated, $0.apparent) },
                 aggregates: aggregates
             )
 
