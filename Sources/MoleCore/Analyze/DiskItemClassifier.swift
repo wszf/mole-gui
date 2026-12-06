@@ -388,17 +388,36 @@ public enum DiskItemClassifier: Sendable {
         }
 
         let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedPath = trimmedPath.isEmpty ? "" : NativeDiskScanTree.normalizePath(trimmedPath)
+        let normalizedPath: String
+        if trimmedPath.isEmpty {
+            normalizedPath = ""
+        } else if trimmedPath.hasPrefix("/") && !trimmedPath.contains("/..") && !trimmedPath.contains("/./") && !trimmedPath.contains("//") && !trimmedPath.hasPrefix("/private/var/") && !trimmedPath.hasPrefix("/private/tmp/") && !trimmedPath.hasPrefix("/private/etc/") {
+            normalizedPath = (trimmedPath.count > 1 && trimmedPath.hasSuffix("/")) ? String(trimmedPath.dropLast()) : trimmedPath
+        } else {
+            normalizedPath = NativeDiskScanTree.normalizePath(trimmedPath)
+        }
         let lowerPath = normalizedPath.lowercased()
         let components = lowerPath.split(separator: "/").map(String.init)
 
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveName = trimmedName.isEmpty
-            ? (normalizedPath.isEmpty ? "" : (normalizedPath as NSString).lastPathComponent)
-            : trimmedName
+        let effectiveName: String
+        if !trimmedName.isEmpty {
+            effectiveName = trimmedName
+        } else if normalizedPath.isEmpty || normalizedPath == "/" {
+            effectiveName = normalizedPath
+        } else if let slash = normalizedPath.lastIndex(of: "/") {
+            effectiveName = String(normalizedPath[normalizedPath.index(after: slash)...])
+        } else {
+            effectiveName = normalizedPath
+        }
         let lowerName = effectiveName.lowercased()
-        let ext = (effectiveName as NSString).pathExtension.lowercased()
-        let lowerHints = Set(directChildNames.map { $0.lowercased() })
+        let ext: String = {
+            guard let dot = lowerName.lastIndex(of: "."), dot != lowerName.startIndex else { return "" }
+            let after = lowerName.index(after: dot)
+            guard after < lowerName.endIndex else { return "" }
+            return String(lowerName[after...])
+        }()
+        let lowerHints = directChildNames.isEmpty ? Set<String>() : Set(directChildNames.map { $0.lowercased() })
 
         // 1. Git objects (.git directory, anything inside .git/*, bare *.git repos)
         if lowerName == ".git" || components.contains(".git") {

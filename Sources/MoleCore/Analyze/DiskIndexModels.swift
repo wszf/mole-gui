@@ -19,8 +19,8 @@ public struct DiskIndexCompactionPolicy: Sendable, Equatable {
 
     public init(
         minFileBytes: Int64 = 512 * 1024,
-        topFilesPerDirectory: Int = 24,
-        topApparentFilesPerDirectory: Int = 8
+        topFilesPerDirectory: Int = 10,
+        topApparentFilesPerDirectory: Int = 4
     ) {
         self.minFileBytes = max(0, minFileBytes)
         self.topFilesPerDirectory = max(0, topFilesPerDirectory)
@@ -28,14 +28,14 @@ public struct DiskIndexCompactionPolicy: Sendable, Equatable {
     }
 
     /// Balanced default for near-full macOS disks: stores every directory,
-    /// every file >= 512 KiB, and top 24 smaller files per directory; aggregates the rest.
+    /// every file >= 512 KiB, and top 10 smaller files per directory; aggregates the rest.
     public static let standard = DiskIndexCompactionPolicy()
 
     /// Extra-compact policy suitable for whole-volume (`/`) indexes.
     public static let wholeVolume = DiskIndexCompactionPolicy(
         minFileBytes: 1024 * 1024,
-        topFilesPerDirectory: 16,
-        topApparentFilesPerDirectory: 4
+        topFilesPerDirectory: 6,
+        topApparentFilesPerDirectory: 2
     )
 
     /// Stores every file individually (useful for small tests or baseline comparisons).
@@ -459,15 +459,51 @@ public enum WholeVolumeScanPolicy: Sendable {
     }
 
     /// Normalizes FSEvents paths when watching `/` so `/System/Volumes/Data/Users/...`
-    /// maps cleanly to `/Users/...` (matching the canonical `/` index tree).
+    /// maps cleanly to `/Users/...` and macOS symlinked aliases (`/var/...`, `/tmp/...`, `/etc/...`)
+    /// map back to their real directory paths (`/private/var/...`, `/private/tmp/...`, `/private/etc/...`)
+    /// matching the canonical `/` index tree.
     public static func normalizeFSEventPath(_ rawPath: String, forScanRoot rawRoot: String) -> String {
-        let norm = NativeDiskScanTree.normalizePath(rawPath)
-        let root = NativeDiskScanTree.normalizePath(rawRoot)
-        if root == "/" && norm.hasPrefix("/System/Volumes/Data/") {
-            let stripped = String(norm.dropFirst("/System/Volumes/Data".count))
-            return stripped.isEmpty ? "/" : stripped
+        var cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.count > 1 && cleaned.hasSuffix("/") {
+            cleaned.removeLast()
         }
-        return norm
+        if cleaned.isEmpty { cleaned = "/" }
+
+        let root = NativeDiskScanTree.normalizePath(rawRoot)
+        if root == "/" {
+            if cleaned.hasPrefix("/System/Volumes/Data/") {
+                let stripped = String(cleaned.dropFirst("/System/Volumes/Data".count))
+                cleaned = stripped.isEmpty ? "/" : stripped
+            } else if cleaned == "/System/Volumes/Data" {
+                cleaned = "/"
+            }
+            if cleaned == "/var" || cleaned.hasPrefix("/var/") {
+                cleaned = "/private" + cleaned
+            } else if cleaned == "/tmp" || cleaned.hasPrefix("/tmp/") {
+                cleaned = "/private" + cleaned
+            } else if cleaned == "/etc" || cleaned.hasPrefix("/etc/") {
+                cleaned = "/private" + cleaned
+            }
+            return cleaned
+        }
+        return NativeDiskScanTree.normalizePath(cleaned)
+    }
+
+    /// Returns `true` if `candidatePath` or any of its ancestors should be skipped for `scanRoot`.
+    public static func shouldSkipPathOrAncestor(_ rawCandidate: String, scanRoot rawRoot: String) -> Bool {
+        var cursor = rawCandidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cursor.count > 1 && cursor.hasSuffix("/") { cursor.removeLast() }
+        if cursor.isEmpty { return false }
+        let root = NativeDiskScanTree.normalizePath(rawRoot)
+        while true {
+            if shouldSkipDirectory(path: cursor, scanRoot: root) {
+                return true
+            }
+            if cursor == "/" || cursor == root { break }
+            guard let slash = cursor.lastIndex(of: "/") else { break }
+            cursor = slash == cursor.startIndex ? "/" : String(cursor[..<slash])
+        }
+        return false
     }
 }
 

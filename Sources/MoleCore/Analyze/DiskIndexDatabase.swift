@@ -112,6 +112,7 @@ public final class DiskIndexDatabase: @unchecked Sendable {
     // Cached prepared statements for hot paths (finalized on close/deinit)
     private var stmtInsertNode: OpaquePointer?
     private var stmtInsertNodeAuto: OpaquePointer?
+    private var stmtUpdateDirMeta: OpaquePointer?
     private var stmtUpsertAggregate: OpaquePointer?
     private var stmtDeleteDirDirectFiles: OpaquePointer?
     private var stmtDeleteDirAggregates: OpaquePointer?
@@ -251,7 +252,7 @@ public final class DiskIndexDatabase: @unchecked Sendable {
 
     private func finalizeCachedStatementsUnlocked() {
         let stmts: [OpaquePointer?] = [
-            stmtInsertNode, stmtInsertNodeAuto, stmtUpsertAggregate,
+            stmtInsertNode, stmtInsertNodeAuto, stmtUpdateDirMeta, stmtUpsertAggregate,
             stmtDeleteDirDirectFiles, stmtDeleteDirAggregates,
             stmtChildSums, stmtAggSums, stmtUpdateDirRollup,
             stmtLookupChild, stmtSelectNodeByID, stmtInsertHardLink, stmtInsertUnreadable,
@@ -261,6 +262,7 @@ public final class DiskIndexDatabase: @unchecked Sendable {
         }
         stmtInsertNode = nil
         stmtInsertNodeAuto = nil
+        stmtUpdateDirMeta = nil
         stmtUpsertAggregate = nil
         stmtDeleteDirDirectFiles = nil
         stmtDeleteDirAggregates = nil
@@ -404,6 +406,9 @@ public final class DiskIndexDatabase: @unchecked Sendable {
         defer { lock.unlock() }
         guard let db else { return }
 
+        // Finalize all cached statements first so nothing holds a WAL read mark during TRUNCATE.
+        finalizeCachedStatementsUnlocked()
+
         var logFrames: Int32 = 0
         var ckptFrames: Int32 = 0
         _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, &logFrames, &ckptFrames)
@@ -415,7 +420,6 @@ public final class DiskIndexDatabase: @unchecked Sendable {
             || (pageCount > 100 && freelistCount * 5 >= pageCount)
 
         if shouldVacuum {
-            finalizeCachedStatementsUnlocked()
             try execUnlocked("VACUUM;")
             _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, &logFrames, &ckptFrames)
         }
@@ -626,10 +630,12 @@ public final class DiskIndexDatabase: @unchecked Sendable {
     ) throws {
         lock.lock()
         defer { lock.unlock() }
-        let stmt = try prepareUnlocked(
-            "UPDATE nodes SET flags = ?2, dev = ?3, ino = ?4, mtime_sec = ?5, mtime_nsec = ?6 WHERE id = ?1;"
+        let stmt = try cachedStatement(
+            &stmtUpdateDirMeta,
+            sql: "UPDATE nodes SET flags = ?2, dev = ?3, ino = ?4, mtime_sec = ?5, mtime_nsec = ?6 WHERE id = ?1;"
         )
-        defer { sqlite3_finalize(stmt) }
+        sqlite3_reset(stmt)
+        sqlite3_clear_bindings(stmt)
         sqlite3_bind_int64(stmt, 1, id)
         sqlite3_bind_int64(stmt, 2, flags)
         sqlite3_bind_int64(stmt, 3, Int64(bitPattern: device))
@@ -639,6 +645,17 @@ public final class DiskIndexDatabase: @unchecked Sendable {
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw lastErrorUnlocked()
         }
+    }
+
+    /// Fast-path insert for brand-new full scans where `dirID` has no prior files or aggregates.
+    public func insertDirectFilesAndAggregatesFresh(
+        forDirID dirID: Int64,
+        files: [(id: Int64?, name: String, flags: Int64, device: UInt64, inode: UInt64, allocated: Int64, apparent: Int64)],
+        aggregates: [DiskIndexAggregateBucket]
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try insertDirectFilesAndAggregatesBodyUnlocked(forDirID: dirID, files: files, aggregates: aggregates)
     }
 
     /// Replaces all direct non-directory file rows and aggregate buckets of `dirID`.
@@ -666,6 +683,14 @@ public final class DiskIndexDatabase: @unchecked Sendable {
         sqlite3_bind_int64(delAggs, 1, dirID)
         guard sqlite3_step(delAggs) == SQLITE_DONE else { throw lastErrorUnlocked() }
 
+        try insertDirectFilesAndAggregatesBodyUnlocked(forDirID: dirID, files: files, aggregates: aggregates)
+    }
+
+    private func insertDirectFilesAndAggregatesBodyUnlocked(
+        forDirID dirID: Int64,
+        files: [(id: Int64?, name: String, flags: Int64, device: UInt64, inode: UInt64, allocated: Int64, apparent: Int64)],
+        aggregates: [DiskIndexAggregateBucket]
+    ) throws {
         for f in files {
             _ = try insertNodeUnlocked(
                 explicitID: f.id,
@@ -951,8 +976,13 @@ public final class DiskIndexDatabase: @unchecked Sendable {
     }
 
     private func nodeIDUnlocked(forPath rawPath: String, rootPath rawRoot: String) throws -> Int64? {
-        let norm = NativeDiskScanTree.normalizePath(rawPath)
         let normRoot = NativeDiskScanTree.normalizePath(rawRoot)
+        let norm: String = {
+            if normRoot == "/" {
+                return WholeVolumeScanPolicy.normalizeFSEventPath(rawPath, forScanRoot: "/")
+            }
+            return NativeDiskScanTree.normalizePath(rawPath)
+        }()
         if norm == normRoot {
             return (try selectNodeByIDUnlocked(0)) != nil ? 0 : nil
         }

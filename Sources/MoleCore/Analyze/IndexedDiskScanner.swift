@@ -634,7 +634,7 @@ public struct IndexedDiskScanner: Sendable {
         ))
         let hardLinkLock = OSAllocatedUnfairLock(initialState: Set<FileIdentity>())
         let workQueue = FullWorkQueue(isCancelled: isCancelled)
-        let writeChannel = BoundedWriteChannel(capacity: 384, isCancelled: isCancelled)
+        let writeChannel = BoundedWriteChannel(capacity: 128, isCancelled: isCancelled)
 
         progressContinuation.yield(
             NativeDiskScanProgress(
@@ -692,54 +692,56 @@ public struct IndexedDiskScanner: Sendable {
             defer { writerGroup.leave() }
             while let batch = writeChannel.drainBatch(maxCount: 256) {
                 if isCancelled() { break }
-                do {
-                    try db.withTransaction {
-                        for item in batch {
-                            try db.updateDirectoryMetadata(
-                                id: item.dirID,
-                                flags: item.dirFlags,
-                                device: item.dirDevice,
-                                inode: item.dirInode,
-                                mtimeSec: item.dirMtimeSec,
-                                mtimeNsec: item.dirMtimeNsec
-                            )
-                            if !item.storedFiles.isEmpty || !item.aggregates.isEmpty {
-                                try db.replaceDirectFilesAndAggregates(
-                                    forDirID: item.dirID,
-                                    files: item.storedFiles.map { ($0.id, $0.name, $0.flags, $0.device, $0.inode, $0.allocated, $0.apparent) },
-                                    aggregates: item.aggregates
+                autoreleasepool {
+                    do {
+                        try db.withTransaction {
+                            for item in batch {
+                                try db.updateDirectoryMetadata(
+                                    id: item.dirID,
+                                    flags: item.dirFlags,
+                                    device: item.dirDevice,
+                                    inode: item.dirInode,
+                                    mtimeSec: item.dirMtimeSec,
+                                    mtimeNsec: item.dirMtimeNsec
                                 )
-                            }
-                            for sub in item.subdirs {
-                                let subCategory = DiskItemClassifier.classify(path: sub.path, name: sub.name, isDir: true)
-                                let subFlags = DiskIndexNodeFlags.encode(
-                                    isDir: true,
-                                    scanStatus: sub.isDataless ? .unavailable : .complete,
-                                    category: subCategory
-                                )
-                                _ = try db.insertNode(
-                                    explicitID: sub.id,
-                                    parent: item.dirID,
-                                    name: sub.name,
-                                    flags: subFlags,
-                                    device: sub.entry.device,
-                                    inode: sub.entry.inode,
-                                    mtimeSec: sub.entry.mtimeSec,
-                                    mtimeNsec: sub.entry.mtimeNsec,
-                                    allocatedBytes: 0,
-                                    apparentBytes: 0,
-                                    fileCount: 0
-                                )
-                            }
-                            if !item.unreadableEntries.isEmpty {
-                                try db.insertUnreadablePaths(item.unreadableEntries)
+                                if !item.storedFiles.isEmpty || !item.aggregates.isEmpty {
+                                    try db.insertDirectFilesAndAggregatesFresh(
+                                        forDirID: item.dirID,
+                                        files: item.storedFiles.map { ($0.id, $0.name, $0.flags, $0.device, $0.inode, $0.allocated, $0.apparent) },
+                                        aggregates: item.aggregates
+                                    )
+                                }
+                                for sub in item.subdirs {
+                                    let subCategory = DiskItemClassifier.classify(path: sub.path, name: sub.name, isDir: true)
+                                    let subFlags = DiskIndexNodeFlags.encode(
+                                        isDir: true,
+                                        scanStatus: sub.isDataless ? .unavailable : .complete,
+                                        category: subCategory
+                                    )
+                                    _ = try db.insertNode(
+                                        explicitID: sub.id,
+                                        parent: item.dirID,
+                                        name: sub.name,
+                                        flags: subFlags,
+                                        device: sub.entry.device,
+                                        inode: sub.entry.inode,
+                                        mtimeSec: sub.entry.mtimeSec,
+                                        mtimeNsec: sub.entry.mtimeNsec,
+                                        allocatedBytes: 0,
+                                        apparentBytes: 0,
+                                        fileCount: 0
+                                    )
+                                }
+                                if !item.unreadableEntries.isEmpty {
+                                    try db.insertUnreadablePaths(item.unreadableEntries)
+                                }
                             }
                         }
+                    } catch {
+                        writeChannel.recordWriterError(error)
                     }
-                } catch {
-                    writeChannel.recordWriterError(error)
-                    break
                 }
+                if writeChannel.errorIfAny() != nil { break }
             }
         }
 
@@ -765,41 +767,49 @@ public struct IndexedDiskScanner: Sendable {
                         break
                     }
 
-                    let readResult = reader.readDirectory(
-                        at: dirPath,
-                        useBulkAPI: options.useBulkAPI,
-                        buffer: buffer,
-                        shouldCancel: isCancelled
-                    )
+                    let subdirsToPush: [(Int64, String, RawDirEntry)] = autoreleasepool {
+                        let readResult = reader.readDirectory(
+                            at: dirPath,
+                            useBulkAPI: options.useBulkAPI,
+                            buffer: buffer,
+                            shouldCancel: isCancelled
+                        )
+
+                        if isCancelled() {
+                            return []
+                        }
+
+                        let prepared = Self.prepareDirectoryWrite(
+                            dirID: dirID,
+                            dirPath: dirPath,
+                            dirStat: dirStat,
+                            readResult: readResult,
+                            rootPath: normRoot,
+                            rootDevice: rootDevice,
+                            policy: options.compactionPolicy,
+                            maxReportedUnreadable: options.maxReportedUnreadablePaths,
+                            countersLock: countersLock,
+                            hardLinkLock: hardLinkLock,
+                            startTime: startTime,
+                            progressIntervalSec: progressIntervalSec,
+                            isWholeVolume: isWholeVolume
+                        )
+
+                        writeChannel.push(prepared.write)
+
+                        if let prog = prepared.progressToEmit {
+                            progressContinuation.yield(prog)
+                        }
+
+                        return prepared.subdirsToEnqueue
+                    }
 
                     if isCancelled() {
                         workQueue.finishDirectory(pushing: [])
                         break
                     }
 
-                    let prepared = Self.prepareDirectoryWrite(
-                        dirID: dirID,
-                        dirPath: dirPath,
-                        dirStat: dirStat,
-                        readResult: readResult,
-                        rootPath: normRoot,
-                        rootDevice: rootDevice,
-                        policy: options.compactionPolicy,
-                        maxReportedUnreadable: options.maxReportedUnreadablePaths,
-                        countersLock: countersLock,
-                        hardLinkLock: hardLinkLock,
-                        startTime: startTime,
-                        progressIntervalSec: progressIntervalSec,
-                        isWholeVolume: isWholeVolume
-                    )
-
-                    writeChannel.push(prepared.write)
-
-                    if let prog = prepared.progressToEmit {
-                        progressContinuation.yield(prog)
-                    }
-
-                    workQueue.finishDirectory(pushing: prepared.subdirsToEnqueue)
+                    workQueue.finishDirectory(pushing: subdirsToPush)
                 }
             }
         }
@@ -1011,10 +1021,10 @@ public struct IndexedDiskScanner: Sendable {
     ) throws -> DiskIndexScanSummary {
         // Filter changed paths to those strictly inside `normRoot` and not excluded by WholeVolumeScanPolicy
         let validChanged = replay.changedDirectories.filter { p in
-            path(p, isInsideOrEqual: normRoot) && !WholeVolumeScanPolicy.shouldSkipDirectory(path: p, scanRoot: normRoot)
+            path(p, isInsideOrEqual: normRoot) && !WholeVolumeScanPolicy.shouldSkipPathOrAncestor(p, scanRoot: normRoot)
         }
         let validSubtrees = replay.mustScanSubtrees.filter { p in
-            path(p, isInsideOrEqual: normRoot) && !WholeVolumeScanPolicy.shouldSkipDirectory(path: p, scanRoot: normRoot)
+            path(p, isInsideOrEqual: normRoot) && !WholeVolumeScanPolicy.shouldSkipPathOrAncestor(p, scanRoot: normRoot)
         }
 
         // Zero changes since last scan -> instant O(1) reuse!
@@ -1063,21 +1073,46 @@ public struct IndexedDiskScanner: Sendable {
             // 1. Subtree rescans (`MustScanSubDirs` / `RootChanged`)
             for subtreePath in validSubtrees.sorted() {
                 if isCancelled() { throw CancellationError() }
-                let (anchorID, anchorPath) = try nearestExistingDirectory(for: subtreePath, rootPath: normRoot, db: db)
-                let count = try rescanSubtreeRecursivelyInTransaction(
-                    db: db,
-                    dirID: anchorID,
-                    dirPath: anchorPath,
-                    rootPath: normRoot,
-                    rootDevice: existingMeta.rootDevice,
-                    policy: options.compactionPolicy,
-                    reader: reader,
-                    buffer: buffer,
-                    seenHardLinks: &seenHardLinks,
-                    dirtyDirIDs: &dirtyDirIDs,
-                    isCancelled: isCancelled
-                )
-                rescannedDirs += count
+                if let exactID = try db.nodeID(forPath: subtreePath, rootPath: normRoot) {
+                    let count = try rescanSubtreeRecursivelyInTransaction(
+                        db: db,
+                        dirID: exactID,
+                        dirPath: subtreePath,
+                        rootPath: normRoot,
+                        rootDevice: existingMeta.rootDevice,
+                        policy: options.compactionPolicy,
+                        reader: reader,
+                        buffer: buffer,
+                        seenHardLinks: &seenHardLinks,
+                        dirtyDirIDs: &dirtyDirIDs,
+                        isCancelled: isCancelled
+                    )
+                    rescannedDirs += count
+                } else {
+                    let (anchorID, anchorPath) = try nearestExistingDirectory(for: subtreePath, rootPath: normRoot, db: db)
+                    if let anchorRow = try db.node(byID: anchorID),
+                       anchorRow.scanStatus != .unavailable,
+                       case .success(let aStat) = reader.lstatEntry(at: anchorPath),
+                       aStat.kind == .directory,
+                       aStat.device == existingMeta.rootDevice {
+                        try rescanDirectoryDirectInTransaction(
+                            db: db,
+                            dirID: anchorID,
+                            dirPath: anchorPath,
+                            dirStat: aStat,
+                            rootPath: normRoot,
+                            rootDevice: existingMeta.rootDevice,
+                            policy: options.compactionPolicy,
+                            reader: reader,
+                            buffer: buffer,
+                            seenHardLinks: &seenHardLinks,
+                            recursiveNewSubdirs: true,
+                            dirtyDirIDs: &dirtyDirIDs
+                        )
+                        dirtyDirIDs.insert(anchorID)
+                        rescannedDirs += 1
+                    }
+                }
             }
 
             // 2. Targeted single-directory updates (plus recursive scan of any newly added subdirs)
@@ -1140,22 +1175,32 @@ public struct IndexedDiskScanner: Sendable {
                         dirtyDirIDs.insert(dirID)
                         rescannedDirs += 1
                     } else {
-                        // Newly created directory whose ancestors aren't yet in DB -> rescan from nearest existing ancestor
+                        // Newly created directory whose ancestors aren't yet in DB:
+                        // Refresh ONLY the nearest existing readable ancestor's direct entries (recursively scanning
+                        // ONLY newly created subdirs, never re-walking existing unchanged siblings!).
                         let (anchorID, anchorPath) = try nearestExistingDirectory(for: changedPath, rootPath: normRoot, db: db)
-                        let count = try rescanSubtreeRecursivelyInTransaction(
-                            db: db,
-                            dirID: anchorID,
-                            dirPath: anchorPath,
-                            rootPath: normRoot,
-                            rootDevice: existingMeta.rootDevice,
-                            policy: options.compactionPolicy,
-                            reader: reader,
-                            buffer: buffer,
-                            seenHardLinks: &seenHardLinks,
-                            dirtyDirIDs: &dirtyDirIDs,
-                            isCancelled: isCancelled
-                        )
-                        rescannedDirs += count
+                        if let anchorRow = try db.node(byID: anchorID),
+                           anchorRow.scanStatus != .unavailable,
+                           case .success(let aStat) = reader.lstatEntry(at: anchorPath),
+                           aStat.kind == .directory,
+                           aStat.device == existingMeta.rootDevice {
+                            try rescanDirectoryDirectInTransaction(
+                                db: db,
+                                dirID: anchorID,
+                                dirPath: anchorPath,
+                                dirStat: aStat,
+                                rootPath: normRoot,
+                                rootDevice: existingMeta.rootDevice,
+                                policy: options.compactionPolicy,
+                                reader: reader,
+                                buffer: buffer,
+                                seenHardLinks: &seenHardLinks,
+                                recursiveNewSubdirs: true,
+                                dirtyDirIDs: &dirtyDirIDs
+                            )
+                            dirtyDirIDs.insert(anchorID)
+                            rescannedDirs += 1
+                        }
                     }
 
                 default:
