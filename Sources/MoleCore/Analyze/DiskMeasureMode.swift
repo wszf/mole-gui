@@ -94,6 +94,12 @@ public struct NativeDiskScanProgress: Sendable, Equatable {
     public let currentDirectory: String
     public let elapsed: TimeInterval
     public let isHeartbeat: Bool
+    /// Number of unchanged directories reused from the persistent index during an incremental update.
+    public let reusedDirectories: Int64
+    /// Whether this scan is an incremental index update rather than a full scan.
+    public let isIncremental: Bool
+    /// Optional status phase label (e.g. "正在回放 FSEvents 变更…" / "正在汇总索引…").
+    public let phaseLabel: String?
 
     public init(
         rootPath: String,
@@ -105,7 +111,10 @@ public struct NativeDiskScanProgress: Sendable, Equatable {
         skippedCloudCount: Int,
         currentDirectory: String,
         elapsed: TimeInterval,
-        isHeartbeat: Bool = false
+        isHeartbeat: Bool = false,
+        reusedDirectories: Int64 = 0,
+        isIncremental: Bool = false,
+        phaseLabel: String? = nil
     ) {
         self.rootPath = rootPath
         self.scannedFiles = scannedFiles
@@ -117,6 +126,9 @@ public struct NativeDiskScanProgress: Sendable, Equatable {
         self.currentDirectory = currentDirectory
         self.elapsed = max(0, elapsed)
         self.isHeartbeat = isHeartbeat
+        self.reusedDirectories = max(0, reusedDirectories)
+        self.isIncremental = isIncremental
+        self.phaseLabel = phaseLabel
     }
 
     public var formattedElapsed: String {

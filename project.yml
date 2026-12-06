@@ -24,6 +24,8 @@ targets:
     platform: macOS
     sources:
       - path: Sources/MoleCore
+    dependencies:
+      - sdk: libsqlite3.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wszf.MoleCore

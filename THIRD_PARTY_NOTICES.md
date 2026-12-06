@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-MoleGUI is implemented natively in Swift/SwiftUI. Certain Disk Analysis UX workflows and macOS bulk directory scanning approaches (marking items with Space, parent-subsumes-child marking, Review workflow, Trash-first removal feedback, middle-collapsing breadcrumbs, 80-item directory paging, path-based disk category classification inspired by `src/disk.ts`, and `getattrlistbulk` directory traversal with `fstatat` mount-point verification and `SF_DATALESS` handling) are inspired by:
+MoleGUI is implemented natively in Swift/SwiftUI. Certain Disk Analysis UX workflows and macOS bulk directory scanning / on-disk SQLite index approaches (marking items with Space, parent-subsumes-child marking, Review workflow, Trash-first removal feedback, middle-collapsing breadcrumbs, 80-item directory paging, path-based disk category classification inspired by `src/disk.ts`, `getattrlistbulk` directory traversal with `fstatat` mount-point verification and `SF_DATALESS` handling, and bounded-memory SQLite node indexing with `mmap_size=0` and bottom-up rollup inspired by `index.rs`) are inspired by:
 
 ## DiskTree
 

@@ -22,7 +22,7 @@
 ### 原生 Mac 存储工具（产品层面的补充参考）
 - DiskFox（https://diskfox.app/releases）：首页=磁盘占用环（中间显示可用空间）+ 旁边“可清理 X”+ 一个“查看”按钮；下面是快速清理卡片；**同一页面的数字必须互相一致**；未测量的空间用灰色斜纹表示。
 - DiskMapper（https://diskmapper.app/）：sunburst / treemap 两种可视化切换，面包屑下钻，最大文件面板，权限不足时诚实提示。
-- DiskTree（https://github.com/huacnlee/disktree，MIT）：磁盘分析中的空格键标记删除、父目录合并子项去重、待删除审核清单与废纸篓安全移除、折叠面包屑、80 项列表分页及路径分类着色与图例筛选。
+- DiskTree（https://github.com/huacnlee/disktree，MIT）：磁盘分析中的空格键标记删除、父目录合并子项去重、待删除审核清单与废纸篓安全移除、折叠面包屑、80 项列表分页、路径分类着色与图例筛选，以及有界内存 SQLite 持久化磁盘索引与增量更新思路。
 - Sector（https://github.com/kewldan/sector）：macOS 26 Liquid Glass 外观、spring 动画、尊重“减弱动态效果”。
 - DustPan（https://github.com/marvelousempire/dustpan）：侧栏分类带迷你安全等级环；右侧实时活动日志。
 - CleanMyMac X 设计复盘（https://www.uisdc.com/cleanmymac-x-design）：每个模块不同渐变、半透明大图标配动画。

@@ -23,6 +23,10 @@ public struct RawDirEntry: Sendable, Equatable {
     public let inode: UInt64
     public let linkCount: UInt32
     public let flags: UInt32
+    /// Modification time seconds since Unix epoch (`st_mtimespec.tv_sec`).
+    public let mtimeSec: Int64
+    /// Modification time nanoseconds (`st_mtimespec.tv_nsec`).
+    public let mtimeNsec: Int64
 
     /// `SF_DATALESS` from `<sys/stat.h>` (`0x40000000`).
     public static let sfDatalessFlag: UInt32 = 0x4000_0000
@@ -39,7 +43,9 @@ public struct RawDirEntry: Sendable, Equatable {
         device: UInt64,
         inode: UInt64,
         linkCount: UInt32,
-        flags: UInt32
+        flags: UInt32,
+        mtimeSec: Int64 = 0,
+        mtimeNsec: Int64 = 0
     ) {
         self.name = name
         self.kind = kind
@@ -49,6 +55,8 @@ public struct RawDirEntry: Sendable, Equatable {
         self.inode = inode
         self.linkCount = linkCount
         self.flags = flags
+        self.mtimeSec = mtimeSec
+        self.mtimeNsec = mtimeNsec
     }
 }
 
@@ -102,6 +110,7 @@ public enum MacOSBulkDirReader {
     private static let attrCmnName: UInt32 = 0x0000_0001
     private static let attrCmnDevID: UInt32 = 0x0000_0002
     private static let attrCmnObjType: UInt32 = 0x0000_0008
+    private static let attrCmnModTime: UInt32 = 0x0000_0400
     private static let attrCmnFlags: UInt32 = 0x0004_0000
     private static let attrCmnFileID: UInt32 = 0x0200_0000
     private static let attrCmnError: UInt32 = 0x2000_0000
@@ -117,9 +126,9 @@ public enum MacOSBulkDirReader {
 
     private static let requestedCommonAttrs: UInt32 =
         attrCmnReturnedAttrs | attrCmnName | attrCmnDevID | attrCmnObjType
-            | attrCmnFlags | attrCmnFileID | attrCmnError
+            | attrCmnModTime | attrCmnFlags | attrCmnFileID | attrCmnError
     private static let requiredCommonAttrs: UInt32 =
-        attrCmnDevID | attrCmnObjType | attrCmnFlags | attrCmnFileID
+        attrCmnDevID | attrCmnObjType | attrCmnModTime | attrCmnFlags | attrCmnFileID
     private static let requestedFileAttrs: UInt32 =
         attrFileLinkCount | attrFileAllocSize | attrFileDataLength
 
@@ -260,12 +269,16 @@ public enum MacOSBulkDirReader {
 
                 var parsedEntry: RawDirEntry?
                 if (returnedCommon & requiredCommonAttrs) == requiredCommonAttrs {
-                    // Check remaining bytes for dev(4) + objtype(4) + flags(4) + fileid(8) = 20 bytes
-                    if cursor + 20 <= recordEnd {
+                    // Check remaining bytes for dev(4) + objtype(4) + modtime(16) + flags(4) + fileid(8) = 36 bytes
+                    if cursor + 36 <= recordEnd {
                         let devRaw = basePtr.loadUnaligned(fromByteOffset: cursor, as: Int32.self)
                         cursor += 4
                         let objType = basePtr.loadUnaligned(fromByteOffset: cursor, as: UInt32.self)
                         cursor += 4
+                        let mtimeSec = basePtr.loadUnaligned(fromByteOffset: cursor, as: Int64.self)
+                        cursor += 8
+                        let mtimeNsec = basePtr.loadUnaligned(fromByteOffset: cursor, as: Int64.self)
+                        cursor += 8
                         let flags = basePtr.loadUnaligned(fromByteOffset: cursor, as: UInt32.self)
                         cursor += 4
                         let fileID = basePtr.loadUnaligned(fromByteOffset: cursor, as: UInt64.self)
@@ -300,7 +313,9 @@ public enum MacOSBulkDirReader {
                                     device: UInt64(bitPattern: Int64(devRaw)),
                                     inode: fileID,
                                     linkCount: linkCount,
-                                    flags: flags
+                                    flags: flags,
+                                    mtimeSec: mtimeSec,
+                                    mtimeNsec: mtimeNsec
                                 )
                             } else {
                                 parsedEntry = nil
@@ -315,7 +330,9 @@ public enum MacOSBulkDirReader {
                                 device: UInt64(bitPattern: Int64(devRaw)),
                                 inode: fileID,
                                 linkCount: 1,
-                                flags: flags
+                                flags: flags,
+                                mtimeSec: mtimeSec,
+                                mtimeNsec: mtimeNsec
                             )
                         }
                     }
@@ -439,7 +456,9 @@ public enum MacOSBulkDirReader {
             device: UInt64(bitPattern: Int64(st.st_dev)),
             inode: UInt64(st.st_ino),
             linkCount: UInt32(st.st_nlink),
-            flags: st.st_flags
+            flags: st.st_flags,
+            mtimeSec: Int64(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int64(st.st_mtimespec.tv_nsec)
         )
     }
 
