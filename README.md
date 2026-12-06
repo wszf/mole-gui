@@ -6,9 +6,9 @@
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-lightgrey)
 ![Swift 6](https://img.shields.io/badge/Swift-6-orange)
 
-**MoleGUI** 是 [Mole](https://github.com/tw93/mole)（开源命令行 Mac 清理工具）的原生图形界面，使用 **Swift 6 + SwiftUI** 编写。它把 `mo` 命令的扫描结果做成可以逐项勾选的界面：先预览、再确认，默认移到废纸篓，可以撤销。
+**MoleGUI** 是 [Mole](https://github.com/tw93/mole)（开源命令行 Mac 清理工具）的原生图形界面，使用 **Swift 6 + SwiftUI** 编写。**内置 Mole 1.75.0，开箱即用；也可使用 Homebrew 版或自定义路径。**它把 `mo` 命令的扫描结果做成可以逐项勾选的界面：先预览、再确认，默认移到废纸篓，可以撤销。
 
-> **English summary:** MoleGUI is a native SwiftUI front-end for the [Mole](https://github.com/tw93/mole) CLI. It adds per-item and per-category selection for cleaning, an AppCleaner-style uninstaller, a disk-usage treemap with a persistent SQLite index (inspired by [disktree](https://github.com/huacnlee/disktree)), project purge, installer cleanup, system optimization, live status and history. Everything is preview-first, moves files to the Trash by default and asks for confirmation before any destructive step. Requires macOS 14+, Apple silicon and `brew install mole`. MIT licensed.
+> **English summary:** MoleGUI is a native SwiftUI front-end for the [Mole](https://github.com/tw93/mole) CLI, with Mole 1.75.0 bundled unmodified out of the box (Homebrew and custom `mo` paths remain selectable in Settings). It adds per-item and per-category selection for cleaning, an AppCleaner-style uninstaller, a disk-usage treemap with a persistent SQLite index (inspired by [disktree](https://github.com/huacnlee/disktree)), project purge, installer cleanup, system optimization, live status and history. Everything is preview-first, moves files to the Trash by default and asks for confirmation before any destructive step. Requires macOS 14+ on Apple silicon (no Homebrew required). MoleGUI is MIT licensed; the bundled Mole CLI remains GPL-3.0.
 
 ![概览](docs/images/overview.png)
 
@@ -39,24 +39,27 @@
 
 ## 下载
 
-从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载最新的 `MoleGUI-*-macos-arm64.zip`，解压后即可使用。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+、Apple silicon，以及 `brew install mole`。
+从 [Releases](https://github.com/wszf/mole-gui/releases/latest) 下载最新的 `MoleGUI-*-macos-arm64.zip`，解压后即可使用——**内置 Mole 1.75.0，开箱即用，无需安装 Homebrew**；如已通过 Homebrew 安装 `mole`，也可在「偏好设置 → Mole CLI 配置」中切换为 Homebrew 版或自定义路径。构建使用 ad-hoc 签名、未经 Apple 公证；第一次打开如果被 Gatekeeper 拦截，可在访达中按住 Control 点击应用并选择「打开」，或执行 `xattr -dr com.apple.quarantine MoleGUI.app`。需要 macOS 14+ 与 Apple silicon。
 
 ## 环境要求
 
+### 直接使用
+- macOS 14.0 及以上，Apple silicon（`arm64`）
+- 无需 Homebrew：应用包内已内置 Mole 1.75.0（GPL-3.0，随 MoleGUI 一同更新）；也可按需切换为系统 Homebrew 版（`brew install mole`）或自定义 `mo` 路径
+
+### 从源码构建
 - macOS 14.0 及以上，Apple silicon（`arm64`）
 - Xcode 16+（Swift 6）
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)：`brew install xcodegen`
-- [Mole CLI](https://github.com/tw93/mole)：`brew install mole`（Homebrew 公式名就是 `mole`，命令是 `mo`；开发时使用 1.75 版）
-
-没装 `mo` 时，App 会显示引导页。
+- 构建脚本会自动下载并校验固定版本的 Mole 运行时（`Scripts/fetch-mole.sh`，SHA-256 校验）；若以 `SKIP_MOLE_RUNTIME=1` 跳过内置且未装 `mo`，App 会显示引导页。
 
 ## 构建与测试
 
 ```bash
-brew install xcodegen mole
+brew install xcodegen
 
 ./Scripts/test.sh            # 单元测试，只使用模拟数据和临时目录，不会删除真实文件
-./Scripts/build.sh Release   # 生成 MoleGUI.xcodeproj 并构建，输出 build/Release/MoleGUI.app
+./Scripts/build.sh Release   # 拉取校验内置 Mole、生成 MoleGUI.xcodeproj 并构建，输出 build/Release/MoleGUI.app
 open build/Release/MoleGUI.app
 ```
 
@@ -88,7 +91,7 @@ DESIGN.md             界面设计规范
 
 ## 致谢
 
-- [Mole](https://github.com/tw93/mole)（tw93，GPL-3.0）：所有清理能力都来自它。MoleGUI 只是把已安装的 `mo` 当作外部命令调用，不包含也不链接它的代码。
+- [Mole](https://github.com/tw93/mole)（tw93，GPL-3.0）：所有清理能力都来自它。MoleGUI 将未修改的 Mole 1.75.0 作为独立的 GPL-3.0 程序随应用包一并分发（仅作为外部子进程调用，不链接其代码）；对应完整源码位于 [https://github.com/tw93/Mole/tree/V1.75.0](https://github.com/tw93/Mole/tree/V1.75.0)，完整许可证与来源说明附于应用包内（`Contents/Resources/mole/LICENSE` 与 `SOURCE.txt`），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - [disktree](https://github.com/huacnlee/disktree)（huacnlee，MIT）及其上游 [tobi/disktree](https://github.com/tobi/disktree)（MIT）：磁盘分析里的标记审阅、批量扫描和索引思路参考了它们。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - [AppCleaner](https://freemacsoft.net/appcleaner/)：卸载流程的交互灵感。
 
