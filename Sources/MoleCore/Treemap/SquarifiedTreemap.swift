@@ -46,7 +46,12 @@ public struct TreemapTile: Identifiable, Sendable, Equatable {
 /// Entries with `scanStatus == .unavailable` or `size <= 0` receive a modest visual slot
 /// so they remain visible and honestly rendered with diagonal stripes rather than disappearing.
 public enum SquarifiedTreemap {
-    public static func layout(entries: [AnalyzeEntry], in bounds: CGRect, maxTiles: Int = 40) -> [TreemapTile] {
+    public static func layout(
+        entries: [AnalyzeEntry],
+        in bounds: CGRect,
+        maxTiles: Int = 40,
+        measureMode: DiskMeasureMode = .allocated
+    ) -> [TreemapTile] {
         guard !bounds.isNull, !bounds.isInfinite,
               bounds.origin.x.isFinite, bounds.origin.y.isFinite,
               bounds.width.isFinite, bounds.height.isFinite,
@@ -57,11 +62,24 @@ public enum SquarifiedTreemap {
         }
 
         let measured = entries
-            .filter { $0.size > 0 }
-            .sorted { $0.size > $1.size }
-        let unavailable = entries.filter { $0.size <= 0 }
+            .filter { $0.metricValue(for: measureMode) > 0 }
+            .sorted { lhs, rhs in
+                let lm = lhs.metricValue(for: measureMode)
+                let rm = rhs.metricValue(for: measureMode)
+                if lm != rm { return lm > rm }
+                return lhs.size > rhs.size
+            }
+        let unavailable = entries
+            .filter { $0.metricValue(for: measureMode) <= 0 }
+            .sorted { lhs, rhs in
+                // Prioritize genuinely unavailable/partial dirs over 0-byte complete items
+                let lu = lhs.scanStatus == .unavailable ? 0 : (lhs.scanStatus == .partial ? 1 : 2)
+                let ru = rhs.scanStatus == .unavailable ? 0 : (rhs.scanStatus == .partial ? 1 : 2)
+                if lu != ru { return lu < ru }
+                return lhs.name < rhs.name
+            }
 
-        let measuredTotal = measured.reduce(Double(0)) { $0 + Double($1.size) }
+        let measuredTotal = measured.reduce(Double(0)) { $0 + Double($1.metricValue(for: measureMode)) }
 
         // Give unavailable entries a small honest floor area so users see them clearly.
         let floorWeight: Double = measuredTotal > 0 ? max(1, measuredTotal * 0.03) : 1
@@ -79,10 +97,13 @@ public enum SquarifiedTreemap {
             let directMeasured = Array(measured.prefix(directCount))
             let overflow = Array(measured.dropFirst(directCount))
             for (idx, e) in directMeasured.enumerated() {
-                items.append(WeightedItem(entry: e, weight: Double(e.size), colorIndex: idx % 8))
+                items.append(WeightedItem(entry: e, weight: Double(e.metricValue(for: measureMode)), colorIndex: idx % 8))
             }
             let overflowBytes = overflow.reduce(Int64(0)) { $0 + max(0, $1.size) }
-            if overflowBytes > 0 {
+            let overflowApparent = overflow.reduce(Int64(0)) { $0 + max(0, $1.apparentSize ?? $1.size) }
+            let overflowFiles = overflow.reduce(Int64(0)) { $0 + max(0, $1.fileCount ?? ($1.isDir ? 0 : 1)) }
+            let overflowMetric = overflow.reduce(Int64(0)) { $0 + max(0, $1.metricValue(for: measureMode)) }
+            if overflowMetric > 0 {
                 let aggregateEntry = AnalyzeEntry(
                     scanStatus: overflow.contains(where: { $0.scanStatus != .complete }) ? .partial : .complete,
                     name: "其他 \(overflow.count) 项",
@@ -91,14 +112,16 @@ public enum SquarifiedTreemap {
                     isDir: false,
                     insight: false,
                     cleanable: false,
-                    isAggregate: true
+                    isAggregate: true,
+                    apparentSize: overflowApparent,
+                    fileCount: overflowFiles
                 )
-                items.append(WeightedItem(entry: aggregateEntry, weight: Double(overflowBytes), colorIndex: 7))
+                items.append(WeightedItem(entry: aggregateEntry, weight: Double(overflowMetric), colorIndex: 7))
             }
         } else {
             let limitedMeasured = Array(measured.prefix(availableMeasuredSlots))
             for (idx, e) in limitedMeasured.enumerated() {
-                items.append(WeightedItem(entry: e, weight: Double(e.size), colorIndex: idx % 8))
+                items.append(WeightedItem(entry: e, weight: Double(e.metricValue(for: measureMode)), colorIndex: idx % 8))
             }
         }
         for e in unavailable.prefix(6) {
@@ -157,7 +180,8 @@ public enum SquarifiedTreemap {
                     if h > 0, y.isFinite, colWidth > 0 {
                         let tileRect = CGRect(x: remainingRect.minX, y: y, width: colWidth, height: h)
                         if !tileRect.isNull, tileRect.width.isFinite, tileRect.height.isFinite {
-                            let share = measuredTotal > 0 ? Double(item.entry.size) / measuredTotal : 0
+                            let val = item.entry.metricValue(for: measureMode)
+                            let share = measuredTotal > 0 ? Double(val) / measuredTotal : 0
                             result.append(TreemapTile(entry: item.entry, rect: tileRect, colorIndex: item.colorIndex, share: share))
                         }
                     }
@@ -179,7 +203,8 @@ public enum SquarifiedTreemap {
                     if w > 0, x.isFinite, rowHeight > 0 {
                         let tileRect = CGRect(x: x, y: remainingRect.minY, width: w, height: rowHeight)
                         if !tileRect.isNull, tileRect.width.isFinite, tileRect.height.isFinite {
-                            let share = measuredTotal > 0 ? Double(item.entry.size) / measuredTotal : 0
+                            let val = item.entry.metricValue(for: measureMode)
+                            let share = measuredTotal > 0 ? Double(val) / measuredTotal : 0
                             result.append(TreemapTile(entry: item.entry, rect: tileRect, colorIndex: item.colorIndex, share: share))
                         }
                     }

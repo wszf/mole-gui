@@ -644,7 +644,12 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
     public let scanStatus: ScanStatus
     public let name: String
     public let path: String
+    /// Primary byte size (physical allocated size from native scanner, or `size` from `mo analyze --json`).
     public let size: Int64
+    /// Logical/apparent byte size when produced by the native scanner.
+    public let apparentSize: Int64?
+    /// Regular file count when produced by the native scanner.
+    public let fileCount: Int64?
     public let isDir: Bool
     public let insight: Bool
     public let cleanable: Bool
@@ -654,9 +659,22 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         PathSafety.isExternalVolume(path)
     }
 
+    public func metricValue(for mode: DiskMeasureMode) -> Int64 {
+        switch mode {
+        case .allocated:
+            return size
+        case .apparent:
+            return apparentSize ?? size
+        case .fileCount:
+            return fileCount ?? (isDir ? 0 : 1)
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case scanStatus = "scan_status"
         case name, path, size
+        case apparentSize = "apparent_size"
+        case fileCount = "file_count"
         case isDir = "is_dir"
         case insight, cleanable
         case isAggregate = "is_aggregate"
@@ -670,12 +688,16 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         isDir: Bool,
         insight: Bool = false,
         cleanable: Bool = false,
-        isAggregate: Bool = false
+        isAggregate: Bool = false,
+        apparentSize: Int64? = nil,
+        fileCount: Int64? = nil
     ) {
         self.scanStatus = scanStatus
         self.name = name
         self.path = path
         self.size = size
+        self.apparentSize = apparentSize
+        self.fileCount = fileCount
         self.isDir = isDir
         self.insight = insight
         self.cleanable = cleanable
@@ -689,6 +711,8 @@ public struct AnalyzeEntry: Sendable, Codable, Equatable, Identifiable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
         size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        apparentSize = try c.decodeIfPresent(Int64.self, forKey: .apparentSize)
+        fileCount = try c.decodeIfPresent(Int64.self, forKey: .fileCount)
         isDir = try c.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
         insight = try c.decodeIfPresent(Bool.self, forKey: .insight) ?? false
         cleanable = try c.decodeIfPresent(Bool.self, forKey: .cleanable) ?? false
@@ -702,23 +726,68 @@ public struct AnalyzeSnapshot: Sendable, Codable, Equatable {
     public let overview: Bool
     public let entries: [AnalyzeEntry]
     public let totalSize: Int64
+    public let totalApparentSize: Int64?
+    public let totalFileCount: Int64?
+    public let unreadablePaths: [UnreadableScanPath]
+    public let totalUnreadableCount: Int
+    public let skippedCloudCount: Int
+    public let isNativeScan: Bool
 
     public var isExternalVolume: Bool {
         PathSafety.isExternalVolume(path)
+    }
+
+    public var hasIncompleteTotal: Bool {
+        scanStatus != .complete || totalUnreadableCount > 0 || !unreadablePaths.isEmpty
+    }
+
+    public func totalMetricValue(for mode: DiskMeasureMode) -> Int64 {
+        switch mode {
+        case .allocated:
+            return totalSize
+        case .apparent:
+            return totalApparentSize ?? totalSize
+        case .fileCount:
+            return totalFileCount ?? entries.reduce(Int64(0)) { $0 + $1.metricValue(for: .fileCount) }
+        }
     }
 
     enum CodingKeys: String, CodingKey {
         case scanStatus = "scan_status"
         case path, overview, entries
         case totalSize = "total_size"
+        case totalApparentSize = "total_apparent_size"
+        case totalFileCount = "total_file_count"
+        case unreadablePaths = "unreadable_paths"
+        case totalUnreadableCount = "total_unreadable_count"
+        case skippedCloudCount = "skipped_cloud_count"
+        case isNativeScan = "is_native_scan"
     }
 
-    public init(scanStatus: ScanStatus, path: String, overview: Bool, entries: [AnalyzeEntry], totalSize: Int64) {
+    public init(
+        scanStatus: ScanStatus,
+        path: String,
+        overview: Bool,
+        entries: [AnalyzeEntry],
+        totalSize: Int64,
+        totalApparentSize: Int64? = nil,
+        totalFileCount: Int64? = nil,
+        unreadablePaths: [UnreadableScanPath] = [],
+        totalUnreadableCount: Int = 0,
+        skippedCloudCount: Int = 0,
+        isNativeScan: Bool = false
+    ) {
         self.scanStatus = scanStatus
         self.path = path
         self.overview = overview
         self.entries = entries
         self.totalSize = totalSize
+        self.totalApparentSize = totalApparentSize
+        self.totalFileCount = totalFileCount
+        self.unreadablePaths = unreadablePaths
+        self.totalUnreadableCount = max(totalUnreadableCount, unreadablePaths.count)
+        self.skippedCloudCount = skippedCloudCount
+        self.isNativeScan = isNativeScan
     }
 
     public init(from decoder: Decoder) throws {
@@ -729,6 +798,12 @@ public struct AnalyzeSnapshot: Sendable, Codable, Equatable {
         overview = try c.decodeIfPresent(Bool.self, forKey: .overview) ?? false
         entries = try c.decodeIfPresent([AnalyzeEntry].self, forKey: .entries) ?? []
         totalSize = try c.decodeIfPresent(Int64.self, forKey: .totalSize) ?? 0
+        totalApparentSize = try c.decodeIfPresent(Int64.self, forKey: .totalApparentSize)
+        totalFileCount = try c.decodeIfPresent(Int64.self, forKey: .totalFileCount)
+        unreadablePaths = try c.decodeIfPresent([UnreadableScanPath].self, forKey: .unreadablePaths) ?? []
+        totalUnreadableCount = try c.decodeIfPresent(Int.self, forKey: .totalUnreadableCount) ?? unreadablePaths.count
+        skippedCloudCount = try c.decodeIfPresent(Int.self, forKey: .skippedCloudCount) ?? 0
+        isNativeScan = try c.decodeIfPresent(Bool.self, forKey: .isNativeScan) ?? false
     }
 }
 

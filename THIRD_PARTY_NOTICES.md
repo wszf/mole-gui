@@ -1,16 +1,17 @@
 # Third-Party Notices
 
-MoleGUI is implemented natively in Swift/SwiftUI. Certain Disk Analysis UX workflows and concepts (marking items with Space, parent-subsumes-child marking, Review workflow, and Trash-first removal feedback) are inspired by:
+MoleGUI is implemented natively in Swift/SwiftUI. Certain Disk Analysis UX workflows and macOS bulk directory scanning approaches (marking items with Space, parent-subsumes-child marking, Review workflow, Trash-first removal feedback, and `getattrlistbulk` directory traversal with `fstatat` mount-point verification and `SF_DATALESS` handling) are inspired by:
 
 ## DiskTree
 
-- Repository: https://github.com/huacnlee/disktree
+- Repository: https://github.com/huacnlee/disktree (and upstream `tobi/disktree` macOS bulk scanner)
 - License: MIT License
 
 ```text
 MIT License
 
 Copyright (c) 2026 Jason Lee
+Copyright (c) 2026 Tobi Lütke
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
