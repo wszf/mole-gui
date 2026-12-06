@@ -9,7 +9,7 @@ final class BundledMoleRuntimeTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MoleGUI-p18-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("MoleGUI-p20-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         tempRoot = base
     }
@@ -37,7 +37,9 @@ final class BundledMoleRuntimeTests: XCTestCase {
         tag: String = "V1.75.0",
         includeAnalyzeHelper: Bool = true,
         includeStatusHelper: Bool = true,
-        executableMo: Bool = true
+        includeCommonLib: Bool = true,
+        executableMo: Bool = true,
+        executableAnalyzeHelper: Bool = true
     ) throws -> URL {
         let dir = tempRoot.appendingPathComponent(name, isDirectory: true)
         let binDir = dir.appendingPathComponent("bin", isDirectory: true)
@@ -51,9 +53,15 @@ final class BundledMoleRuntimeTests: XCTestCase {
             XCTAssertEqual(Darwin.chmod(moURL.path, 0o644), 0)
         }
         try makeDummyExecutable(at: dir.appendingPathComponent("mole"))
-        try "# common\n".write(to: libCoreDir.appendingPathComponent("common.sh"), atomically: true, encoding: .utf8)
+        if includeCommonLib {
+            try "# common\n".write(to: libCoreDir.appendingPathComponent("common.sh"), atomically: true, encoding: .utf8)
+        }
         if includeAnalyzeHelper {
-            try makeDummyExecutable(at: binDir.appendingPathComponent("analyze-go"), script: "#!/bin/sh\necho ok\n")
+            let analyzeURL = binDir.appendingPathComponent("analyze-go")
+            try makeDummyExecutable(at: analyzeURL, script: "#!/bin/sh\necho ok\n")
+            if !executableAnalyzeHelper {
+                XCTAssertEqual(Darwin.chmod(analyzeURL.path, 0o644), 0)
+            }
         }
         if includeStatusHelper {
             try makeDummyExecutable(at: binDir.appendingPathComponent("status-go"), script: "#!/bin/sh\necho ok\n")
@@ -82,196 +90,57 @@ final class BundledMoleRuntimeTests: XCTestCase {
         XCTAssertEqual(rc, 0, "setxattr failed with errno \(errno) on \(url.path)")
     }
 
-    // MARK: - Resolver Tests
+    // MARK: - Bundled-Only Resolver Tests
 
-    func testResolverAutomaticPriorityCustomOverBundledOverSystem() throws {
-        let bundled = try makeBundledRuntimeFixture(named: "bundled-mole")
-        let custom = try makeDummyExecutable(at: tempRoot.appendingPathComponent("custom/mo"))
-        let system = try makeDummyExecutable(at: tempRoot.appendingPathComponent("sys/mo"))
-
-        // 1. Custom > Bundled > System
-        let r1 = MoleBinaryLocator.resolve(
-            preference: .automatic,
-            customPath: custom.path,
-            bundledDirectory: bundled,
-            systemCandidates: [system.path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(r1, MoleRuntimeResolution(path: custom.path, source: .custom, fellBackFrom: nil))
-
-        // 2. Empty custom => Bundled > System
-        let r2 = MoleBinaryLocator.resolve(
-            preference: .automatic,
-            customPath: "   ",
-            bundledDirectory: bundled,
-            systemCandidates: [system.path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(
-            r2,
-            MoleRuntimeResolution(path: bundled.appendingPathComponent("mo").path, source: .bundled, fellBackFrom: nil)
-        )
-
-        // 3. No custom, no bundled => System
-        let r3 = MoleBinaryLocator.resolve(
-            preference: .automatic,
-            customPath: nil,
-            bundledDirectory: nil,
-            systemCandidates: [system.path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(r3, MoleRuntimeResolution(path: system.path, source: .system, fellBackFrom: nil))
-
-        // 4. PATH fallback when systemCandidates miss
-        let pathDir = tempRoot.appendingPathComponent("path-bin", isDirectory: true)
-        let pathMo = try makeDummyExecutable(at: pathDir.appendingPathComponent("mo"))
-        let r4 = MoleBinaryLocator.resolve(
-            preference: .automatic,
-            customPath: nil,
-            bundledDirectory: nil,
-            systemCandidates: [tempRoot.appendingPathComponent("missing/mo").path],
-            pathEnv: pathDir.path
-        )
-        XCTAssertEqual(r4, MoleRuntimeResolution(path: pathMo.path, source: .system, fellBackFrom: nil))
+    func testResolverResolvesPresentAndReadyBundledRuntime() throws {
+        let bundled = try makeBundledRuntimeFixture(named: "ready-mole")
+        let resolved = MoleBinaryLocator.resolveBundledBinary(bundledDirectory: bundled)
+        XCTAssertEqual(resolved, bundled.appendingPathComponent("mo").path)
     }
 
-    func testResolverExplicitPreferencesAndFallbackTracking() throws {
-        let bundled = try makeBundledRuntimeFixture(named: "bundled-mole")
-        let custom = try makeDummyExecutable(at: tempRoot.appendingPathComponent("custom/mo"))
-        let system = try makeDummyExecutable(at: tempRoot.appendingPathComponent("sys/mo"))
+    func testResolverReturnsNilWhenBundledMissingOrNonExecutableOrHelperMissing() throws {
+        // Missing directory
+        XCTAssertNil(MoleBinaryLocator.resolveBundledBinary(bundledDirectory: nil))
+        XCTAssertNil(MoleBinaryLocator.resolveBundledBinary(bundledDirectory: tempRoot.appendingPathComponent("nonexistent")))
 
-        // Explicit .bundled ignores custom & system
-        let rBundled = MoleBinaryLocator.resolve(
-            preference: .bundled,
-            customPath: custom.path,
-            bundledDirectory: bundled,
-            systemCandidates: [system.path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(
-            rBundled,
-            MoleRuntimeResolution(path: bundled.appendingPathComponent("mo").path, source: .bundled, fellBackFrom: nil)
-        )
+        // Non-executable `mo`
+        let nonExecMo = try makeBundledRuntimeFixture(named: "nonexec-mo", executableMo: false)
+        XCTAssertNil(MoleBinaryLocator.resolveBundledBinary(bundledDirectory: nonExecMo))
 
-        // Explicit .system ignores custom & bundled
-        let rSystem = MoleBinaryLocator.resolve(
-            preference: .system,
-            customPath: custom.path,
-            bundledDirectory: bundled,
-            systemCandidates: [system.path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(rSystem, MoleRuntimeResolution(path: system.path, source: .system, fellBackFrom: nil))
+        // Missing helper binary (`bin/analyze-go` or `bin/status-go`)
+        let missingAnalyze = try makeBundledRuntimeFixture(named: "missing-analyze", includeAnalyzeHelper: false)
+        XCTAssertNil(MoleBinaryLocator.resolveBundledBinary(bundledDirectory: missingAnalyze))
 
-        // Explicit .bundled when missing => falls back to automatic (custom > system) with fellBackFrom == .bundled
-        let rBundledFallback = MoleBinaryLocator.resolve(
-            preference: .bundled,
-            customPath: nil,
-            bundledDirectory: tempRoot.appendingPathComponent("nonexistent-bundle"),
-            systemCandidates: [system.path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(rBundledFallback, MoleRuntimeResolution(path: system.path, source: .system, fellBackFrom: .bundled))
+        let missingStatus = try makeBundledRuntimeFixture(named: "missing-status", includeStatusHelper: false)
+        XCTAssertNil(MoleBinaryLocator.resolveBundledBinary(bundledDirectory: missingStatus))
 
-        // Explicit .system when unavailable => falls back to bundled with fellBackFrom == .system
-        let rSystemFallback = MoleBinaryLocator.resolve(
-            preference: .system,
-            customPath: nil,
-            bundledDirectory: bundled,
-            systemCandidates: [tempRoot.appendingPathComponent("missing/mo").path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(
-            rSystemFallback,
-            MoleRuntimeResolution(path: bundled.appendingPathComponent("mo").path, source: .bundled, fellBackFrom: .system)
-        )
+        // Non-executable helper binary
+        let nonExecAnalyze = try makeBundledRuntimeFixture(named: "nonexec-analyze", executableAnalyzeHelper: false)
+        XCTAssertNil(MoleBinaryLocator.resolveBundledBinary(bundledDirectory: nonExecAnalyze))
 
-        // Explicit .custom when invalid => falls back to bundled with fellBackFrom == .custom
-        let rCustomFallback = MoleBinaryLocator.resolve(
-            preference: .custom,
-            customPath: tempRoot.appendingPathComponent("does-not-exist/mo").path,
-            bundledDirectory: bundled,
-            systemCandidates: [system.path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(
-            rCustomFallback,
-            MoleRuntimeResolution(path: bundled.appendingPathComponent("mo").path, source: .bundled, fellBackFrom: .custom)
-        )
+        // Missing core shell library
+        let missingCommon = try makeBundledRuntimeFixture(named: "missing-common", includeCommonLib: false)
+        XCTAssertNil(MoleBinaryLocator.resolveBundledBinary(bundledDirectory: missingCommon))
     }
 
-    func testResolverIgnoresNonExecutableBundledAndHandlesNothingFoundAndNoSystemMole() throws {
-        let nonExecBundled = try makeBundledRuntimeFixture(named: "nonexec-mole", executableMo: false)
-        let system = try makeDummyExecutable(at: tempRoot.appendingPathComponent("sys/mo"))
+    func testClearLegacyRuntimeDefaultsRemovesDeprecatedKeysOnly() throws {
+        let suiteName = "com.wszf.MoleGUI.tests.legacy-defaults.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        // Non-executable bundled is ignored and falls through to system
-        let r1 = MoleBinaryLocator.resolve(
-            preference: .automatic,
-            customPath: nil,
-            bundledDirectory: nonExecBundled,
-            systemCandidates: [system.path],
-            pathEnv: ""
-        )
-        XCTAssertEqual(r1, MoleRuntimeResolution(path: system.path, source: .system, fellBackFrom: nil))
+        defaults.set("/opt/homebrew/bin/mo", forKey: "MoleGUI.customMolePath")
+        defaults.set("system", forKey: "MoleGUI.moleRuntimePreference")
+        defaults.set("dark", forKey: "MoleGUI.appearance")
 
-        // --no-system-mole disables system source completely
-        let r2 = MoleBinaryLocator.resolve(
-            preference: .automatic,
-            customPath: nil,
-            bundledDirectory: nonExecBundled,
-            systemCandidates: [system.path],
-            pathEnv: system.deletingLastPathComponent().path,
-            disableSystem: true
-        )
-        XCTAssertNil(r2)
+        MoleBinaryLocator.clearLegacyRuntimeDefaults(in: defaults)
 
-        // With valid bundled and disableSystem == true, resolves bundled; explicit .system falls back to bundled
-        let validBundled = try makeBundledRuntimeFixture(named: "valid-mole")
-        let r3 = MoleBinaryLocator.resolve(
-            preference: .system,
-            customPath: nil,
-            bundledDirectory: validBundled,
-            systemCandidates: [system.path],
-            pathEnv: system.deletingLastPathComponent().path,
-            disableSystem: true
-        )
-        XCTAssertEqual(
-            r3,
-            MoleRuntimeResolution(path: validBundled.appendingPathComponent("mo").path, source: .bundled, fellBackFrom: .system)
-        )
+        XCTAssertNil(defaults.object(forKey: "MoleGUI.customMolePath"))
+        XCTAssertNil(defaults.object(forKey: "MoleGUI.moleRuntimePreference"))
+        XCTAssertEqual(defaults.string(forKey: "MoleGUI.appearance"), "dark")
 
-        // Nothing available at all => nil
-        let r4 = MoleBinaryLocator.resolve(
-            preference: .automatic,
-            customPath: nil,
-            bundledDirectory: nil,
-            systemCandidates: [tempRoot.appendingPathComponent("missing/mo").path],
-            pathEnv: ""
-        )
-        XCTAssertNil(r4)
-    }
-
-    func testPreferenceMigrationFromLegacyCustomPath() {
-        XCTAssertEqual(
-            MoleRuntimePreference.migratedPreference(storedRawValue: nil, savedCustomPath: "/custom/mo"),
-            .custom
-        )
-        XCTAssertEqual(
-            MoleRuntimePreference.migratedPreference(storedRawValue: nil, savedCustomPath: "   "),
-            .automatic
-        )
-        XCTAssertEqual(
-            MoleRuntimePreference.migratedPreference(storedRawValue: nil, savedCustomPath: nil),
-            .automatic
-        )
-        XCTAssertEqual(
-            MoleRuntimePreference.migratedPreference(storedRawValue: "automatic", savedCustomPath: "/custom/mo"),
-            .automatic
-        )
-        XCTAssertEqual(
-            MoleRuntimePreference.migratedPreference(storedRawValue: "bundled", savedCustomPath: "/custom/mo"),
-            .bundled
-        )
+        // Calling again when keys are already absent is a safe no-op.
+        MoleBinaryLocator.clearLegacyRuntimeDefaults(in: defaults)
+        XCTAssertEqual(defaults.string(forKey: "MoleGUI.appearance"), "dark")
     }
 
     // MARK: - BundledMoleRuntime Preparation Tests
@@ -426,20 +295,13 @@ final class BundledMoleRuntimeTests: XCTestCase {
         XCTAssertTrue(result.unavailableReason?.contains("bin/analyze-go") == true)
     }
 
-    // MARK: - Self-Update Blocking for Bundled Source
+    // MARK: - LiveMoleRunner Bundled Execution, Self-Update Blocking & Test Injection
 
-    func testLiveMoleRunnerBlocksUpdateRemoveTouchIDForBundledSource() async throws {
+    func testLiveMoleRunnerBlocksUpdateRemoveTouchIDAndRunsBundledVersion() async throws {
         let bundled = try makeBundledRuntimeFixture(named: "bundled-block-test")
-        let runner = LiveMoleRunner(
-            preference: .bundled,
-            customBinaryPath: nil,
-            bundledDirectory: bundled,
-            disableSystemRuntime: true,
-            systemCandidates: [],
-            pathEnv: ""
-        )
+        let runner = LiveMoleRunner(bundledDirectory: bundled)
 
-        XCTAssertEqual(runner.resolution()?.source, .bundled)
+        XCTAssertEqual(runner.binaryPath(), bundled.appendingPathComponent("mo").path)
 
         for blockedArgs in [["update"], ["update", "--nightly"], ["--debug", "update"], ["remove"], ["touchid"]] {
             do {
@@ -460,7 +322,49 @@ final class BundledMoleRuntimeTests: XCTestCase {
         XCTAssertEqual(LiveMoleRunner.parseVersionOutput(versionResult.stdout), "1.75.0")
     }
 
-    func testLiveMoleRunnerAllowsNonBlockedAndParsesVersionOutput() async throws {
+    func testLiveMoleRunnerReportsBinaryNotFoundWithoutBrewInstructions() async throws {
+        let runner = LiveMoleRunner(bundledDirectory: nil)
+        XCTAssertNil(runner.binaryPath())
+
+        do {
+            _ = try await runner.run(arguments: ["--version"])
+            XCTFail("Expected MoleRunnerError.binaryNotFound")
+        } catch let error as MoleRunnerError {
+            guard case .binaryNotFound = error else {
+                XCTFail("Unexpected MoleRunnerError: \(error)")
+                return
+            }
+            let desc = try XCTUnwrap(error.errorDescription)
+            XCTAssertFalse(desc.localizedCaseInsensitiveContains("brew"))
+            XCTAssertTrue(desc.contains("重新下载 MoleGUI"))
+        }
+    }
+
+    func testLiveMoleRunnerTestOnlyInjectionPointRunsFakeScript() async throws {
+        let fakeScript = try makeDummyExecutable(
+            at: tempRoot.appendingPathComponent("fake/mo"),
+            script: "#!/bin/sh\necho \"Mole version 9.9.9-test\"\n"
+        )
+        let runner = LiveMoleRunner(testExecutableURL: fakeScript)
+        XCTAssertEqual(runner.binaryPath(), fakeScript.path)
+
+        let result = try await runner.run(arguments: ["--version"])
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(LiveMoleRunner.parseVersionOutput(result.stdout), "9.9.9-test")
+
+        // Self-update commands remain blocked even via the test-only injection point.
+        do {
+            _ = try await runner.run(arguments: ["update"])
+            XCTFail("Expected blockedForBundledRuntime")
+        } catch let error as MoleRunnerError {
+            guard case .blockedForBundledRuntime = error else {
+                XCTFail("Unexpected error: \(error)")
+                return
+            }
+        }
+    }
+
+    func testLiveMoleRunnerAllowsNonBlockedAndParsesVersionOutput() {
         XCTAssertFalse(LiveMoleRunner.isBlockedForBundledRuntime(["--version"]))
         XCTAssertFalse(LiveMoleRunner.isBlockedForBundledRuntime(["status", "--json"]))
         XCTAssertFalse(LiveMoleRunner.isBlockedForBundledRuntime(["clean", "--dry-run"]))
