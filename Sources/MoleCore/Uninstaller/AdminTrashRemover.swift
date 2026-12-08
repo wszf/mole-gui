@@ -384,7 +384,7 @@ public struct LiveAdminTrashRemover: AdminTrashRemoving {
 
     private static func inferBundleIDFromName(_ name: String) -> String {
         let lower = name.lowercased()
-        if lower.hasPrefix("com.apple.") || lower.hasPrefix("com.wszf.molegui") || lower.hasPrefix("com.tw93.moleapp") {
+        if lower.hasPrefix("com.apple.") || lower.hasPrefix("com.wszf.molegui") {
             return lower
         }
         return ""

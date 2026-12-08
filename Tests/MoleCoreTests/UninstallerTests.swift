@@ -162,7 +162,10 @@ final class UninstallerTests: XCTestCase {
         XCTAssertTrue(SystemAppProtection.assess(path: "/System/Applications/Calculator.app", bundleIdentifier: "com.apple.calculator").isProtected)
         XCTAssertTrue(SystemAppProtection.assess(path: "/Applications/Safari.app", bundleIdentifier: "com.apple.Safari").isProtected)
         XCTAssertTrue(SystemAppProtection.assess(path: "/Applications/MoleGUI.app", bundleIdentifier: "com.wszf.MoleGUI").isProtected)
-        XCTAssertTrue(SystemAppProtection.assess(path: "/Applications/Mole.app", bundleIdentifier: "com.tw93.MoleApp").isProtected)
+        // The official tw93 Mole.app is a regular third-party app and may be uninstalled.
+        let officialMole = SystemAppProtection.assess(path: "/Applications/Mole.app", bundleIdentifier: "com.tw93.MoleApp")
+        XCTAssertFalse(officialMole.isProtected)
+        XCTAssertNil(officialMole.reason)
         XCTAssertTrue(SystemAppProtection.assess(path: "/Volumes/SSD/ThirdParty.app", bundleIdentifier: "com.acme.thirdparty").isProtected)
 
         let thirdParty = SystemAppProtection.assess(path: "/Applications/QuillForge.app", bundleIdentifier: "com.acme.quillforge")

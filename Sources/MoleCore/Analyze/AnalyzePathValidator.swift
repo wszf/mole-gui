@@ -269,7 +269,7 @@ public struct AnalyzePathValidator: Sendable, Equatable {
             }
         }
 
-        // Refuse `com.apple.*` items and protected app bundles (Apple / MoleGUI / official Mole)
+        // Refuse `com.apple.*` items and protected app bundles (Apple / MoleGUI)
         let lastComponent = URL(fileURLWithPath: candidate).lastPathComponent
         let lowerBase = lastComponent.lowercased()
         if lowerBase.hasPrefix("com.apple.") {
@@ -277,9 +277,6 @@ public struct AnalyzePathValidator: Sendable, Equatable {
         }
         if lowerBase == "molegui.app" {
             return "MoleGUI 自身受保护，禁止移至废纸篓"
-        }
-        if lowerBase == "mole.app" && (virtualPath == "/Applications/Mole.app" || virtualPath.hasPrefix("/Applications/")) {
-            return "官方 Mole 应用受保护，禁止移至废纸篓"
         }
 
         if let bundleID = readBundleIdentifierIfBundle(at: candidate) {

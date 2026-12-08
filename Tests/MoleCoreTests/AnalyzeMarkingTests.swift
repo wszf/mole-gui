@@ -161,7 +161,6 @@ final class AnalyzeMarkingTests: XCTestCase {
             "/Library/Application Support/Apple",
             "/Applications",
             "/Applications/Utilities/Terminal.app",
-            "/Applications/Mole.app",
             "/Applications/MoleGUI.app",
             "/Users",
             "/Users/otheruser/Downloads/file.zip",
@@ -194,6 +193,7 @@ final class AnalyzeMarkingTests: XCTestCase {
         }
 
         let allowedPaths: [String] = [
+            "/Applications/Mole.app",
             "/Users/tester/Downloads/old-installer.dmg",
             "/Users/tester/Scratch/molegui-p12-fixture/cache-folder",
             "/Users/tester/Library/Caches/demo.thirdparty.app",

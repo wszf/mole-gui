@@ -232,7 +232,6 @@ public enum SystemAppProtection: Sendable {
     /// Built-in protected bundle identifiers that MoleGUI will never allow uninstalling.
     public static let protectedBundleIDs: Set<String> = [
         "com.wszf.molegui",
-        "com.tw93.moleapp",
         "com.apple.finder",
         "com.apple.safari",
         "com.apple.systempreferences",
@@ -303,9 +302,6 @@ public enum SystemAppProtection: Sendable {
         let lowerID = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lowerID == "com.wszf.molegui" {
             return Assessment(isProtected: true, reason: "MoleGUI 自身受保护，不能卸载")
-        }
-        if lowerID == "com.tw93.moleapp" {
-            return Assessment(isProtected: true, reason: "官方 Mole 应用受保护，不能卸载")
         }
         if lowerID.hasPrefix("com.apple.") || protectedBundleIDs.contains(lowerID) {
             return Assessment(isProtected: true, reason: "系统/Apple 应用受保护，不能卸载")
