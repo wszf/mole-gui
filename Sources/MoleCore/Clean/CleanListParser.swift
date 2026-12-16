@@ -60,6 +60,39 @@ public struct LiveAppBundleNameResolver: AppBundleNameResolving {
     }
 }
 
+// MARK: - Structured Raw Record (Shared by CleanListParser & FastCleanScanner)
+
+public struct CleanRawRecord: Sendable, Equatable {
+    public let section: String
+    public let rawPath: String
+    public let sizeBytes: Int64?
+    public let sizeText: String
+    public let itemCount: Int?
+    public let coveredBy: String?
+
+    public init(
+        section: String,
+        rawPath: String,
+        sizeBytes: Int64?,
+        sizeText: String? = nil,
+        itemCount: Int? = nil,
+        coveredBy: String? = nil
+    ) {
+        self.section = section
+        self.rawPath = rawPath
+        self.sizeBytes = sizeBytes
+        if let sizeText {
+            self.sizeText = sizeText
+        } else if let sizeBytes {
+            self.sizeText = ByteSizeParser.formatDecimal(sizeBytes)
+        } else {
+            self.sizeText = "大小未知"
+        }
+        self.itemCount = itemCount
+        self.coveredBy = coveredBy
+    }
+}
+
 // MARK: - CleanListParser
 
 public enum CleanListParser {
@@ -73,13 +106,11 @@ public enum CleanListParser {
         scannedAt: Date = Date(),
         sourceFileMtime: Date? = nil
     ) -> CleanSnapshot {
-        let effectiveValidator = validator ?? CleanPathValidator(homeDirectory: homeDirectory)
-        let normHome = effectiveValidator.homeDirectory
         let cleaned = ANSIStripper.clean(raw)
         let lines = cleaned.components(separatedBy: "\n")
 
         var sectionOrder: [String] = []
-        var rawRecords: [ParsedLineRecord] = []
+        var rawRecords: [CleanRawRecord] = []
         var currentSection: String?
 
         for rawLine in lines {
@@ -103,7 +134,7 @@ public enum CleanListParser {
                 sectionOrder.append(sectionName)
             }
             rawRecords.append(
-                ParsedLineRecord(
+                CleanRawRecord(
                     section: sectionName,
                     rawPath: parsedLine.path,
                     sizeBytes: parsedLine.sizeBytes,
@@ -114,8 +145,38 @@ public enum CleanListParser {
             )
         }
 
+        return buildSnapshot(
+            sectionOrder: sectionOrder,
+            rawRecords: rawRecords,
+            homeDirectory: homeDirectory,
+            validator: validator,
+            report: report,
+            appNameResolver: appNameResolver,
+            scannedAt: scannedAt,
+            sourceFileMtime: sourceFileMtime,
+            rawSnapshotText: cleaned
+        )
+    }
+
+    /// Builds a grouped, deduplicated, risk-classified `CleanSnapshot` from structured raw records.
+    /// Used by both `CleanListParser.parse` and `FastCleanScanner` so both paths share identical
+    /// grouping, sorting, localization, and `CleanPathValidator` classification.
+    public static func buildSnapshot(
+        sectionOrder: [String],
+        rawRecords: [CleanRawRecord],
+        homeDirectory: String = NSHomeDirectory(),
+        validator: CleanPathValidator? = nil,
+        report: CleanPreviewReport? = nil,
+        appNameResolver: AppBundleNameResolving = StaticAppBundleNameResolver(),
+        scannedAt: Date = Date(),
+        sourceFileMtime: Date? = nil,
+        rawSnapshotText: String = ""
+    ) -> CleanSnapshot {
+        let effectiveValidator = validator ?? CleanPathValidator(homeDirectory: homeDirectory)
+        let normHome = effectiveValidator.homeDirectory
+
         // Deduplicate paths: if the same normalized path appears twice, prefer non-covered over covered.
-        var bestRecordByPath: [String: ParsedLineRecord] = [:]
+        var bestRecordByPath: [String: CleanRawRecord] = [:]
         var orderedUniquePaths: [String] = []
 
         for rec in rawRecords {
@@ -273,7 +334,7 @@ public enum CleanListParser {
             sections: sections,
             coveredPaths: coveredPaths,
             coveredItemCount: totalCoveredCount,
-            rawSnapshotText: cleaned
+            rawSnapshotText: rawSnapshotText
         )
     }
 
@@ -300,15 +361,6 @@ public enum CleanListParser {
 
     private struct ParsedLine {
         let path: String
-        let sizeBytes: Int64?
-        let sizeText: String
-        let itemCount: Int?
-        let coveredBy: String?
-    }
-
-    private struct ParsedLineRecord {
-        let section: String
-        let rawPath: String
         let sizeBytes: Int64?
         let sizeText: String
         let itemCount: Int?
