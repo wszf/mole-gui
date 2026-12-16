@@ -26,20 +26,29 @@ public enum FastCleanSectionKind: String, CaseIterable, Sendable, Equatable, Has
 public struct FastCleanCandidate: Sendable, Equatable, Hashable {
     public let path: String
     public let section: FastCleanSectionKind
+    /// Explicit rule-origin target kind set at the point the scanner matches a Mole rule.
+    /// Defaults to `.unclassified` (`.fuzzy`, fail-closed) if omitted.
+    public let targetKind: FastCleanTargetKind
     /// When `true`, skip sizing and record size as unknown (matches Mole's bulk >100 App Support rule).
     public let skipSizing: Bool
     /// When `true`, the item is a top-level `~/.Trash` entry and uses Mole's `#1517` exemption
     /// (skips `should_protect_path`, still enforces whitelist / compiled-model-cache / SQLite).
     public let isTrashTopLevel: Bool
 
+    public var trustLevel: FastCleanTrustLevel {
+        targetKind.trustLevel
+    }
+
     public init(
         path: String,
         section: FastCleanSectionKind,
+        targetKind: FastCleanTargetKind = .unclassified,
         skipSizing: Bool = false,
         isTrashTopLevel: Bool = false
     ) {
         self.path = path
         self.section = section
+        self.targetKind = targetKind
         self.skipSizing = skipSizing
         self.isTrashTopLevel = isTrashTopLevel
     }
@@ -207,12 +216,15 @@ public enum FastCleanTargets {
                 {
                     continue
                 }
-                appendEligible(entry, section: .userEssentials, ctx: ctx, into: &out)
+                let cacheTargetKind: FastCleanTargetKind = Self.isAmbiguousReverseDNSCacheName(name)
+                    ? .ambiguousReverseDNSCache
+                    : .userAppCache
+                appendEligible(entry, section: .userEssentials, targetKind: cacheTargetKind, ctx: ctx, into: &out)
             }
         }
 
         // 2. User app logs (`user.sh:278-319, 401`)
-        collectUserLogDirectory(ctx.homePath("Library/Logs"), section: .userEssentials, ctx: ctx, into: &out)
+        collectUserLogDirectory(ctx.homePath("Library/Logs"), section: .userEssentials, targetKind: .userAppLog, ctx: ctx, into: &out)
 
         // 3. Trash (`user.sh:42-124, 403`)
         let trashDir = ctx.homePath(".Trash")
@@ -223,6 +235,7 @@ public enum FastCleanTargets {
                     appendEligible(
                         item,
                         section: .userEssentials,
+                        targetKind: .userTrash,
                         ctx: ctx,
                         isTrashTopLevel: true,
                         into: &out
@@ -239,7 +252,7 @@ public enum FastCleanTargets {
             "com.apple.LSSharedFileList.RecentServers.sfl2",
             "com.apple.LSSharedFileList.RecentHosts.sfl2",
         ] {
-            appendEligible(sharedFileList + "/" + sfl, section: .userEssentials, ctx: ctx, into: &out)
+            appendEligible(sharedFileList + "/" + sfl, section: .userEssentials, targetKind: .recentItemsSharedFileList, ctx: ctx, into: &out)
         }
 
         return out
@@ -251,31 +264,31 @@ public enum FastCleanTargets {
         var out: [FastCleanCandidate] = []
 
         // System/Apple user caches (`user.sh:1356-1375`)
-        appendVisibleChildren(of: ctx.homePath("Library/Saved Application State"), section: .appCaches, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.apple.photoanalysisd"), section: .appCaches, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.apple.akd"), section: .appCaches, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.apple.WebKit.Networking"), section: .appCaches, ctx: ctx, into: &out)
-        collectUserLogDirectory(ctx.homePath("Library/DiagnosticReports"), section: .appCaches, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.apple.QuickLook.thumbnailcache"), section: .appCaches, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/Quick Look"), section: .appCaches, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Saved Application State"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.apple.photoanalysisd"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.apple.akd"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.apple.WebKit.Networking"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
+        collectUserLogDirectory(ctx.homePath("Library/DiagnosticReports"), section: .appCaches, targetKind: .userAppLog, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.apple.QuickLook.thumbnailcache"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/Quick Look"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
         for match in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: "com.apple.iconservices") {
-            appendEligible(match, section: .appCaches, ctx: ctx, into: &out)
+            appendEligible(match, section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: ctx.homePath("Library/IdentityCaches"), section: .appCaches, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Suggestions"), section: .appCaches, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/IdentityCaches"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Suggestions"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
         for sourceDir in listVisibleChildren(of: ctx.homePath("Library/Application Support/AddressBook/Sources")) {
-            appendEligible(sourceDir + "/Photos.cache", section: .appCaches, ctx: ctx, into: &out)
+            appendEligible(sourceDir + "/Photos.cache", section: .appCaches, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
         }
 
         // `clean_support_app_data` (`user.sh:1153-1175`):
         // CrashReporter regular files older than 30 days (`safe_find_delete ... "*" 30 "f"`)
         let crashDir = ctx.homePath("Library/Application Support/CrashReporter")
         for file in findRegularFilesOlderThan(days: 30, in: crashDir, maxDepth: 5, nameGlob: "*", now: ctx.now) {
-            appendEligible(file, section: .appCaches, ctx: ctx, into: &out)
+            appendEligible(file, section: .appCaches, targetKind: .ageBasedHeuristicFile, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: ctx.homePath("Library/Messages/StickerCache"), section: .appCaches, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Messages/Caches/Previews/Attachments"), section: .appCaches, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Messages/Caches/Previews/StickerCache"), section: .appCaches, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Messages/StickerCache"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Messages/Caches/Previews/Attachments"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Messages/Caches/Previews/StickerCache"), section: .appCaches, targetKind: .systemAppleCache, ctx: ctx, into: &out)
 
         // Explicit Apple caches (`user.sh:1386-1408`)
         let explicitCacheDirs = [
@@ -299,7 +312,10 @@ public enum FastCleanTargets {
             "Library/Caches/com.apple.python",
         ]
         for rel in explicitCacheDirs {
-            appendVisibleChildren(of: ctx.homePath(rel), section: .appCaches, ctx: ctx, into: &out)
+            let kind: FastCleanTargetKind = rel.hasPrefix("Library/Containers/")
+                ? .sandboxedContainerCache
+                : .systemAppleCache
+            appendVisibleChildren(of: ctx.homePath(rel), section: .appCaches, targetKind: kind, ctx: ctx, into: &out)
         }
 
         // Sandboxed Containers & Group Containers (`user.sh:1412-1760`):
@@ -316,7 +332,7 @@ public enum FastCleanTargets {
             let cutoff = ctx.now.timeIntervalSince1970 - 3600
             for child in listVisibleChildren(of: pasteboardDir) where !isSymlink(child) {
                 if let mtime = fileMtimeSeconds(child), mtime < cutoff {
-                    appendEligible(child, section: .appCaches, ctx: ctx, into: &out)
+                    appendEligible(child, section: .appCaches, targetKind: .ageBasedHeuristicFile, ctx: ctx, into: &out)
                 }
             }
         }
@@ -337,8 +353,11 @@ public enum FastCleanTargets {
             }
             let cacheDir = container + "/Data/Library/Caches"
             guard isPhysicalNonSymlinkDirectory(cacheDir) else { continue }
+            let kind: FastCleanTargetKind = Self.isAmbiguousReverseDNSCacheName(bundleID)
+                ? .ambiguousReverseDNSCache
+                : .sandboxedContainerCache
             for item in listVisibleChildren(of: cacheDir) where !isSymlink(item) {
-                appendEligible(item, section: .appCaches, ctx: ctx, into: &out)
+                appendEligible(item, section: .appCaches, targetKind: kind, ctx: ctx, into: &out)
             }
         }
     }
@@ -349,11 +368,11 @@ public enum FastCleanTargets {
         var out: [FastCleanCandidate] = []
         let proc = ctx.processSnapshot
 
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.apple.Safari"), section: .browsers, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.apple.Safari"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
 
         // Google Chrome (guard checked BEFORE sizing!)
         if !proc.isGoogleChromeRunning {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/Google/Chrome"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/Google/Chrome"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             let chromeRoot = ctx.homePath("Library/Application Support/Google/Chrome")
             let profileLeaves = [
                 "Application Cache", "Code Cache", "GPUCache",
@@ -361,7 +380,7 @@ public enum FastCleanTargets {
             ]
             for profile in listVisibleDirectories(of: chromeRoot) {
                 for leaf in profileLeaves {
-                    appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                 }
             }
             for topLeaf in [
@@ -369,134 +388,134 @@ public enum FastCleanTargets {
                 "Crashpad/completed", "OptGuideOnDeviceModel",
                 "OptGuideOnDeviceClassifierModel", "optimization_guide_model_store",
             ] {
-                appendVisibleChildren(of: chromeRoot + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: chromeRoot + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
         }
-        appendVisibleChildren(of: ctx.homePath("Library/Application Support/Google/GoogleUpdater/crx_cache"), section: .browsers, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Application Support/Google/GoogleUpdater/crx_cache"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
         for oldFile in globVisibleChildren(in: ctx.homePath("Library/Application Support/Google/GoogleUpdater"), suffix: ".old") {
-            appendEligible(oldFile, section: .browsers, ctx: ctx, into: &out)
+            appendEligible(oldFile, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
         }
 
         // Chromium
         if !proc.isExactProcessRunning(["Chromium"]) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/Chromium"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/Chromium"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
         }
 
         // Microsoft Edge
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.microsoft.edgemac"), section: .browsers, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.microsoft.edgemac"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
 
         // Arc
         let arcSupport = ctx.homePath("Library/Application Support/Arc")
         if isExistingDirectory(arcSupport) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/company.thebrowser.Browser"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/company.thebrowser.Browser"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             if !proc.isExactProcessRunning(["Arc"]) {
                 let arcLeaves = ["Code Cache", "GPUCache", "DawnCache", "GrShaderCache", "GraphiteDawnCache"]
                 for base in [arcSupport, arcSupport + "/User Data"] {
                     for profile in listVisibleDirectories(of: base) {
                         for leaf in arcLeaves {
-                            appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, ctx: ctx, into: &out)
+                            appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                         }
                     }
                     for topLeaf in ["ShaderCache", "GrShaderCache", "GraphiteDawnCache", "component_crx_cache", "extensions_crx_cache", "Crashpad/completed"] {
-                        appendVisibleChildren(of: base + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                        appendVisibleChildren(of: base + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                     }
                 }
             }
         }
 
         // Dia
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/company.thebrowser.dia"), section: .browsers, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/company.thebrowser.dia"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
         if isExistingDirectory(ctx.homePath("Library/Application Support/Dia")) && !proc.isExactProcessRunning(["Dia"]) {
             for profile in listVisibleDirectories(of: ctx.homePath("Library/Caches/Dia/User Data")) {
-                appendVisibleChildren(of: profile + "/Cache", section: .browsers, ctx: ctx, into: &out)
-                appendVisibleChildren(of: profile + "/Code Cache", section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: profile + "/Cache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
+                appendVisibleChildren(of: profile + "/Code Cache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
             let diaUserData = ctx.homePath("Library/Application Support/Dia/User Data")
             for topLeaf in ["GraphiteDawnCache", "GPUPersistentCache", "component_crx_cache", "extensions_crx_cache"] {
-                appendVisibleChildren(of: diaUserData + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: diaUserData + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
             for profile in listVisibleDirectories(of: diaUserData) {
                 for leaf in ["DawnGraphiteCache", "DawnWebGPUCache", "GPUCache"] {
-                    appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                 }
             }
         }
 
         // Brave
         if isExistingDirectory(ctx.homePath("Library/Application Support/BraveSoftware")) && !proc.isExactProcessRunning(["Brave Browser"]) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/BraveSoftware/Brave-Browser"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/BraveSoftware/Brave-Browser"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             let braveRoot = ctx.homePath("Library/Application Support/BraveSoftware/Brave-Browser")
             for profile in listVisibleDirectories(of: braveRoot) {
                 for leaf in ["Application Cache", "Code Cache", "GPUCache", "DawnCache", "GrShaderCache", "GraphiteDawnCache"] {
-                    appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                 }
             }
             for topLeaf in ["component_crx_cache", "ShaderCache", "GrShaderCache", "GraphiteDawnCache", "Crashpad/completed"] {
-                appendVisibleChildren(of: braveRoot + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: braveRoot + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
         }
 
         // Helium & Yandex
         if isExistingDirectory(ctx.homePath("Library/Application Support/net.imput.helium")) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/net.imput.helium"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/net.imput.helium"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             let helium = ctx.homePath("Library/Application Support/net.imput.helium")
             for profile in listVisibleDirectories(of: helium) {
-                appendVisibleChildren(of: profile + "/GPUCache", section: .browsers, ctx: ctx, into: &out)
-                appendVisibleChildren(of: profile + "/Application Cache", section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: profile + "/GPUCache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
+                appendVisibleChildren(of: profile + "/Application Cache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
             for topLeaf in ["component_crx_cache", "extensions_crx_cache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache"] {
-                appendVisibleChildren(of: helium + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: helium + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
         }
         if isExistingDirectory(ctx.homePath("Library/Application Support/Yandex")) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/Yandex/YandexBrowser"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/Yandex/YandexBrowser"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             let yandex = ctx.homePath("Library/Application Support/Yandex/YandexBrowser")
             for topLeaf in ["ShaderCache", "GrShaderCache", "GraphiteDawnCache"] {
-                appendVisibleChildren(of: yandex + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: yandex + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
             for profile in listVisibleDirectories(of: yandex) {
-                appendVisibleChildren(of: profile + "/GPUCache", section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: profile + "/GPUCache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
         }
 
         // Firefox
         if !proc.isExactProcessRunning(["Firefox"]) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/Firefox"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/Firefox"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             for profile in listVisibleDirectories(of: ctx.homePath("Library/Application Support/Firefox/Profiles")) {
-                appendVisibleChildren(of: profile + "/cache2", section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: profile + "/cache2", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
         }
 
         // Opera, Vivaldi, Comet, Orion, Zen, QQBrowser3, BrowserOS
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.operasoftware.Opera"), section: .browsers, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.operasoftware.Opera"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
         if isExistingDirectory(ctx.homePath("Library/Application Support/Vivaldi")) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.vivaldi.Vivaldi"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.vivaldi.Vivaldi"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             if !proc.isExactProcessRunning(["Vivaldi"]) {
                 let vivaldi = ctx.homePath("Library/Application Support/Vivaldi")
                 for profile in listVisibleDirectories(of: vivaldi) {
                     for leaf in ["Code Cache", "GPUCache", "DawnCache", "GrShaderCache", "GraphiteDawnCache"] {
-                        appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, ctx: ctx, into: &out)
+                        appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                     }
                 }
                 for topLeaf in ["ShaderCache", "GrShaderCache", "GraphiteDawnCache", "Crashpad/completed"] {
-                    appendVisibleChildren(of: vivaldi + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: vivaldi + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                 }
             }
         }
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/Comet"), section: .browsers, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.kagi.kagimacOS"), section: .browsers, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/zen"), section: .browsers, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/Comet"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.kagi.kagimacOS"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/zen"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
 
         if isExistingDirectory(ctx.homePath("Library/Application Support/QQBrowser3")) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.tencent.QQBrowser3"), section: .browsers, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.tencent.QQBrowser3"), section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             if !proc.isExactProcessRunning(["QQBrowser3"]) {
                 let qq = ctx.homePath("Library/Application Support/QQBrowser3")
                 for profile in listVisibleDirectories(of: qq) {
-                    appendVisibleChildren(of: profile + "/Code Cache", section: .browsers, ctx: ctx, into: &out)
-                    appendVisibleChildren(of: profile + "/GPUCache", section: .browsers, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: profile + "/Code Cache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: profile + "/GPUCache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                 }
                 for topLeaf in ["ShaderCache", "GrShaderCache", "GraphiteDawnCache", "component_crx_cache", "Crashpad/completed"] {
-                    appendVisibleChildren(of: qq + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: qq + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                 }
             }
         }
@@ -508,17 +527,17 @@ public enum FastCleanTargets {
                 || isExistingDirectory(ctx.homePath("Library/Caches/BrowserOS")))
         {
             for profile in listVisibleDirectories(of: ctx.homePath("Library/Caches/BrowserOS")) {
-                appendVisibleChildren(of: profile + "/Cache", section: .browsers, ctx: ctx, into: &out)
-                appendVisibleChildren(of: profile + "/Code Cache", section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: profile + "/Cache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
+                appendVisibleChildren(of: profile + "/Code Cache", section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
             let bos = ctx.homePath("Library/Application Support/BrowserOS")
             for profile in listVisibleDirectories(of: bos) {
                 for leaf in ["GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"] {
-                    appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: profile + "/" + leaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
                 }
             }
             for topLeaf in ["ShaderCache", "GrShaderCache", "GraphiteDawnCache", "GPUPersistentCache", "component_crx_cache", "Crashpad/completed"] {
-                appendVisibleChildren(of: bos + "/" + topLeaf, section: .browsers, ctx: ctx, into: &out)
+                appendVisibleChildren(of: bos + "/" + topLeaf, section: .browsers, targetKind: .browserCache, ctx: ctx, into: &out)
             }
         }
 
@@ -532,38 +551,38 @@ public enum FastCleanTargets {
         let proc = ctx.processSnapshot
 
         if !proc.isExactProcessRunning(["Dropbox"]) {
-            appendEligible(ctx.homePath("Library/Caches/com.getdropbox.dropbox"), section: .cloudAndOffice, ctx: ctx, into: &out)
+            appendEligible(ctx.homePath("Library/Caches/com.getdropbox.dropbox"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
             for m in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: "com.dropbox.") {
-                appendEligible(m, section: .cloudAndOffice, ctx: ctx, into: &out)
+                appendEligible(m, section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
             }
         }
         if !proc.isExactProcessRunning(["Google Drive"]) {
-            appendEligible(ctx.homePath("Library/Caches/com.google.GoogleDrive"), section: .cloudAndOffice, ctx: ctx, into: &out)
+            appendEligible(ctx.homePath("Library/Caches/com.google.GoogleDrive"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
         }
-        appendEligible(ctx.homePath("Library/Caches/com.baidu.netdisk"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.alibaba.teambitiondisk"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.box.desktop"), section: .cloudAndOffice, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.baidu.netdisk"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.alibaba.teambitiondisk"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.box.desktop"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
         if !proc.isExactProcessRunning(["OneDrive"]) {
-            appendEligible(ctx.homePath("Library/Caches/com.microsoft.OneDrive"), section: .cloudAndOffice, ctx: ctx, into: &out)
+            appendEligible(ctx.homePath("Library/Caches/com.microsoft.OneDrive"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
         }
 
         // Office apps (`user.sh:2534-2560`)
-        appendEligible(ctx.homePath("Library/Caches/com.microsoft.Word"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Word/Data/Library/Caches"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Word/Data/tmp"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Word/Data/Library/Logs"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.microsoft.Excel"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Excel/Data/Library/Caches"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Excel/Data/tmp"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Excel/Data/Library/Logs"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.microsoft.Powerpoint"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.microsoft.Outlook"), section: .cloudAndOffice, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.microsoft.Word"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Word/Data/Library/Caches"), section: .cloudAndOffice, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Word/Data/tmp"), section: .cloudAndOffice, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Word/Data/Library/Logs"), section: .cloudAndOffice, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.microsoft.Excel"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Excel/Data/Library/Caches"), section: .cloudAndOffice, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Excel/Data/tmp"), section: .cloudAndOffice, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Containers/com.microsoft.Excel/Data/Library/Logs"), section: .cloudAndOffice, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.microsoft.Powerpoint"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.microsoft.Outlook"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
         for m in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: "com.apple.iWork.") {
-            appendEligible(m, section: .cloudAndOffice, ctx: ctx, into: &out)
+            appendEligible(m, section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
         }
-        appendEligible(ctx.homePath("Library/Caches/com.kingsoft.wpsoffice.mac"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/org.mozilla.thunderbird"), section: .cloudAndOffice, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.apple.mail"), section: .cloudAndOffice, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.kingsoft.wpsoffice.mac"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/org.mozilla.thunderbird"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/com.apple.mail"), section: .cloudAndOffice, targetKind: .cloudAndOfficeCache, ctx: ctx, into: &out)
 
         return out
     }
@@ -576,69 +595,69 @@ public enum FastCleanTargets {
 
         // 5.1 npm / pnpm / corepack / bun / tnpm / Yarn v1 (`dev.sh:662-723`)
         for sub in ["_cacache", "_logs", "_prebuilds"] {
-            appendVisibleChildren(of: ctx.homePath(".npm/" + sub), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath(".npm/" + sub), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
         for metaDir in globVisibleChildren(in: ctx.homePath("Library/Caches/pnpm"), prefix: "metadata") {
-            appendVisibleChildren(of: metaDir, section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: metaDir, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
         // Bun cache (`dev.sh:619-624`): Mole calls safe_clean on `~/.bun/install/cache/*` when `bun` is NOT in PATH.
         if !ctx.isExecutableInPath("bun") && !proc.isBunRunning {
-            appendVisibleChildren(of: ctx.homePath(".bun/install/cache"), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath(".bun/install/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: ctx.homePath(".tnpm/_cacache"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".tnpm/_logs"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/Yarn"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".tnpm/_cacache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".tnpm/_logs"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/Yarn"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
 
         // 5.2 Python (`dev.sh:949-980`)
-        appendVisibleChildren(of: ctx.homePath(".pyenv/cache"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".cache/poetry"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/pypoetry/artifacts"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/pypoetry/cache"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".pyenv/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".cache/poetry"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/pypoetry/artifacts"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/pypoetry/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         if !ctx.isExecutableInPath("uv") && !proc.isExactProcessRunning(["uv", "uvx"]) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/uv"), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/uv"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: ctx.homePath(".cache/ruff"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".cache/mypy"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".pytest_cache"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".cache/ruff"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".cache/mypy"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".pytest_cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
 
         // 5.3 mise (`dev.sh:1281-1303`)
         if !ctx.isExecutableInPath("mise") {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/mise"), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/mise"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
 
         // 5.4 Rust (`dev.sh:1474-1496`)
         let cargoHome = resolveToolHome(ctx.environment["CARGO_HOME"], fallback: ctx.homePath(".cargo"))
         let rustupHome = resolveToolHome(ctx.environment["RUSTUP_HOME"], fallback: ctx.homePath(".rustup"))
         if !proc.isRustBuildRunning {
-            appendVisibleChildren(of: cargoHome + "/registry/cache", section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: cargoHome + "/registry/cache", section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: rustupHome + "/downloads", section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: rustupHome + "/downloads", section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
 
         // 5.5 Ruby & Perl (`dev.sh:1498-1510`)
-        appendVisibleChildren(of: ctx.homePath(".rbenv/cache"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".gem/specs"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".rbenv/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".gem/specs"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         for rubyVer in listVisibleDirectories(of: ctx.homePath(".gem/ruby")) {
             for gem in globVisibleChildren(in: rubyVer + "/cache", suffix: ".gem") {
-                appendEligible(gem, section: .developerTools, ctx: ctx, into: &out)
+                appendEligible(gem, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
             }
         }
-        appendVisibleChildren(of: ctx.homePath(".bundle/cache"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".cpan/build"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".bundle/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".cpan/build"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
 
         // 5.6 Docker & Cloud (`dev.sh:1727-1769`)
-        appendVisibleChildren(of: ctx.homePath(".docker/buildx/cache"), section: .developerTools, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath(".kube/cache/discovery"), section: .developerTools, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath(".kube/cache/http"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".local/share/containers/storage/tmp"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".config/gcloud/logs"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".azure/logs"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".docker/buildx/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath(".kube/cache/discovery"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath(".kube/cache/http"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".local/share/containers/storage/tmp"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".config/gcloud/logs"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".azure/logs"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
 
         // 5.7 Shell (`dev.sh:6447-6463`)
         for omzEntry in listVisibleChildren(of: ctx.homePath(".oh-my-zsh/cache")) {
             if (omzEntry as NSString).lastPathComponent == "completions" { continue }
-            appendEligible(omzEntry, section: .developerTools, ctx: ctx, into: &out)
+            appendEligible(omzEntry, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: ctx.homePath(".cache/pre-commit"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".cache/pre-commit"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
 
         // 5.8 Frontend (`dev.sh:1771-1783`)
         for rel in [
@@ -646,33 +665,34 @@ public enum FastCleanTargets {
             ".turbo/cache", ".vite/cache", ".cache/vite", ".cache/webpack",
             ".parcel-cache", ".cache/eslint", ".cache/prettier",
         ] {
-            appendVisibleChildren(of: ctx.homePath(rel), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath(rel), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
 
         // 5.9 Project caches (`.next/cache/*`, `__pycache__`, `.dart_tool`, sibling `build/`) (`caches.sh:270-1157`)
+        // Always FUZZY (`.projectCacheWalk`): locked until authoritative background Mole dry-run lists the path.
         if ctx.enableProjectCacheScan && !Task.isCancelled {
             let projectCacheTargets = scanProjectCaches(ctx: ctx)
             for path in projectCacheTargets {
-                appendEligible(path, section: .developerTools, ctx: ctx, into: &out)
+                appendEligible(path, section: .developerTools, targetKind: .projectCacheWalk, ctx: ctx, into: &out)
             }
         }
 
         // 5.10 Mobile (`dev.sh:3314-3339`)
         for studioDir in globVisibleChildren(in: ctx.homePath("Library/Caches/Google"), prefix: "AndroidStudio") {
-            appendVisibleChildren(of: studioDir, section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: studioDir, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: ctx.homePath(".android/build-cache"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".android/cache"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".android/build-cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".android/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         if !proc.isXcodeBuildToolingRunning {
-            appendVisibleChildren(of: ctx.homePath("Library/Developer/Xcode/UserData/IB Support"), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Developer/Xcode/UserData/IB Support"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: ctx.homePath(".cache/swift-package-manager"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/org.swift.swiftpm"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".cache/swift-package-manager"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/org.swift.swiftpm"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         for expoSub in [
             "expo-go", "android-apk-cache", "ios-simulator-app-cache",
             "native-modules-cache", "schema-cache", "template-cache", "versions-cache",
         ] {
-            appendVisibleChildren(of: ctx.homePath(".expo/" + expoSub), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath(".expo/" + expoSub), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
 
         // 5.11 JVM / Gradle (`dev.sh:3342-3465`)
@@ -680,28 +700,28 @@ public enum FastCleanTargets {
         if isPhysicalNonSymlinkDirectory(gradleRoot) && !proc.isGradleDaemonRunning {
             for buildCache in globVisibleChildren(in: gradleRoot + "/caches", prefix: "build-cache-") {
                 if isExistingDirectory(buildCache) {
-                    appendVisibleChildren(of: buildCache, section: .developerTools, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: buildCache, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
                 }
             }
             for sub in ["notifications", "daemon", "workers"] {
                 let subDir = gradleRoot + "/" + sub
                 if isPhysicalNonSymlinkDirectory(subDir) {
-                    appendVisibleChildren(of: subDir, section: .developerTools, ctx: ctx, into: &out)
+                    appendVisibleChildren(of: subDir, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
                 }
             }
         }
-        appendVisibleChildren(of: ctx.homePath("Library/Logs/JetBrains"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Logs/JetBrains"), section: .developerTools, targetKind: .userAppLog, ctx: ctx, into: &out)
 
         // 5.12 Other langs & Clang ModuleCache (`dev.sh:915-946, 4515-4532`)
-        appendVisibleChildren(of: ctx.homePath(".composer/cache"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/composer"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".cache/bazel"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".cache/zig"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".composer/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/composer"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".cache/bazel"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".cache/zig"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         if !proc.isClangToolingRunning, let darwinCache = ctx.darwinUserCacheDirectory {
             let clangRoot = darwinCache + "/clang"
             if isPhysicalNonSymlinkDirectory(clangRoot) {
                 for child in listAllChildren(of: clangRoot) where !isSymlink(child) {
-                    appendEligible(child, section: .developerTools, ctx: ctx, into: &out)
+                    appendEligible(child, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
                 }
             }
         }
@@ -722,19 +742,19 @@ public enum FastCleanTargets {
             ".cache/curl", ".cache/wget",
             "Library/Caches/curl", "Library/Caches/wget",
         ] {
-            appendVisibleChildren(of: ctx.homePath(rel), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath(rel), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
         for m in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: "com.navicat.") {
-            appendEligible(m, section: .developerTools, ctx: ctx, into: &out)
+            appendEligible(m, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
         for m in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: "com.dbeaver.") {
-            appendEligible(m, section: .developerTools, ctx: ctx, into: &out)
+            appendEligible(m, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
-        appendEligible(ctx.homePath("Library/Caches/com.redis.RedisInsight"), section: .developerTools, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.redis.RedisInsight"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
 
         // 5.14 Dev misc (`dev.sh:6340-6445`)
         for m in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: "com.unity3d.") {
-            appendVisibleChildren(of: m, section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: m, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
         for rel in [
             "Library/Caches/com.mongodb.compass",
@@ -746,7 +766,10 @@ public enum FastCleanTargets {
             ".cache/opencode",
             "Library/Application Support/com.wondershare.Installer",
         ] {
-            appendVisibleChildren(of: ctx.homePath(rel), section: .developerTools, ctx: ctx, into: &out)
+            let kind: FastCleanTargetKind = rel.hasPrefix("Library/Application Support/")
+                ? .appSupportExplicitCache
+                : .developerToolFixedCache
+            appendVisibleChildren(of: ctx.homePath(rel), section: .developerTools, targetKind: kind, ctx: ctx, into: &out)
         }
 
         // Electron dev apps: check running process BEFORE enumerating/sizing (eliminates Filo 15.2s waste!).
@@ -761,7 +784,7 @@ public enum FastCleanTargets {
             guard isExistingDirectory(baseDir) else { continue }
             guard !proc.isNamedAppRunning(app.owner) else { continue }
             for sub in app.subdirs {
-                appendVisibleChildren(of: baseDir + "/" + sub, section: .developerTools, ctx: ctx, into: &out)
+                appendVisibleChildren(of: baseDir + "/" + sub, section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             }
         }
 
@@ -775,7 +798,7 @@ public enum FastCleanTargets {
                     for leaf in ["Cache", "Code Cache"] {
                         let leafDir = part + "/" + leaf
                         if isPhysicalNonSymlinkDirectory(leafDir) {
-                            appendVisibleChildren(of: leafDir, section: .developerTools, ctx: ctx, into: &out)
+                            appendVisibleChildren(of: leafDir, section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
                         }
                     }
                 }
@@ -785,32 +808,32 @@ public enum FastCleanTargets {
         // Cursor Agent logs (> 7 days) (`dev.sh:6419-6433`)
         let cursorAgentDir = ctx.homePath(".local/share/cursor-agent")
         for file in findRegularFilesOlderThan(days: 7, in: cursorAgentDir, maxDepth: 5, nameGlob: "*.log", now: ctx.now) {
-            appendEligible(file, section: .developerTools, ctx: ctx, into: &out)
+            appendEligible(file, section: .developerTools, targetKind: .ageBasedHeuristicFile, ctx: ctx, into: &out)
         }
         let cursorWorkerDir = ctx.homePath("Library/Application Support/Cursor/User/globalStorage/anysphere.cursor-agent-worker")
         for file in findRegularFilesOlderThan(days: 7, in: cursorWorkerDir, maxDepth: 5, nameGlob: "cursor-agent-worker-*.log", now: ctx.now) {
-            appendEligible(file, section: .developerTools, ctx: ctx, into: &out)
+            appendEligible(file, section: .developerTools, targetKind: .ageBasedHeuristicFile, ctx: ctx, into: &out)
         }
 
         // Elixir & OCaml (`dev.sh:6473-6483`)
-        appendVisibleChildren(of: ctx.homePath(".hex/cache"), section: .developerTools, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".opam/download-cache"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".hex/cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".opam/download-cache"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
 
         // 5.15 Xcode & CoreSimulator (`app_caches.sh:215-537`)
         if !proc.isCoreSimulatorProcessRunning && !isAnySimulatorBooted(ctx: ctx) {
-            appendVisibleChildren(of: ctx.homePath("Library/Developer/CoreSimulator/Caches"), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Developer/CoreSimulator/Caches"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
             for devDir in listVisibleDirectories(of: ctx.homePath("Library/Developer/CoreSimulator/Devices")) {
-                appendVisibleChildren(of: devDir + "/data/tmp", section: .developerTools, ctx: ctx, into: &out)
+                appendVisibleChildren(of: devDir + "/data/tmp", section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
             }
-            appendVisibleChildren(of: ctx.homePath("Library/Logs/CoreSimulator"), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Logs/CoreSimulator"), section: .developerTools, targetKind: .userAppLog, ctx: ctx, into: &out)
         }
 
         if !proc.isXcodeBuildToolingRunning {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.apple.dt.Xcode"), section: .developerTools, ctx: ctx, into: &out)
-            appendVisibleChildren(of: ctx.homePath("Library/Developer/Xcode/Products"), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.apple.dt.Xcode"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Developer/Xcode/Products"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
             let ddDir = ctx.homePath("Library/Developer/Xcode/DerivedData")
             for proj in listVisibleDirectories(of: ddDir) {
-                appendEligible(proj, section: .developerTools, ctx: ctx, into: &out)
+                appendEligible(proj, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
             }
         }
 
@@ -818,29 +841,29 @@ public enum FastCleanTargets {
         if !proc.isNamedAppRunning("Visual Studio Code") {
             let vscode = ctx.homePath("Library/Application Support/Code")
             for sub in ["logs", "Cache", "CachedExtensionVSIXs", "CachedData"] {
-                appendVisibleChildren(of: vscode + "/" + sub, section: .developerTools, ctx: ctx, into: &out)
+                appendVisibleChildren(of: vscode + "/" + sub, section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             }
             for ws in listVisibleDirectories(of: vscode + "/WebStorage") {
-                appendVisibleChildren(of: ws + "/CacheStorage", section: .developerTools, ctx: ctx, into: &out)
+                appendVisibleChildren(of: ws + "/CacheStorage", section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             }
         }
         for sub in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: "com.sublimetext.") {
-            appendVisibleChildren(of: sub, section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: sub, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/Zed"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/Zed"), section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         if !proc.isNamedAppRunning("Zed") {
-            appendVisibleChildren(of: ctx.homePath("Library/Application Support/Zed/node/cache"), section: .developerTools, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Application Support/Zed/node/cache"), section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             for nodeVer in globVisibleChildren(in: ctx.homePath("Library/Application Support/Zed/node"), prefix: "node-v") {
-                appendVisibleChildren(of: nodeVer + "/cache", section: .developerTools, ctx: ctx, into: &out)
+                appendVisibleChildren(of: nodeVer + "/cache", section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             }
         }
-        appendVisibleChildren(of: ctx.homePath("Library/Logs/Zed"), section: .developerTools, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Logs/Zed"), section: .developerTools, targetKind: .userAppLog, ctx: ctx, into: &out)
 
         // Obsolete VS Code / Cursor extensions (`.obsolete` JSON) (`app_caches.sh:589-613`)
         for extRootRel in [".vscode/extensions", ".vscode-insiders/extensions", ".cursor/extensions"] {
             let extRoot = ctx.homePath(extRootRel)
             for staleDir in obsoleteExtensionDirs(in: extRoot) {
-                appendEligible(staleDir, section: .developerTools, ctx: ctx, into: &out)
+                appendEligible(staleDir, section: .developerTools, targetKind: .obsoleteIDEExtension, ctx: ctx, into: &out)
             }
         }
 
@@ -849,7 +872,7 @@ public enum FastCleanTargets {
         {
             let cb = ctx.homePath("Library/Application Support/CodeBuddy CN")
             for sub in ["Cache", "CachedData", "CachedExtensionVSIXs", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "logs"] {
-                appendVisibleChildren(of: cb + "/" + sub, section: .developerTools, ctx: ctx, into: &out)
+                appendVisibleChildren(of: cb + "/" + sub, section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             }
         }
         if isExistingDirectory(ctx.homePath("Library/Application Support/Cursor"))
@@ -857,10 +880,10 @@ public enum FastCleanTargets {
         {
             let cursor = ctx.homePath("Library/Application Support/Cursor")
             for sub in ["Cache", "CachedData", "CachedExtensionVSIXs", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "logs"] {
-                appendVisibleChildren(of: cursor + "/" + sub, section: .developerTools, ctx: ctx, into: &out)
+                appendVisibleChildren(of: cursor + "/" + sub, section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             }
             for ws in listVisibleDirectories(of: cursor + "/WebStorage") {
-                appendVisibleChildren(of: ws + "/CacheStorage", section: .developerTools, ctx: ctx, into: &out)
+                appendVisibleChildren(of: ws + "/CacheStorage", section: .developerTools, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             }
         }
 
@@ -869,7 +892,7 @@ public enum FastCleanTargets {
             if dl.hasSuffix(".incomplete") && !ctx.processSnapshot.hasCompleteOpenHandleVisibility {
                 continue
             }
-            appendEligible(dl, section: .developerTools, ctx: ctx, into: &out)
+            appendEligible(dl, section: .developerTools, targetKind: .developerToolFixedCache, ctx: ctx, into: &out)
         }
 
         return out
@@ -907,7 +930,7 @@ public enum FastCleanTargets {
         for app in guardedAppSupportCaches {
             guard !proc.isNamedAppRunning(app.owner) else { continue }
             for rel in app.paths {
-                appendVisibleChildren(of: ctx.homePath(rel), section: .appsAndUtilities, ctx: ctx, into: &out)
+                appendVisibleChildren(of: ctx.homePath(rel), section: .appsAndUtilities, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
             }
         }
 
@@ -1005,7 +1028,17 @@ public enum FastCleanTargets {
             "Library/Caches/cx.c3.theunarchiver",
         ]
         for rel in childSweepDirs {
-            appendVisibleChildren(of: ctx.homePath(rel), section: .appsAndUtilities, ctx: ctx, into: &out)
+            let kind: FastCleanTargetKind
+            if rel.hasPrefix("Library/Application Support/") {
+                kind = .appSupportExplicitCache
+            } else if rel.hasPrefix("Library/Containers/") {
+                kind = .sandboxedContainerCache
+            } else if rel.hasPrefix("Library/Logs/") {
+                kind = .userAppLog
+            } else {
+                kind = .appUtilityExplicitCache
+            }
+            appendVisibleChildren(of: ctx.homePath(rel), section: .appsAndUtilities, targetKind: kind, ctx: ctx, into: &out)
         }
 
         // Prefix-globbed app caches
@@ -1018,7 +1051,7 @@ public enum FastCleanTargets {
         ]
         for prefix in prefixGlobs {
             for dir in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: prefix) {
-                appendVisibleChildren(of: dir, section: .appsAndUtilities, ctx: ctx, into: &out)
+                appendVisibleChildren(of: dir, section: .appsAndUtilities, targetKind: .appUtilityExplicitCache, ctx: ctx, into: &out)
             }
         }
 
@@ -1049,37 +1082,45 @@ public enum FastCleanTargets {
             "Library/Logs/warp.log",
         ]
         for rel in wholeTargets {
-            appendEligible(ctx.homePath(rel), section: .appsAndUtilities, ctx: ctx, into: &out)
+            let kind: FastCleanTargetKind
+            if rel.hasPrefix("Library/Containers/") {
+                kind = .sandboxedContainerCache
+            } else if rel.hasPrefix("Library/Logs/") {
+                kind = .userAppLog
+            } else {
+                kind = .appUtilityExplicitCache
+            }
+            appendEligible(ctx.homePath(rel), section: .appsAndUtilities, targetKind: kind, ctx: ctx, into: &out)
         }
 
         for prefix in ["com.downie.Downie-", "com.eudic.", "com.cleanshot.", "com.airmail.", "com.any.do."] {
             for match in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: prefix) {
-                appendEligible(match, section: .appsAndUtilities, ctx: ctx, into: &out)
+                appendEligible(match, section: .appsAndUtilities, targetKind: .appUtilityExplicitCache, ctx: ctx, into: &out)
             }
         }
 
         // Shell completion dotfiles `~/.zcompdump*` (`app_caches.sh:2282`)
         for zcomp in globAllChildren(in: ctx.homeDirectory, prefix: ".zcompdump") {
-            appendEligible(zcomp, section: .appsAndUtilities, ctx: ctx, into: &out)
+            appendEligible(zcomp, section: .appsAndUtilities, targetKind: .appUtilityExplicitCache, ctx: ctx, into: &out)
         }
 
         // Feishu disk caches (`app_caches.sh:1191-1195`)
         if !proc.isFeishuOrLarkRunning {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/LarkShell"), section: .appsAndUtilities, ctx: ctx, into: &out)
-            appendVisibleChildren(of: ctx.homePath("Library/Containers/com.bytedance.macos.feishu/Data/Library/Caches"), section: .appsAndUtilities, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/LarkShell"), section: .appsAndUtilities, targetKind: .appUtilityExplicitCache, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Containers/com.bytedance.macos.feishu/Data/Library/Caches"), section: .appsAndUtilities, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
         }
 
         // Figma Desktop caches (`app_caches.sh:1263-1298`)
         if !proc.isNamedAppRunning("Figma") {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.figma.Desktop"), section: .appsAndUtilities, ctx: ctx, into: &out)
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.figma.agent"), section: .appsAndUtilities, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.figma.Desktop"), section: .appsAndUtilities, targetKind: .appUtilityExplicitCache, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.figma.agent"), section: .appsAndUtilities, targetKind: .appUtilityExplicitCache, ctx: ctx, into: &out)
             let figmaRoot = ctx.homePath("Library/Application Support/Figma/DesktopProfile")
             if isPhysicalNonSymlinkDirectory(figmaRoot) {
                 for profile in listVisibleDirectories(of: figmaRoot) where !isSymlink(profile) {
                     for leaf in ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"] {
                         let leafDir = profile + "/" + leaf
                         if isPhysicalNonSymlinkDirectory(leafDir) {
-                            appendVisibleChildren(of: leafDir, section: .appsAndUtilities, ctx: ctx, into: &out)
+                            appendVisibleChildren(of: leafDir, section: .appsAndUtilities, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
                         }
                     }
                 }
@@ -1093,7 +1134,7 @@ public enum FastCleanTargets {
             "Library/Application Support/LarkInternational/update/update_downloading",
         ] {
             for stale in collectStaleRegularFiles(in: ctx.homePath(rel), minAgeSeconds: threeDaysSec, extensions: ["zip", "dmg", "pkg"], now: ctx.now) {
-                appendEligible(stale, section: .appsAndUtilities, ctx: ctx, into: &out)
+                appendEligible(stale, section: .appsAndUtilities, targetKind: .ageBasedHeuristicFile, ctx: ctx, into: &out)
             }
         }
         for rel in [
@@ -1101,7 +1142,7 @@ public enum FastCleanTargets {
             "Library/Application Support/Tabbit/TabbitUpdater/crx_cache",
         ] {
             for stale in collectStaleRegularFiles(in: ctx.homePath(rel), minAgeSeconds: threeDaysSec, extensions: nil, now: ctx.now) {
-                appendEligible(stale, section: .appsAndUtilities, ctx: ctx, into: &out)
+                appendEligible(stale, section: .appsAndUtilities, targetKind: .ageBasedHeuristicFile, ctx: ctx, into: &out)
             }
         }
 
@@ -1112,18 +1153,18 @@ public enum FastCleanTargets {
 
     private static func enumerateVirtualization(ctx: FastCleanEnumerationContext) -> [FastCleanCandidate] {
         var out: [FastCleanCandidate] = []
-        appendEligible(ctx.homePath("Library/Caches/com.vmware.fusion"), section: .virtualization, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.vmware.fusion"), section: .virtualization, targetKind: .virtualizationCache, ctx: ctx, into: &out)
         for m in globVisibleChildren(in: ctx.homePath("Library/Caches"), prefix: "com.parallels.") {
-            appendEligible(m, section: .virtualization, ctx: ctx, into: &out)
+            appendEligible(m, section: .virtualization, targetKind: .virtualizationCache, ctx: ctx, into: &out)
         }
         if !ctx.processSnapshot.isExactProcessRunning(["UTM"]) {
-            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.utmapp.UTM"), section: .virtualization, ctx: ctx, into: &out)
-            appendVisibleChildren(of: ctx.homePath("Library/Containers/com.utmapp.UTM/Data/Library/Caches"), section: .virtualization, ctx: ctx, into: &out)
-            appendVisibleChildren(of: ctx.homePath("Library/Containers/com.utmapp.UTM/Data/tmp"), section: .virtualization, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Caches/com.utmapp.UTM"), section: .virtualization, targetKind: .virtualizationCache, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Containers/com.utmapp.UTM/Data/Library/Caches"), section: .virtualization, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
+            appendVisibleChildren(of: ctx.homePath("Library/Containers/com.utmapp.UTM/Data/tmp"), section: .virtualization, targetKind: .sandboxedContainerCache, ctx: ctx, into: &out)
         }
-        appendEligible(ctx.homePath("VirtualBox VMs/.cache"), section: .virtualization, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath("Library/Caches/lima/download/by-url-sha256"), section: .virtualization, ctx: ctx, into: &out)
-        appendVisibleChildren(of: ctx.homePath(".vagrant.d/tmp"), section: .virtualization, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("VirtualBox VMs/.cache"), section: .virtualization, targetKind: .virtualizationCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath("Library/Caches/lima/download/by-url-sha256"), section: .virtualization, targetKind: .virtualizationCache, ctx: ctx, into: &out)
+        appendVisibleChildren(of: ctx.homePath(".vagrant.d/tmp"), section: .virtualization, targetKind: .virtualizationCache, ctx: ctx, into: &out)
         return out
     }
 
@@ -1139,6 +1180,7 @@ public enum FastCleanTargets {
             "GraphiteDawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "Crashpad",
         ]
 
+        // Generic heuristic walk over arbitrary Application Support subfolders -> always FUZZY (`.appSupportHeuristicWalk`).
         for appDir in listVisibleDirectories(of: appSupportRoot) {
             let appName = (appDir as NSString).lastPathComponent
             if ctx.protection.isPathWhitelisted(appDir)
@@ -1177,11 +1219,11 @@ public enum FastCleanTargets {
                 let children = listAllChildren(of: candidate)
                 if children.count > 100 {
                     // Mirrors `user.sh:2879-2899`: >100 items -> bulk entry with unknown size.
-                    appendEligible(candidate, section: .applicationSupport, ctx: ctx, skipSizing: true, into: &out)
+                    appendEligible(candidate, section: .applicationSupport, targetKind: .appSupportHeuristicWalk, ctx: ctx, skipSizing: true, into: &out)
                     continue
                 }
                 for item in children {
-                    appendEligible(item, section: .applicationSupport, ctx: ctx, into: &out)
+                    appendEligible(item, section: .applicationSupport, targetKind: .appSupportHeuristicWalk, ctx: ctx, into: &out)
                 }
             }
         }
@@ -1193,10 +1235,10 @@ public enum FastCleanTargets {
             guard isExistingDirectory(candidate) else { continue }
             let children = listAllChildren(of: candidate)
             if children.count > 100 {
-                appendEligible(candidate, section: .applicationSupport, ctx: ctx, skipSizing: true, into: &out)
+                appendEligible(candidate, section: .applicationSupport, targetKind: .appSupportHeuristicWalk, ctx: ctx, skipSizing: true, into: &out)
             } else {
                 for item in children {
-                    appendEligible(item, section: .applicationSupport, ctx: ctx, into: &out)
+                    appendEligible(item, section: .applicationSupport, targetKind: .appSupportExplicitCache, ctx: ctx, into: &out)
                 }
             }
         }
@@ -1209,9 +1251,9 @@ public enum FastCleanTargets {
     private static func enumerateAppleSiliconUpdates(ctx: FastCleanEnumerationContext) -> [FastCleanCandidate] {
         guard ctx.isAppleSilicon else { return [] }
         var out: [FastCleanCandidate] = []
-        appendEligible("/Library/Apple/usr/share/rosetta/rosetta_update_bundle", section: .appleSiliconUpdates, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.apple.rosetta.update"), section: .appleSiliconUpdates, ctx: ctx, into: &out)
-        appendEligible(ctx.homePath("Library/Caches/com.apple.amp.mediasevicesd"), section: .appleSiliconUpdates, ctx: ctx, into: &out)
+        appendEligible("/Library/Apple/usr/share/rosetta/rosetta_update_bundle", section: .appleSiliconUpdates, targetKind: .appleSiliconUpdate, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.apple.rosetta.update"), section: .appleSiliconUpdates, targetKind: .appleSiliconUpdate, ctx: ctx, into: &out)
+        appendEligible(ctx.homePath("Library/Caches/com.apple.amp.mediasevicesd"), section: .appleSiliconUpdates, targetKind: .appleSiliconUpdate, ctx: ctx, into: &out)
         return out
     }
 
@@ -1232,7 +1274,7 @@ public enum FastCleanTargets {
         ]
         for dir in dirs where isPhysicalNonSymlinkDirectory(dir) {
             for file in listVisibleChildren(of: dir) where file.hasSuffix(".ipsw") && isRegularNonSymlinkFile(file) {
-                appendEligible(file, section: .deviceBackupsAndFirmware, ctx: ctx, into: &out)
+                appendEligible(file, section: .deviceBackupsAndFirmware, targetKind: .deviceFirmware, ctx: ctx, into: &out)
             }
         }
         return out
@@ -1783,11 +1825,42 @@ public enum FastCleanTargets {
         return data.split(separator: 0).compactMap { String(data: Data($0), encoding: .utf8) }
     }
 
+    private static let knownReverseDNSPrefixes: Set<String> = [
+        "com", "org", "net", "io", "dev", "app", "co", "me", "ai", "tv",
+        "us", "ru", "cn", "jp", "de", "uk", "ch", "fr", "nl", "eu", "edu",
+        "gov", "company", "cloud", "software", "tech", "studio", "tools",
+        "design", "works", "one", "pro", "xyz", "info", "biz", "cc", "gg",
+        "sh", "so", "to", "is", "cx", "ws", "md", "im", "in", "dd", "kr", "tw",
+    ]
+
+    /// Returns `true` when a `~/Library/Caches/<name>` or container folder has a dot-separated name
+    /// that is ambiguous under Mole's reverse-DNS corroboration heuristic (`file_ops.sh:485-536`:
+    /// needs standard reverse-DNS prefix, >= 3 segments, leaf >= 4 chars, and at least one non-`"com"`
+    /// corroborator >= 4 chars). Ambiguous entries are classified `.ambiguousReverseDNSCache` (FUZZY).
+    public static func isAmbiguousReverseDNSCacheName(_ name: String) -> Bool {
+        guard name.contains(".") else { return false }
+        if name.hasPrefix(".") { return true }
+        let parts = name.split(separator: ".").map(String.init)
+        guard parts.count >= 3,
+              let first = parts.first,
+              knownReverseDNSPrefixes.contains(first.lowercased()),
+              let leaf = parts.last,
+              leaf.count >= 4
+        else {
+            return true
+        }
+        let corroborators = parts.dropLast().filter { comp in
+            comp.count >= 4 && comp.lowercased() != "com"
+        }
+        return corroborators.isEmpty
+    }
+
     // MARK: - Core Eligibility Gate (Mirrors `_safe_clean_impl` + `record_dry_run_cleanup_target`)
 
     private static func appendEligible(
         _ rawPath: String,
         section: FastCleanSectionKind,
+        targetKind: FastCleanTargetKind,
         ctx: FastCleanEnumerationContext,
         skipSizing: Bool = false,
         isTrashTopLevel: Bool = false,
@@ -1825,6 +1898,7 @@ public enum FastCleanTargets {
             FastCleanCandidate(
                 path: path,
                 section: section,
+                targetKind: targetKind,
                 skipSizing: skipSizing,
                 isTrashTopLevel: isTrashTopLevel
             )
@@ -1921,6 +1995,7 @@ public enum FastCleanTargets {
     private static func collectUserLogDirectory(
         _ root: String,
         section: FastCleanSectionKind,
+        targetKind: FastCleanTargetKind,
         ctx: FastCleanEnumerationContext,
         into out: inout [FastCleanCandidate]
     ) {
@@ -1943,12 +2018,12 @@ public enum FastCleanTargets {
             if root == userLogsRoot && entry == reportsDir {
                 if isPhysicalNonSymlinkDirectory(reportsDir) {
                     for report in listVisibleChildren(of: reportsDir) {
-                        appendEligible(report, section: section, ctx: ctx, into: &out)
+                        appendEligible(report, section: section, targetKind: targetKind, ctx: ctx, into: &out)
                     }
                 }
                 continue
             }
-            appendEligible(entry, section: section, ctx: ctx, into: &out)
+            appendEligible(entry, section: section, targetKind: targetKind, ctx: ctx, into: &out)
         }
     }
 
@@ -2064,11 +2139,12 @@ public enum FastCleanTargets {
     private static func appendVisibleChildren(
         of dir: String,
         section: FastCleanSectionKind,
+        targetKind: FastCleanTargetKind,
         ctx: FastCleanEnumerationContext,
         into out: inout [FastCleanCandidate]
     ) {
         for child in listVisibleChildren(of: dir) {
-            appendEligible(child, section: section, ctx: ctx, into: &out)
+            appendEligible(child, section: section, targetKind: targetKind, ctx: ctx, into: &out)
         }
     }
 

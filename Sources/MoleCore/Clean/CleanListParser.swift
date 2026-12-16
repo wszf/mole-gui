@@ -126,6 +126,7 @@ public struct CleanRawRecord: Sendable, Equatable {
     public let sizeText: String
     public let itemCount: Int?
     public let coveredBy: String?
+    public let targetKind: FastCleanTargetKind
 
     public init(
         section: String,
@@ -133,7 +134,8 @@ public struct CleanRawRecord: Sendable, Equatable {
         sizeBytes: Int64?,
         sizeText: String? = nil,
         itemCount: Int? = nil,
-        coveredBy: String? = nil
+        coveredBy: String? = nil,
+        targetKind: FastCleanTargetKind = .unclassified
     ) {
         self.section = section
         self.rawPath = rawPath
@@ -147,6 +149,7 @@ public struct CleanRawRecord: Sendable, Equatable {
         }
         self.itemCount = itemCount
         self.coveredBy = coveredBy
+        self.targetKind = targetKind
     }
 }
 
@@ -291,7 +294,8 @@ public enum CleanListParser {
                 groupSubtitle: grouping.subtitle,
                 groupSymbol: grouping.symbol,
                 risk: risk,
-                riskReason: riskReason
+                riskReason: riskReason,
+                targetKind: rec.targetKind
             )
 
             var secBuckets = bucketsBySection[rec.section, default: [:]]

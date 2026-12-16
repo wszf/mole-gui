@@ -539,7 +539,6 @@ public struct LiveCleanSelectionExecutor: CleanSelectionExecuting {
     ) -> CleanSelectionResult {
         // Dedicated thread-local FileManager avoids any contention with FileManager.default / MainActor.
         let fm = FileManager()
-        let runningBundleIDs = Set(runningApps.runningBundleIdentifiers().map { $0.lowercased() })
 
         // Deduplicate by path and filter out any selected children already covered by a selected ancestor in this batch.
         let deduplicated = pruneAncestorCovered(items: items)
@@ -622,17 +621,38 @@ public struct LiveCleanSelectionExecutor: CleanSelectionExecuting {
                 continue
             }
 
-            // 2. Skip if owning app is currently running (best-effort mirror of Mole's running-app protection).
+            // 2. Re-check running apps RIGHT BEFORE EACH DELETE (catches apps launched after scan or mid-batch).
+            let liveRunningBundleIDs = Set(runningApps.runningBundleIdentifiers().map { $0.lowercased() })
             if let runningBundle = matchingRunningBundleID(
                 for: item.path,
                 homeDirectory: validator.homeDirectory,
-                runningBundleIDs: runningBundleIDs
+                runningBundleIDs: liveRunningBundleIDs
             ) {
                 skipped.append(
                     CleanSkippedEntry(
                         path: item.path,
                         displayPath: item.displayPath,
                         reason: "应用正在运行（\(runningBundle)），已安全跳过"
+                    )
+                )
+                let finishEvent = state.finishItem(
+                    completedCount: index + 1,
+                    addedBytes: itemSize,
+                    completedDisplayPath: item.displayPath,
+                    now: Date()
+                )
+                yieldProgress(finishEvent)
+                continue
+            }
+            if isHeldByLiveApplicationSupportSingletonLock(
+                path: item.path,
+                homeDirectory: validator.homeDirectory
+            ) {
+                skipped.append(
+                    CleanSkippedEntry(
+                        path: item.path,
+                        displayPath: item.displayPath,
+                        reason: "应用当前持有活跃 SingletonLock，已安全跳过"
                     )
                 )
                 let finishEvent = state.finishItem(
@@ -735,8 +755,8 @@ public struct LiveCleanSelectionExecutor: CleanSelectionExecuting {
         )
     }
 
-    /// Extracts bundle identifier if path is under `~/Library/Caches/<bundle>` or `~/Library/Containers/<bundle>/...`
-    /// and matches an entry in `runningBundleIDs`.
+    /// Extracts bundle identifier if path is under `~/Library/{Caches,Containers,HTTPStorages,WebKit,Logs}/<bundle>`
+    /// or `~/Library/Saved Application State/<bundle>.savedState` and matches an entry in `runningBundleIDs`.
     public static func matchingRunningBundleID(
         for path: String,
         homeDirectory: String,
@@ -747,13 +767,61 @@ public struct LiveCleanSelectionExecutor: CleanSelectionExecuting {
         let rel = String(path.dropFirst(homeDirectory.count + 1))
         let comps = rel.split(separator: "/").map(String.init)
         guard comps.count >= 3, comps[0] == "Library" else { return nil }
-        if comps[1] == "Caches" || comps[1] == "Containers" {
+        if comps[1] == "Caches"
+            || comps[1] == "Containers"
+            || comps[1] == "HTTPStorages"
+            || comps[1] == "WebKit"
+            || comps[1] == "Logs"
+        {
             let candidate = comps[2].lowercased()
             if runningBundleIDs.contains(candidate) {
                 return comps[2]
             }
+        } else if comps[1] == "Saved Application State" {
+            let raw = comps[2]
+            let stripped = raw.hasSuffix(".savedState")
+                ? String(raw.dropLast(".savedState".count))
+                : raw
+            if runningBundleIDs.contains(stripped.lowercased()) {
+                return stripped
+            }
         }
         return nil
+    }
+
+    /// Checks whether a path under `~/Library/Application Support/<App>/...` has a live Chromium/Electron
+    /// `SingletonLock` symlink pointing to an active PID right before deletion.
+    private static func isHeldByLiveApplicationSupportSingletonLock(
+        path: String,
+        homeDirectory: String
+    ) -> Bool {
+        let prefix = homeDirectory + "/Library/Application Support/"
+        guard path.hasPrefix(prefix) else { return false }
+        let rem = String(path.dropFirst(prefix.count))
+        let comps = rem.split(separator: "/").map(String.init)
+        guard let appFolder = comps.first, !appFolder.isEmpty else { return false }
+
+        // Check both `<App>/SingletonLock` and `<App>/<Profile>/SingletonLock` (e.g. `Filo/production`).
+        var lockDirs = [prefix + appFolder]
+        if comps.count >= 2 {
+            lockDirs.append(prefix + appFolder + "/" + comps[1])
+        }
+        for dir in lockDirs {
+            let lockPath = dir + "/SingletonLock"
+            var st = stat()
+            guard lstat(lockPath, &st) == 0 else { continue }
+            var buf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+            let len = readlink(lockPath, &buf, Int(PATH_MAX))
+            guard len > 0 else { return true } // unreadable lock fails closed
+            let target = String(decoding: buf.prefix(len).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            guard let dashIdx = target.lastIndex(of: "-") else { return true }
+            let pidStr = String(target[target.index(after: dashIdx)...])
+            guard let pid = Int32(pidStr), pid > 0 else { return true }
+            if kill(pid, 0) == 0 || errno == EPERM {
+                return true
+            }
+        }
+        return false
     }
 
     private static func pruneAncestorCovered(items: [CleanPathItem]) -> [CleanPathItem] {

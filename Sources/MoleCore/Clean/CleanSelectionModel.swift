@@ -160,14 +160,17 @@ public struct CleanSelectionModel: Sendable, Equatable {
     }
 
     /// Updates the underlying snapshot (e.g. when a new section streams in or when Mole verification
-    /// completes), preserving existing user selections/deselections while auto-selecting newly arrived
-    /// safe default items and unconditionally stripping any item that became non-selectable (blocked or unverified).
+    /// completes), preserving existing user selections/deselections for items that were already
+    /// selectable, auto-selecting newly arrived or newly unlocked (pending -> verified) safe default
+    /// items, and unconditionally stripping any item that became non-selectable (blocked, pending, or unverified).
     public mutating func applyUpdatedSnapshot(_ newSnapshot: CleanSnapshot) {
-        let previousKnownIDs = Set(snapshot.allPrimaryItemsByID.keys)
+        let previousSelectableIDs = Set(
+            snapshot.allPrimaryItemsByID.values.filter(\.isSelectable).map(\.id)
+        )
         let previousSelected = selectedIDs
         var nextSelected = Set<String>()
         for item in newSnapshot.allPrimaryItemsByID.values where item.isSelectable {
-            if previousKnownIDs.contains(item.id) {
+            if previousSelectableIDs.contains(item.id) {
                 if previousSelected.contains(item.id) {
                     nextSelected.insert(item.id)
                 }
@@ -243,11 +246,20 @@ public struct CleanSelectionModel: Sendable, Equatable {
         max(0, snapshot.totalSelectableCount - selectedCount)
     }
 
-    /// True ONLY when every primary item in the snapshot is selected (and there are no blocked or unverified items left out),
+    /// Count of currently selected items that are executable (`.verified`, or `.readyBeforeVerification` SAFE).
+    public var executableSelectedCount: Int {
+        selectedIDs.reduce(0) { partial, id in
+            guard let item = snapshot.allPrimaryItemsByID[id], item.isExecutable else { return partial }
+            return partial + 1
+        }
+    }
+
+    /// True ONLY when every primary item in the snapshot is selected (and there are no blocked, pending, or unverified items left out),
     /// enabling the full-selection `mo clean` shortcut when permanent delete is chosen AND exact Mole parity is verified.
     public var isEntireSnapshotSelected: Bool {
         snapshot.totalPrimaryItemCount > 0
             && snapshot.totalBlockedCount == 0
+            && snapshot.totalPendingVerificationCount == 0
             && snapshot.totalUnverifiedCount == 0
             && selectedCount == snapshot.totalPrimaryItemCount
     }

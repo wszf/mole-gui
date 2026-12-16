@@ -27,21 +27,21 @@ extension CleanStore {
         snapshot != nil && selectionModel != nil
     }
 
-    /// Strict fail-closed execution gate:
-    /// - Never executable while showing stale cache, scanning, executing, or with 0 selected items.
-    /// - For real scans, requires authoritative Mole background verification (`.verified`).
-    /// - Synthetic DEBUG fixture snapshots are already verified by their fixture `clean-list.txt`.
+    /// Tiered safe-before-verify & fail-closed execution gate:
+    /// - Never executable while showing stale cache, scanning, executing, or with 0 executable selected items.
+    /// - After fast scan finishes (before Mole verification): executable as soon as >=1 SAFE item is selected.
+    /// - After Mole verification: executable for `Fast ∩ Mole` selected items (Mole wins on any disagreement).
     var canExecuteSelection: Bool {
         CleanMoleVerificationGate.canExecuteSelection(
             isShowingStaleCache: isShowingStaleCache,
             isScanning: isScanning,
             isExecuting: isExecuting,
             verificationState: verificationState,
-            selectedCount: effectiveSelectedCount
+            selectionModel: selectionModel
         )
     }
 
-    /// Full-selection permanent `mo clean` shortcut is permitted ONLY when the selection
+    /// Full-selection permanent `mo clean` shortcut is permitted ONLY when verified AND the selection
     /// equals Mole's authoritative verified `clean-list.txt` primary paths **exactly**.
     var canUseFullMoleCleanShortcut: Bool {
         guard let model = selectionModel else { return false }
@@ -55,6 +55,34 @@ extension CleanStore {
 
     var effectiveUnverifiedCount: Int {
         snapshot?.totalUnverifiedCount ?? 0
+    }
+
+    var effectivePendingVerificationCount: Int {
+        snapshot?.totalPendingVerificationCount ?? 0
+    }
+
+    var effectivePendingVerificationBytes: Int64 {
+        snapshot?.totalPendingVerificationBytes ?? 0
+    }
+
+    var effectiveReadyBeforeVerificationCount: Int {
+        snapshot?.totalReadyBeforeVerificationCount ?? 0
+    }
+
+    var effectiveReadyBeforeVerificationBytes: Int64 {
+        snapshot?.totalReadyBeforeVerificationBytes ?? 0
+    }
+
+    var effectiveExecutableCount: Int {
+        snapshot?.totalExecutableCount ?? 0
+    }
+
+    var effectiveExecutableBytes: Int64 {
+        snapshot?.totalExecutableMeasuredBytes ?? 0
+    }
+
+    var effectiveExecutableSelectedCount: Int {
+        selectionModel?.executableSelectedCount ?? 0
     }
 
     var effectiveSelectedCount: Int {
@@ -322,22 +350,29 @@ extension CleanStore {
             return
         }
 
-        // Authoritative execution path set: strictly the Mole-verified intersection (never stale/unverified paths).
+        // Authoritative execution path set:
+        // - Pre-verification: strictly SAFE `.readyBeforeVerification` paths (never FUZZY/pending/stale).
+        // - Post-verification: strictly the Mole-verified intersection (`Fast ∩ Mole`).
         let authoritativeSnapshotPaths: Set<String>
         if activeFixtureHomeDirectory != nil {
             authoritativeSnapshotPaths = currentSnapshot.snapshotPathSet
         } else {
             authoritativeSnapshotPaths = CleanMoleVerificationGate.executableSnapshotPathSet(
                 fastSnapshot: currentSnapshot,
-                verificationState: verificationState
+                verificationState: verificationState,
+                isShowingStaleCache: isShowingStaleCache,
+                isScanning: isScanning
             )
         }
         guard !authoritativeSnapshotPaths.isEmpty else {
             return
         }
 
-        let itemsToClean = model.selectedItems.filter {
-            activeFixtureHomeDirectory != nil ? $0.isSelectable : $0.isExecutable
+        let itemsToClean = model.selectedItems.filter { item in
+            if activeFixtureHomeDirectory != nil {
+                return item.isSelectable
+            }
+            return item.isExecutable && authoritativeSnapshotPaths.contains(item.path)
         }
         guard !itemsToClean.isEmpty else {
             return
@@ -365,9 +400,9 @@ extension CleanStore {
             userCacheVarFolderPrefix: varPrefix,
             whitelistPatterns: wlPatterns
         )
-        // Snapshot running bundle IDs once on MainActor so the background IO worker never touches NSWorkspace.
+        // Re-check live running apps right before EACH delete inside `LiveCleanSelectionExecutor`.
         let runningApps: RunningAppsProviding = activeFixtureHomeDirectory == nil
-            ? StaticRunningAppsProvider(LiveRunningAppsProvider().runningBundleIdentifiers())
+            ? LiveRunningAppsProvider()
             : StaticRunningAppsProvider([])
         let executor = self.selectionExecutor
 
@@ -704,6 +739,37 @@ extension CleanStore {
         if let sec = snapshot.sections.first(where: { $0.unverifiedCount > 0 }) {
             expandedSectionIDs = [sec.id]
             if let grp = sec.groups.first(where: { $0.unverifiedCount > 0 }) {
+                expandedGroupIDs = [grp.id]
+            }
+        }
+    }
+
+    /// Expands a group that has BOTH ready-before-verification (SAFE) and pending-verification (FUZZY) items,
+    /// or falls back to a section with both (expanding one ready group and one waiting group) for p24 audit screenshots.
+    func expandMixedReadyAndPendingGroup() {
+        guard let snapshot else { return }
+        for sec in snapshot.sections {
+            if let mixedGroup = sec.groups.first(where: { $0.readyBeforeVerificationCount > 0 && $0.pendingVerificationCount > 0 }) {
+                expandedSectionIDs = [sec.id]
+                expandedGroupIDs = [mixedGroup.id]
+                return
+            }
+        }
+        for sec in snapshot.sections where sec.readyBeforeVerificationCount > 0 && sec.pendingVerificationCount > 0 {
+            expandedSectionIDs = [sec.id]
+            var targetGroups = Set<String>()
+            if let readyGrp = sec.groups.first(where: { $0.readyBeforeVerificationCount > 0 }) {
+                targetGroups.insert(readyGrp.id)
+            }
+            if let waitGrp = sec.groups.first(where: { $0.pendingVerificationCount > 0 }) {
+                targetGroups.insert(waitGrp.id)
+            }
+            expandedGroupIDs = targetGroups
+            return
+        }
+        if let sec = snapshot.sections.first(where: { $0.pendingVerificationCount > 0 }) {
+            expandedSectionIDs = [sec.id]
+            if let grp = sec.groups.first(where: { $0.pendingVerificationCount > 0 }) {
                 expandedGroupIDs = [grp.id]
             }
         }

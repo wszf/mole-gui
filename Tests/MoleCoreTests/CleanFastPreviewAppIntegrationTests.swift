@@ -105,7 +105,7 @@ final class CleanFastPreviewAppIntegrationTests: XCTestCase {
 
     private func makeSampleSnapshot(
         home: String,
-        paths: [(section: String, groupKey: String, groupTitle: String, relPath: String, bytes: Int64, risk: CleanItemRisk)],
+        paths: [(section: String, groupKey: String, groupTitle: String, relPath: String, bytes: Int64, risk: CleanItemRisk, targetKind: FastCleanTargetKind)],
         scannedAt: Date = Date(timeIntervalSince1970: 1_750_000_000)
     ) -> CleanSnapshot {
         var recordsBySection: [String: [CleanPathItem]] = [:]
@@ -120,7 +120,8 @@ final class CleanFastPreviewAppIntegrationTests: XCTestCase {
                 groupKey: entry.groupKey,
                 groupTitle: entry.groupTitle,
                 risk: entry.risk,
-                riskReason: entry.risk == .safe ? "安全缓存" : "谨慎项目"
+                riskReason: entry.risk == .safe ? "安全缓存" : (entry.risk == .blocked ? "已保护" : "谨慎项目"),
+                targetKind: entry.targetKind
             )
             if recordsBySection[entry.section] == nil {
                 sectionOrder.append(entry.section)
@@ -156,6 +157,18 @@ final class CleanFastPreviewAppIntegrationTests: XCTestCase {
             scannedAt: scannedAt,
             sourceFileMtime: scannedAt,
             sections: sections
+        )
+    }
+
+    private func makeSampleSnapshot(
+        home: String,
+        paths: [(section: String, groupKey: String, groupTitle: String, relPath: String, bytes: Int64, risk: CleanItemRisk)],
+        scannedAt: Date = Date(timeIntervalSince1970: 1_750_000_000)
+    ) -> CleanSnapshot {
+        makeSampleSnapshot(
+            home: home,
+            paths: paths.map { ($0.section, $0.groupKey, $0.groupTitle, $0.relPath, $0.bytes, $0.risk, .unclassified) },
+            scannedAt: scannedAt
         )
     }
 
@@ -319,14 +332,19 @@ final class CleanFastPreviewAppIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(execSet, [okPath])
 
-        // Stale cache or pending verification is NEVER executable
+        // Stale cache is NEVER executable; scanning is NEVER executable;
+        // unclassified/FUZZY items during verification are NEVER executable; verified items ARE executable.
+        let unclassifiedPending = CleanMoleVerificationGate.applyPreVerificationTrust(fastSnap)
+        let pendingModel = CleanSelectionModel(snapshot: unclassifiedPending)
+        XCTAssertEqual(pendingModel.selectedCount, 0, "Unclassified (default FUZZY) items must stay locked before verification")
+
         XCTAssertFalse(
             CleanMoleVerificationGate.canExecuteSelection(
                 isShowingStaleCache: true,
                 isScanning: false,
                 isExecuting: false,
                 verificationState: .staleCache(scannedAt: Date()),
-                selectedCount: 1
+                selectionModel: model
             )
         )
         XCTAssertFalse(
@@ -335,7 +353,7 @@ final class CleanFastPreviewAppIntegrationTests: XCTestCase {
                 isScanning: false,
                 isExecuting: false,
                 verificationState: .verifyingWithMole(startedAt: Date()),
-                selectedCount: 1
+                selectionModel: pendingModel
             )
         )
         XCTAssertTrue(
@@ -344,7 +362,7 @@ final class CleanFastPreviewAppIntegrationTests: XCTestCase {
                 isScanning: false,
                 isExecuting: false,
                 verificationState: .verified(summary),
-                selectedCount: 1
+                selectionModel: model
             )
         )
 
@@ -652,7 +670,7 @@ final class CleanFastPreviewAppIntegrationTests: XCTestCase {
                 isScanning: false,
                 isExecuting: false,
                 verificationState: coordinator.state.verificationState,
-                selectedCount: 1
+                selectionModel: coordinator.state.selectionModel
             )
         )
 
@@ -803,5 +821,519 @@ final class CleanFastPreviewAppIntegrationTests: XCTestCase {
         XCTAssertFalse(coordinator.state.isScanningFastPreview)
         try? await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(fakeRunner.recordedCalls.isEmpty, "Cancelled fast scan must never launch background Mole verification")
+    }
+
+    // MARK: - 5. Stage p24: Safe-Before-Verify Classification, Policy, and Delete-Time Rechecks
+
+    func testSafeBeforeVerifyAllowsSafeItemsPreVerificationLocksFuzzyAndMoleWinsOnDisagreement() {
+        let rawSnap = makeSampleSnapshot(
+            home: fakeHome.path,
+            paths: [
+                ("User essentials", "library:caches", "用户应用缓存", "Library/Caches/com.example.cleanable", 10_000_000, .safe, .userAppCache),
+                ("User essentials", "library:caches", "用户应用缓存", "Library/Caches/com.example.safeDisagreed", 4_000_000, .safe, .userAppCache),
+                ("Developer tools", "project:artifacts", "项目产物", "Projects/demo/__pycache__", 8_000_000, .safe, .projectCacheWalk),
+                ("User essentials", "library:caches", "用户应用缓存", "Library/Caches/com.foo", 1_000_000, .safe, .ambiguousReverseDNSCache),
+                ("User essentials", "library:caches", "用户应用缓存", "Library/Caches/com.example.whitelisted", 2_000_000, .blocked, .userAppCache),
+            ]
+        )
+
+        let safeOkPath = fakeHome.appendingPathComponent("Library/Caches/com.example.cleanable").path
+        let safeDisagreedPath = fakeHome.appendingPathComponent("Library/Caches/com.example.safeDisagreed").path
+        let projectPath = fakeHome.appendingPathComponent("Projects/demo/__pycache__").path
+        let ambiguousPath = fakeHome.appendingPathComponent("Library/Caches/com.foo").path
+        let blockedPath = fakeHome.appendingPathComponent("Library/Caches/com.example.whitelisted").path
+
+        // Step A: Apply pre-verification trust classification
+        let preVerifySnap = CleanMoleVerificationGate.applyPreVerificationTrust(rawSnap)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[safeOkPath]?.verificationStatus, .readyBeforeVerification)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[safeOkPath]?.isSelectable, true)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[safeOkPath]?.isExecutable, true)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[safeDisagreedPath]?.verificationStatus, .readyBeforeVerification)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[projectPath]?.verificationStatus, .pendingVerification)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[projectPath]?.isSelectable, false)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[projectPath]?.isExecutable, false)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[ambiguousPath]?.verificationStatus, .pendingVerification)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[ambiguousPath]?.isSelectable, false)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[blockedPath]?.risk, .blocked)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[blockedPath]?.isSelectable, false)
+        XCTAssertEqual(preVerifySnap.allPrimaryItemsByID[blockedPath]?.isExecutable, false)
+
+        // Default selection selects ONLY SAFE non-blocked items; FUZZY items cannot be selected even via selectAll()
+        var model = CleanSelectionModel(snapshot: preVerifySnap)
+        XCTAssertEqual(Set(model.selectedItems.map(\.path)), [safeOkPath, safeDisagreedPath])
+        model.setItem(projectPath, selected: true)
+        model.setItem(ambiguousPath, selected: true)
+        model.setItem(blockedPath, selected: true)
+        XCTAssertEqual(Set(model.selectedItems.map(\.path)), [safeOkPath, safeDisagreedPath])
+
+        // During fast scan in progress: NEVER cleanable
+        XCTAssertFalse(
+            CleanMoleVerificationGate.canExecuteSelection(
+                isShowingStaleCache: false,
+                isScanning: true,
+                isExecuting: false,
+                verificationState: .scanningFastPreview,
+                selectionModel: model
+            )
+        )
+        XCTAssertTrue(
+            CleanMoleVerificationGate.executableSnapshotPathSet(
+                fastSnapshot: preVerifySnap,
+                verificationState: .verifyingWithMole(startedAt: Date()),
+                isShowingStaleCache: false,
+                isScanning: true
+            ).isEmpty
+        )
+
+        // While showing stale cache: NEVER cleanable (even for SAFE targetKinds!)
+        let staleMarked = CleanMoleVerificationGate.markPendingVerification(rawSnap)
+        XCTAssertEqual(CleanSelectionModel(snapshot: staleMarked).selectedCount, 0)
+        XCTAssertFalse(
+            CleanMoleVerificationGate.canExecuteSelection(
+                isShowingStaleCache: true,
+                isScanning: false,
+                isExecuting: false,
+                verificationState: .staleCache(scannedAt: Date()),
+                selectionModel: model
+            )
+        )
+        XCTAssertTrue(
+            CleanMoleVerificationGate.executableSnapshotPathSet(
+                fastSnapshot: preVerifySnap,
+                verificationState: .verifyingWithMole(startedAt: Date()),
+                isShowingStaleCache: true,
+                isScanning: false
+            ).isEmpty
+        )
+
+        // After fast scan completes, BEFORE Mole finishes (`.verifyingWithMole`):
+        // - SAFE selected items ARE executable!
+        // - FUZZY & blocked items are NOT in executableSnapshotPathSet!
+        // - Full `mo clean` shortcut is STRICTLY forbidden pre-verification!
+        let verifyingState = CleanMoleVerificationState.verifyingWithMole(startedAt: Date())
+        XCTAssertTrue(
+            CleanMoleVerificationGate.canExecuteSelection(
+                isShowingStaleCache: false,
+                isScanning: false,
+                isExecuting: false,
+                verificationState: verifyingState,
+                selectionModel: model
+            )
+        )
+        let preExecSet = CleanMoleVerificationGate.executableSnapshotPathSet(
+            fastSnapshot: preVerifySnap,
+            verificationState: verifyingState
+        )
+        XCTAssertEqual(preExecSet, [safeOkPath, safeDisagreedPath])
+        XCTAssertFalse(
+            CleanMoleVerificationGate.canUseFullMoleCleanShortcut(
+                selectionModel: model,
+                verificationState: verifyingState,
+                isShowingStaleCache: false,
+                isFixtureMode: false
+            ),
+            "mo clean shortcut must NEVER run before Mole verification finishes"
+        )
+
+        // Even when a snapshot has ONLY SAFE items and all are selected, shortcut is STILL forbidden pre-verification
+        let allSafeOnly = CleanMoleVerificationGate.applyPreVerificationTrust(
+            makeSampleSnapshot(
+                home: fakeHome.path,
+                paths: [
+                    ("User essentials", "library:caches", "用户应用缓存", "Library/Caches/com.example.cleanable", 10_000_000, .safe, .userAppCache),
+                ]
+            )
+        )
+        var allSafeModel = CleanSelectionModel(snapshot: allSafeOnly)
+        allSafeModel.selectAll()
+        XCTAssertFalse(
+            CleanMoleVerificationGate.canUseFullMoleCleanShortcut(
+                selectionModel: allSafeModel,
+                verificationState: verifyingState,
+                isShowingStaleCache: false,
+                isFixtureMode: false
+            )
+        )
+
+        // Step B: Mole finishes and lists safeOkPath + projectPath, but DOES NOT list safeDisagreedPath or ambiguousPath.
+        // Mole ALWAYS wins:
+        // - projectPath unlocks (`.verified`) and becomes selectable + default-selected!
+        // - safeDisagreedPath becomes `.unverifiedByMole` (LOCKED, deselected) AND recorded in `safeDisagreedPaths`!
+        let moleSnap = makeSampleSnapshot(
+            home: fakeHome.path,
+            paths: [
+                ("User essentials", "library:caches", "用户应用缓存", "Library/Caches/com.example.cleanable", 10_000_000, .safe, .unclassified),
+                ("Developer tools", "project:artifacts", "项目产物", "Projects/demo/__pycache__", 8_000_000, .safe, .unclassified),
+            ]
+        )
+        let (reconciled, summary) = CleanMoleVerificationGate.reconcile(
+            fastSnapshot: preVerifySnap,
+            moleSnapshot: moleSnap,
+            moleOutput: "",
+            homeDirectory: fakeHome.path,
+            duration: 9.0
+        )
+
+        XCTAssertEqual(summary.verifiedItemCount, 2)
+        XCTAssertEqual(summary.lockedItemCount, 2)
+        XCTAssertEqual(summary.safeDisagreedPaths, [safeDisagreedPath], "SAFE disagreement must be recorded for diagnostics")
+        XCTAssertEqual(reconciled.allPrimaryItemsByID[safeOkPath]?.verificationStatus, .verified)
+        XCTAssertEqual(reconciled.allPrimaryItemsByID[projectPath]?.verificationStatus, .verified)
+        XCTAssertEqual(reconciled.allPrimaryItemsByID[projectPath]?.isSelectable, true)
+        XCTAssertEqual(reconciled.allPrimaryItemsByID[safeDisagreedPath]?.verificationStatus, .unverifiedByMole)
+        XCTAssertEqual(reconciled.allPrimaryItemsByID[safeDisagreedPath]?.isSelectable, false)
+        XCTAssertEqual(reconciled.allPrimaryItemsByID[safeDisagreedPath]?.isExecutable, false)
+        XCTAssertEqual(reconciled.allPrimaryItemsByID[safeDisagreedPath]?.verificationNote, CleanMoleVerificationGate.safeDisagreementNote)
+        XCTAssertEqual(reconciled.allPrimaryItemsByID[ambiguousPath]?.verificationStatus, .unverifiedByMole)
+
+        // Updating selection model strips safeDisagreedPath and unlocks newly-verified projectPath
+        model.applyUpdatedSnapshot(reconciled)
+        XCTAssertEqual(Set(model.selectedItems.map(\.path)), [safeOkPath, projectPath])
+
+        let postExecSet = CleanMoleVerificationGate.executableSnapshotPathSet(
+            fastSnapshot: reconciled,
+            verificationState: .verified(summary)
+        )
+        XCTAssertEqual(postExecSet, [safeOkPath, projectPath])
+    }
+
+    @MainActor
+    func testCoordinatorEnablesCleanSelectionPreVerificationAndLogsSafeDisagreementDiagnostic() async throws {
+        let timingLogURL = tempRoot.appendingPathComponent("p24-timing.jsonl")
+        let timingLogger = CleanScanTimingLogger(logFilePath: timingLogURL.path)
+
+        let safeOkRel = "Library/Caches/com.example.safeok"
+        let safeBugRel = "Library/Caches/com.example.safedisagreed"
+        let projectRel = "Projects/app/__pycache__"
+
+        let fastSnap = makeSampleSnapshot(
+            home: fakeHome.path,
+            paths: [
+                ("User essentials", "library:caches", "用户应用缓存", safeOkRel, 6_000_000, .safe, .userAppCache),
+                ("User essentials", "library:caches", "用户应用缓存", safeBugRel, 2_000_000, .safe, .userAppCache),
+                ("Developer tools", "project:artifacts", "项目产物", projectRel, 9_000_000, .safe, .projectCacheWalk),
+            ]
+        )
+        let metrics = FastCleanScanMetrics(
+            totalDuration: 0.05,
+            rulesLoadDuration: 0.001,
+            processSnapshotDuration: 0.01,
+            sectionTimings: [],
+            rulesLoadedFromRuntime: true,
+            activeWhitelistCount: 10,
+            processCount: 40,
+            sizeMode: .apfsPrivateSize
+        )
+        let fakeScanner = ControlledFakeFastScanner(
+            events: [.completed(FastCleanScanResult(snapshot: fastSnap, metrics: metrics))],
+            delayMillisecondsPerEvent: 10
+        )
+
+        let moleSnap = makeSampleSnapshot(
+            home: fakeHome.path,
+            paths: [
+                ("User essentials", "library:caches", "用户应用缓存", safeOkRel, 6_000_000, .safe, .unclassified),
+                ("Developer tools", "project:artifacts", "项目产物", projectRel, 9_000_000, .safe, .unclassified),
+            ]
+        )
+        let fakeRunner = FakeVerificationMoleRunner { _, _ in
+            try? await Task.sleep(for: .milliseconds(80))
+            return MoleCommandResult(exitCode: 0, stdout: "", stderr: "")
+        }
+
+        let coordinator = CleanPreviewCoordinator(
+            scannerFactory: { fakeScanner },
+            runner: fakeRunner,
+            cacheStore: CleanPreviewCacheStore(cacheFileURL: cacheFileURL),
+            cleanListLoader: { _, _ in moleSnap },
+            runtimeVersionProvider: { "1.75.0" },
+            homeDirectory: fakeHome.path,
+            whitelistURL: whitelistURL,
+            timingLogger: timingLogger,
+            totalExpectedSections: 2
+        )
+
+        final class PreVerifyObservation: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _sawEnabledPreVerify = false
+            private var _selectedCountPreVerify = 0
+            private var _pendingCountPreVerify = 0
+
+            func record(enabled: Bool, selectedCount: Int, pendingCount: Int) {
+                lock.withLock {
+                    if enabled && !_sawEnabledPreVerify {
+                        _sawEnabledPreVerify = true
+                        _selectedCountPreVerify = selectedCount
+                        _pendingCountPreVerify = pendingCount
+                    }
+                }
+            }
+
+            var snapshot: (enabled: Bool, selectedCount: Int, pendingCount: Int) {
+                lock.withLock { (_sawEnabledPreVerify, _selectedCountPreVerify, _pendingCountPreVerify) }
+            }
+        }
+        let obs = PreVerifyObservation()
+
+        coordinator.onStateChanged = { st in
+            if st.verificationState.isVerifying && !st.isScanningFastPreview {
+                let enabled = CleanMoleVerificationGate.canExecuteSelection(
+                    isShowingStaleCache: st.isShowingStaleCache,
+                    isScanning: st.isScanningFastPreview,
+                    isExecuting: false,
+                    verificationState: st.verificationState,
+                    selectionModel: st.selectionModel
+                )
+                obs.record(
+                    enabled: enabled,
+                    selectedCount: st.selectionModel?.selectedCount ?? 0,
+                    pendingCount: st.snapshot?.totalPendingVerificationCount ?? 0
+                )
+            }
+        }
+
+        coordinator.startPreviewScan(loadCacheFirst: false, runBackgroundMoleVerification: true)
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while !coordinator.state.verificationState.isVerified && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+
+        let pre = obs.snapshot
+        XCTAssertTrue(pre.enabled, "Clean button must be enabled immediately after fast scan for SAFE items")
+        XCTAssertEqual(pre.selectedCount, 2, "Only the 2 SAFE items should be selected before Mole verification")
+        XCTAssertEqual(pre.pendingCount, 1, "The 1 project cache item must be pending verification")
+
+        guard case .verified(let summary) = coordinator.state.verificationState else {
+            XCTFail("Expected verified state")
+            return
+        }
+        XCTAssertEqual(summary.verifiedItemCount, 2)
+        XCTAssertEqual(summary.lockedItemCount, 1)
+        XCTAssertEqual(summary.safeDisagreedPaths.count, 1)
+
+        // Verify JSONL timing log contains `clean_selection_enabled` (pre_verification) AND `safe_classification_disagreement`
+        let logText = try String(contentsOf: timingLogURL, encoding: .utf8)
+        XCTAssertTrue(logText.contains("\"event\":\"clean_selection_enabled\""))
+        XCTAssertTrue(logText.contains("\"stage\":\"pre_verification\""))
+        XCTAssertTrue(logText.contains("\"event\":\"safe_classification_disagreement\""))
+        XCTAssertTrue(logText.contains("\"event\":\"mole_verify_complete\""))
+    }
+
+    func testFastCleanScannerClassifiesSafeVsFuzzyAndExcludesRunningAndWhitelisted() async throws {
+        let fm = FileManager.default
+        let home = tempRoot.appendingPathComponent("ScanHome", isDirectory: true)
+        let varCache = tempRoot.appendingPathComponent("VarCache", isDirectory: true)
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try fm.createDirectory(at: varCache, withIntermediateDirectories: true)
+
+        // 1. SAFE: ~/Library/Caches/com.example.CleanApp (not running, not whitelisted)
+        let safeAppCache = home.appendingPathComponent("Library/Caches/com.example.CleanApp", isDirectory: true)
+        try fm.createDirectory(at: safeAppCache, withIntermediateDirectories: true)
+        try Data(repeating: 0x11, count: 4096).write(to: safeAppCache.appendingPathComponent("cache.bin"))
+
+        // 2. RUNNING APP (must NEVER be listed / cleanable): ~/Library/Caches/com.example.RunningApp
+        let runningAppCache = home.appendingPathComponent("Library/Caches/com.example.RunningApp", isDirectory: true)
+        try fm.createDirectory(at: runningAppCache, withIntermediateDirectories: true)
+        try Data(repeating: 0x22, count: 4096).write(to: runningAppCache.appendingPathComponent("live.bin"))
+
+        // 3. WHITELISTED (must NEVER be listed / cleanable): ~/Library/Caches/com.example.WhitelistedApp
+        let whitelistedCache = home.appendingPathComponent("Library/Caches/com.example.WhitelistedApp", isDirectory: true)
+        try fm.createDirectory(at: whitelistedCache, withIntermediateDirectories: true)
+        try Data(repeating: 0x33, count: 4096).write(to: whitelistedCache.appendingPathComponent("keep.bin"))
+
+        // 4. FUZZY (ambiguous reverse-DNS): ~/Library/Caches/com.foo
+        let ambiguousCache = home.appendingPathComponent("Library/Caches/com.foo", isDirectory: true)
+        try fm.createDirectory(at: ambiguousCache, withIntermediateDirectories: true)
+        try Data(repeating: 0x44, count: 4096).write(to: ambiguousCache.appendingPathComponent("data.bin"))
+
+        // 5. SAFE: ~/Library/Logs/demo.log
+        let logFile = home.appendingPathComponent("Library/Logs/demo.log")
+        try fm.createDirectory(at: logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0x55, count: 2048).write(to: logFile)
+
+        // 6. SAFE: ~/.npm/_cacache/item
+        let npmCache = home.appendingPathComponent(".npm/_cacache/item")
+        try fm.createDirectory(at: npmCache.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0x66, count: 2048).write(to: npmCache)
+
+        // 7. FUZZY (project cache walk): ~/Projects/sample/__pycache__/mod.pyc
+        let pyCache = home.appendingPathComponent("Projects/sample/__pycache__", isDirectory: true)
+        try fm.createDirectory(at: pyCache, withIntermediateDirectories: true)
+        try Data(repeating: 0x77, count: 2048).write(to: pyCache.appendingPathComponent("mod.pyc"))
+
+        // 8. FUZZY (generic Application Support heuristic walk): ~/Library/Application Support/SomeElectron/Cache/data_0
+        let heuristicApp = home.appendingPathComponent("Library/Application Support/SomeElectron", isDirectory: true)
+        try fm.createDirectory(at: heuristicApp.appendingPathComponent("GPUCache"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: heuristicApp.appendingPathComponent("Cache"), withIntermediateDirectories: true)
+        let heuristicCacheFile = heuristicApp.appendingPathComponent("Cache/data_0")
+        try Data(repeating: 0x88, count: 2048).write(to: heuristicCacheFile)
+
+        // Write whitelist protecting WhitelistedApp
+        let wl = home.appendingPathComponent(".config/mole/whitelist")
+        try fm.createDirectory(at: wl.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("~/Library/Caches/com.example.WhitelistedApp\n".utf8).write(to: wl)
+
+        let runningSnapshot = CleanProcessSnapshot(
+            entries: [
+                CleanProcessEntry(
+                    pid: 99999,
+                    processName: "RunningApp",
+                    executablePath: "/Applications/RunningApp.app/Contents/MacOS/RunningApp",
+                    bundleIdentifier: "com.example.RunningApp"
+                ),
+            ],
+            runningBundleIdentifiers: ["com.example.RunningApp"],
+            hasCompleteOpenHandleVisibility: false,
+            hasBootedSimulatorOverride: false
+        )
+
+        let scanner = FastCleanScanner(
+            configuration: FastCleanScanConfiguration(
+                homeDirectory: home.path,
+                rootPrefix: tempRoot.path,
+                darwinUserCacheDirectory: varCache.path,
+                currentUID: geteuid(),
+                whitelistURL: wl,
+                processSnapshotProvider: StaticCleanProcessSnapshotProvider(snapshot: runningSnapshot),
+                appNameResolver: StaticAppBundleNameResolver(),
+                sections: [.userEssentials, .developerTools, .applicationSupport]
+            )
+        )
+        let result = try await scanner.scan()
+        let items = result.snapshot.allPrimaryItemsByID
+
+        // Running & whitelisted must be completely excluded
+        XCTAssertNil(items[runningAppCache.path], "Running app cache must never be listed")
+        XCTAssertNil(items[whitelistedCache.path], "Whitelisted app cache must never be listed")
+
+        // SAFE items -> .safe trustLevel + .readyBeforeVerification (cleanable immediately!)
+        let safeCacheItem = try XCTUnwrap(items[safeAppCache.path])
+        XCTAssertEqual(safeCacheItem.targetKind, .userAppCache)
+        XCTAssertEqual(safeCacheItem.trustLevel, .safe)
+        XCTAssertEqual(safeCacheItem.verificationStatus, .readyBeforeVerification)
+        XCTAssertTrue(safeCacheItem.isExecutable)
+
+        let logItem = try XCTUnwrap(items[logFile.path])
+        XCTAssertEqual(logItem.targetKind, .userAppLog)
+        XCTAssertEqual(logItem.trustLevel, .safe)
+        XCTAssertEqual(logItem.verificationStatus, .readyBeforeVerification)
+
+        let npmItem = try XCTUnwrap(items[npmCache.path])
+        XCTAssertEqual(npmItem.targetKind, .developerToolFixedCache)
+        XCTAssertEqual(npmItem.trustLevel, .safe)
+        XCTAssertEqual(npmItem.verificationStatus, .readyBeforeVerification)
+
+        // FUZZY items -> .fuzzy trustLevel + .pendingVerification (locked until Mole lists them!)
+        let ambItem = try XCTUnwrap(items[ambiguousCache.path])
+        XCTAssertEqual(ambItem.targetKind, .ambiguousReverseDNSCache)
+        XCTAssertEqual(ambItem.trustLevel, .fuzzy)
+        XCTAssertEqual(ambItem.verificationStatus, .pendingVerification)
+        XCTAssertFalse(ambItem.isSelectable)
+        XCTAssertFalse(ambItem.isExecutable)
+
+        let pyItem = try XCTUnwrap(items[pyCache.path])
+        XCTAssertEqual(pyItem.targetKind, .projectCacheWalk)
+        XCTAssertEqual(pyItem.trustLevel, .fuzzy)
+        XCTAssertEqual(pyItem.verificationStatus, .pendingVerification)
+        XCTAssertFalse(pyItem.isSelectable)
+        XCTAssertFalse(pyItem.isExecutable)
+
+        let heurItem = try XCTUnwrap(items[heuristicCacheFile.path])
+        XCTAssertEqual(heurItem.targetKind, .appSupportHeuristicWalk)
+        XCTAssertEqual(heurItem.trustLevel, .fuzzy)
+        XCTAssertEqual(heurItem.verificationStatus, .pendingVerification)
+        XCTAssertFalse(heurItem.isSelectable)
+        XCTAssertFalse(heurItem.isExecutable)
+    }
+
+    func testDeleteTimeRecheckAppliesValidatorAndPerItemRunningAppRecheckBeforeEachDelete() async throws {
+        let fm = FileManager.default
+        let home = tempRoot.appendingPathComponent("ExecHome", isDirectory: true)
+        let cache1 = home.appendingPathComponent("Library/Caches/com.example.first/a.dat")
+        let cache2 = home.appendingPathComponent("Library/Caches/com.example.second/b.dat")
+        let whitelistedFile = home.appendingPathComponent("Library/Caches/com.example.protected/c.dat")
+        try fm.createDirectory(at: cache1.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cache2.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: whitelistedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("one".utf8).write(to: cache1)
+        try Data("two".utf8).write(to: cache2)
+        try Data("three".utf8).write(to: whitelistedFile)
+
+        // Dynamic running-apps provider: on call 1 (item 1) nothing is running;
+        // on call 2 (item 2) `com.example.second` just launched!
+        final class DynamicRunningAppsBox: RunningAppsProviding, @unchecked Sendable {
+            private let lock = NSLock()
+            private var callCount = 0
+            func runningBundleIdentifiers() -> Set<String> {
+                lock.withLock {
+                    callCount += 1
+                    return callCount >= 2 ? ["com.example.second"] : []
+                }
+            }
+        }
+
+        let item1 = CleanPathItem(
+            path: cache1.path,
+            displayPath: "~/Library/Caches/com.example.first/a.dat",
+            sizeBytes: 3,
+            section: "User essentials",
+            groupKey: "library:caches",
+            groupTitle: "用户应用缓存",
+            risk: .safe,
+            riskReason: "安全缓存",
+            targetKind: .userAppCache,
+            verificationStatus: .readyBeforeVerification
+        )
+        let item2 = CleanPathItem(
+            path: cache2.path,
+            displayPath: "~/Library/Caches/com.example.second/b.dat",
+            sizeBytes: 3,
+            section: "User essentials",
+            groupKey: "library:caches",
+            groupTitle: "用户应用缓存",
+            risk: .safe,
+            riskReason: "安全缓存",
+            targetKind: .userAppCache,
+            verificationStatus: .readyBeforeVerification
+        )
+        let item3 = CleanPathItem(
+            path: whitelistedFile.path,
+            displayPath: "~/Library/Caches/com.example.protected/c.dat",
+            sizeBytes: 5,
+            section: "User essentials",
+            groupKey: "library:caches",
+            groupTitle: "用户应用缓存",
+            risk: .safe,
+            riskReason: "安全缓存",
+            targetKind: .userAppCache,
+            verificationStatus: .readyBeforeVerification
+        )
+
+        let validator = CleanPathValidator(
+            homeDirectory: home.path,
+            rootPrefix: tempRoot.path,
+            userCacheVarFolderPrefix: nil,
+            whitelistPatterns: ["~/Library/Caches/com.example.protected"]
+        )
+
+        let executor = LiveCleanSelectionExecutor()
+        let result = await executor.execute(
+            items: [item1, item2, item3],
+            mode: .permanentDelete,
+            snapshotPaths: [cache1.path, cache2.path, whitelistedFile.path],
+            validator: validator,
+            runningApps: DynamicRunningAppsBox(),
+            onProgress: nil
+        )
+
+        // Item 1 deleted; Item 2 skipped because app launched mid-batch; Item 3 skipped because whitelisted at delete-time!
+        XCTAssertEqual(result.movedCount, 1)
+        XCTAssertFalse(fm.fileExists(atPath: cache1.path), "Safe non-running item should be deleted")
+        XCTAssertTrue(fm.fileExists(atPath: cache2.path), "App launched before item 2 delete must be skipped")
+        XCTAssertTrue(fm.fileExists(atPath: whitelistedFile.path), "Whitelisted item must be rejected by validator at delete-time")
+        XCTAssertEqual(result.skipped.count, 2)
+        XCTAssertTrue(result.skipped.contains { $0.path == cache2.path && $0.reason.contains("正在运行") })
+        XCTAssertTrue(result.skipped.contains { $0.path == whitelistedFile.path && $0.reason.contains("白名单") })
     }
 }

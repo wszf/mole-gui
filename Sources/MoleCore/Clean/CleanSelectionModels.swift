@@ -48,8 +48,138 @@ public enum CleanSortOrder: String, CaseIterable, Identifiable, Sendable, Equata
     }
 }
 
+public enum FastCleanTrustLevel: String, Sendable, Codable, Equatable, Hashable {
+    /// Explicitly matched by a fixed-path or fixed-pattern Mole cache/log rule and pre-filtered
+    /// against running apps, protection rules, and whitelist. Cleanable right after fast scan finishes.
+    case safe
+    /// Heuristic walk, project-root cache, ambiguous name, or unclassified origin.
+    /// Locked (not selectable or executable) until authoritative Mole dry-run lists it (fail-closed).
+    case fuzzy
+
+    public var displayName: String {
+        switch self {
+        case .safe: return "可立即清理"
+        case .fuzzy: return "等待 Mole 核验"
+        }
+    }
+}
+
+/// Explicit rule-origin classification assigned by `FastCleanTargets` at the exact point a candidate
+/// matches a Mole target rule. Uses an exhaustive allowlist (default `.unclassified` -> `.fuzzy`).
+public enum FastCleanTargetKind: String, CaseIterable, Sendable, Codable, Equatable, Hashable {
+    // MARK: Explicit SAFE allowlist (cleanable immediately after fast scan completes)
+
+    /// Ordinary `~/Library/Caches/<app>` entries (plain names or well-formed reverse-DNS bundle IDs)
+    /// matched by Mole `user.sh:340-398`, excluding running apps / SingletonLock / SQLite / protected / whitelisted.
+    case userAppCache
+    /// Explicit user logs (`~/Library/Logs/*`, `~/Library/Logs/DiagnosticReports/*`, `~/Library/DiagnosticReports/*`).
+    case userAppLog
+    /// Explicit Apple/system user cache rules (`Saved Application State`, `QuickLook`, `iconservices`, `Messages` preview caches, etc.).
+    case systemAppleCache
+    /// Explicit sandboxed `~/Library/Containers/<bundle>/Data/{Library/Caches,Library/Logs,tmp}` caches.
+    case sandboxedContainerCache
+    /// Explicit browser caches & profile cache leaves (Safari, Chrome, Chromium, Edge, Arc, Dia, Brave, Firefox, Opera, Vivaldi, etc.).
+    case browserCache
+    /// Explicit cloud drive & office caches (Dropbox, Google Drive, OneDrive, Word/Excel/PowerPoint/Outlook, iWork, Mail, etc.).
+    case cloudAndOfficeCache
+    /// Fixed-location developer tool caches (npm, pnpm, bun, yarn, pip/pyenv/poetry/uv/ruff/mypy/pytest, cargo/rustup,
+    /// gem/bundle, docker/kube/gcloud/azure, oh-my-zsh, frontend caches, Android/Xcode DerivedData/CoreSimulator/SwiftPM/Expo,
+    /// Gradle/JetBrains logs, Clang ModuleCache, Composer/Bazel/Zig, DB/API caches, Homebrew downloads).
+    case developerToolFixedCache
+    /// Explicit named app & utility caches/logs (`app_caches.sh`: Discord, Slack, Teams, WeChat, Zoom, Figma, Steam, Warp, etc.).
+    case appUtilityExplicitCache
+    /// Explicit virtualization caches (VMware, Parallels, UTM, VirtualBox `.cache`, Lima, Vagrant `tmp`).
+    case virtualizationCache
+    /// Explicit `~/Library/Application Support/<App>/<CacheOrLogSubfolder>` & `group.com.apple.contentdelivery` logs
+    /// matched by fixed Mole rules (e.g. Chrome/Arc/VS Code/Cursor/Electron dev apps/Steam/Minecraft/WeType).
+    case appSupportExplicitCache
+
+    // MARK: Explicit FUZZY (locked until authoritative Mole dry-run lists the path)
+
+    /// `~/.Trash/*` top-level entries (uses Mole `#1517` exemption skipping `should_protect_path`).
+    case userTrash
+    /// `~/Library/Application Support/com.apple.sharedfilelist/*.sfl2` recent items metadata.
+    case recentItemsSharedFileList
+    /// Ambiguous dot-separated `~/Library/Caches/<name>` or container name where reverse-DNS corroboration heuristics are weak.
+    case ambiguousReverseDNSCache
+    /// Generic heuristic walk across arbitrary `~/Library/Application Support/<any-app>/{Cache,GPUCache,...}` directories (Section 8)
+    /// or bulk unmeasured (>100 children) directories.
+    case appSupportHeuristicWalk
+    /// Heuristic walk across user project roots (`.dart_tool`, `__pycache__`, `.next/cache`, sibling `build/`), including roots Mole may time out on.
+    case projectCacheWalk
+    /// Dynamically parsed `.obsolete` IDE extension directories (`~/.vscode/extensions`, `~/.cursor/extensions`).
+    case obsoleteIDEExtension
+    /// Age-filtered heuristic file scans (`CrashReporter` >30d, Cursor Agent logs >7d, update packages >3d, Handoff pasteboard >60m).
+    case ageBasedHeuristicFile
+    /// Apple Silicon / Rosetta update caches (`/Library/Apple/...`, `com.apple.rosetta.update`, etc.).
+    case appleSiliconUpdate
+    /// Device firmware `.ipsw` files under `~/Library/iTunes/* Software Updates`.
+    case deviceFirmware
+    /// Default fail-closed fallback for any unclassified or legacy text-parsed item.
+    case unclassified
+
+    /// Exhaustive allowlist mapping: ONLY explicit fixed-path/fixed-pattern cache & log rules are `.safe`.
+    /// Everything else — heuristic walks, project caches, ambiguous names, unclassified — is `.fuzzy` (fail-closed).
+    public var trustLevel: FastCleanTrustLevel {
+        switch self {
+        case .userAppCache,
+             .userAppLog,
+             .systemAppleCache,
+             .sandboxedContainerCache,
+             .browserCache,
+             .cloudAndOfficeCache,
+             .developerToolFixedCache,
+             .appUtilityExplicitCache,
+             .virtualizationCache,
+             .appSupportExplicitCache:
+            return .safe
+
+        case .userTrash,
+             .recentItemsSharedFileList,
+             .ambiguousReverseDNSCache,
+             .appSupportHeuristicWalk,
+             .projectCacheWalk,
+             .obsoleteIDEExtension,
+             .ageBasedHeuristicFile,
+             .appleSiliconUpdate,
+             .deviceFirmware,
+             .unclassified:
+            return .fuzzy
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .userAppCache: return "用户应用缓存"
+        case .userAppLog: return "用户应用日志"
+        case .systemAppleCache: return "系统与应用固定缓存"
+        case .sandboxedContainerCache: return "沙盒容器缓存"
+        case .browserCache: return "浏览器缓存"
+        case .cloudAndOfficeCache: return "云盘与办公缓存"
+        case .developerToolFixedCache: return "开发工具固定缓存"
+        case .appUtilityExplicitCache: return "常用应用明确缓存"
+        case .virtualizationCache: return "虚拟化工具缓存"
+        case .appSupportExplicitCache: return "Application Support 明确缓存/日志"
+        case .userTrash: return "废纸篓项目"
+        case .recentItemsSharedFileList: return "最近使用记录"
+        case .ambiguousReverseDNSCache: return "模糊命名缓存"
+        case .appSupportHeuristicWalk: return "Application Support 启发式目录"
+        case .projectCacheWalk: return "项目缓存遍历项"
+        case .obsoleteIDEExtension: return "过期编辑器扩展"
+        case .ageBasedHeuristicFile: return "按时间启发式文件"
+        case .appleSiliconUpdate: return "Apple Silicon 更新缓存"
+        case .deviceFirmware: return "设备固件包"
+        case .unclassified: return "未分类项"
+        }
+    }
+}
+
 public enum CleanItemVerificationStatus: String, Sendable, Codable, Equatable, Hashable {
-    /// Fast preview completed, awaiting authoritative background `mo clean --dry-run` confirmation.
+    /// Matched by an explicit SAFE Mole rule during fast scan; selectable and cleanable right after
+    /// fast scan completes without waiting for background Mole dry-run (still locked if Mole later disagrees).
+    case readyBeforeVerification
+    /// FUZZY / heuristic / project-cache / unclassified item (or stale cache preview) awaiting
+    /// authoritative background `mo clean --dry-run` confirmation. Locked until Mole lists it.
     case pendingVerification
     /// Confirmed present in the latest completed `mo clean --dry-run` `clean-list.txt` (or synthetic fixture).
     case verified
@@ -76,8 +206,59 @@ public struct CleanPathItem: Identifiable, Sendable, Codable, Equatable, Hashabl
     public let groupSymbol: String
     public let risk: CleanItemRisk
     public let riskReason: String
+    public let targetKind: FastCleanTargetKind
     public let verificationStatus: CleanItemVerificationStatus
     public let verificationNote: String?
+
+    public var trustLevel: FastCleanTrustLevel {
+        targetKind.trustLevel
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case path
+        case displayPath
+        case name
+        case sizeBytes
+        case sizeText
+        case itemCount
+        case coveredBy
+        case section
+        case groupKey
+        case groupTitle
+        case groupSubtitle
+        case groupSymbol
+        case risk
+        case riskReason
+        case targetKind
+        case verificationStatus
+        case verificationNote
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let path = try c.decode(String.self, forKey: .path)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? path
+        self.path = path
+        self.displayPath = try c.decode(String.self, forKey: .displayPath)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? URL(fileURLWithPath: path).lastPathComponent
+        self.sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes)
+        self.sizeText = try c.decodeIfPresent(String.self, forKey: .sizeText)
+            ?? (self.sizeBytes.map { ByteSizeParser.formatDecimal($0) } ?? "大小未知")
+        self.itemCount = try c.decodeIfPresent(Int.self, forKey: .itemCount)
+        self.coveredBy = try c.decodeIfPresent(String.self, forKey: .coveredBy)
+        self.section = try c.decode(String.self, forKey: .section)
+        self.groupKey = try c.decode(String.self, forKey: .groupKey)
+        self.groupTitle = try c.decode(String.self, forKey: .groupTitle)
+        self.groupSubtitle = try c.decodeIfPresent(String.self, forKey: .groupSubtitle)
+        self.groupSymbol = try c.decodeIfPresent(String.self, forKey: .groupSymbol) ?? "folder.fill"
+        self.risk = try c.decode(CleanItemRisk.self, forKey: .risk)
+        self.riskReason = try c.decode(String.self, forKey: .riskReason)
+        // Fail-closed default for legacy cache files without targetKind.
+        self.targetKind = try c.decodeIfPresent(FastCleanTargetKind.self, forKey: .targetKind) ?? .unclassified
+        self.verificationStatus = try c.decodeIfPresent(CleanItemVerificationStatus.self, forKey: .verificationStatus) ?? .pendingVerification
+        self.verificationNote = try c.decodeIfPresent(String.self, forKey: .verificationNote)
+    }
 
     public init(
         path: String,
@@ -94,6 +275,7 @@ public struct CleanPathItem: Identifiable, Sendable, Codable, Equatable, Hashabl
         groupSymbol: String = "folder.fill",
         risk: CleanItemRisk,
         riskReason: String,
+        targetKind: FastCleanTargetKind = .unclassified,
         verificationStatus: CleanItemVerificationStatus = .verified,
         verificationNote: String? = nil
     ) {
@@ -118,6 +300,7 @@ public struct CleanPathItem: Identifiable, Sendable, Codable, Equatable, Hashabl
         self.groupSymbol = groupSymbol
         self.risk = risk
         self.riskReason = riskReason
+        self.targetKind = targetKind
         self.verificationStatus = verificationStatus
         self.verificationNote = verificationNote
     }
@@ -141,6 +324,7 @@ public struct CleanPathItem: Identifiable, Sendable, Codable, Equatable, Hashabl
             groupSymbol: groupSymbol,
             risk: risk,
             riskReason: riskReason,
+            targetKind: targetKind,
             verificationStatus: status,
             verificationNote: note
         )
@@ -155,17 +339,32 @@ public struct CleanPathItem: Identifiable, Sendable, Codable, Equatable, Hashabl
         sizeBytes == nil
     }
 
-    /// Covered children, blocked items, and Mole-unverified items are never individually selectable.
+    /// Covered children, blocked items, FUZZY items pending Mole verification, and Mole-unverified items
+    /// are never individually selectable.
     public var isSelectable: Bool {
-        !isCovered && risk != .blocked && verificationStatus != .unverifiedByMole
+        guard !isCovered, risk != .blocked else { return false }
+        switch verificationStatus {
+        case .verified:
+            return true
+        case .readyBeforeVerification:
+            return trustLevel == .safe
+        case .pendingVerification, .unverifiedByMole:
+            return false
+        }
     }
 
-    /// True ONLY when the item is selectable AND has been authoritatively confirmed by Mole.
+    /// True when the item is selectable AND either authoritatively confirmed by Mole (`.verified`)
+    /// OR explicitly classified `.safe` and marked `.readyBeforeVerification` after fast scan.
     public var isExecutable: Bool {
-        isSelectable && verificationStatus == .verified
+        isSelectable
     }
 
-    /// Fresh scans default-select only safe, measured, non-covered, non-unverified items.
+    /// True when the item is currently awaiting Mole verification (locked FUZZY or stale cache item).
+    public var isWaitingForMoleVerification: Bool {
+        !isCovered && risk != .blocked && verificationStatus == .pendingVerification
+    }
+
+    /// Fresh scans default-select only safe, measured, non-covered, currently-selectable items.
     public var isDefaultSelected: Bool {
         isSelectable && risk == .safe && sizeBytes != nil
     }
@@ -223,9 +422,46 @@ public struct CleanSnapshotGroup: Identifiable, Sendable, Codable, Equatable {
         items.reduce(0) { $0 + ($1.verificationStatus == .unverifiedByMole ? 1 : 0) }
     }
 
+    public var pendingVerificationCount: Int {
+        items.reduce(0) { $0 + ($1.isWaitingForMoleVerification ? 1 : 0) }
+    }
+
+    public var pendingVerificationBytes: Int64 {
+        items.reduce(Int64(0)) { partial, item in
+            guard item.isWaitingForMoleVerification, let bytes = item.sizeBytes else { return partial }
+            return partial + bytes
+        }
+    }
+
+    public var readyBeforeVerificationCount: Int {
+        items.reduce(0) { $0 + ($1.verificationStatus == .readyBeforeVerification && $1.isExecutable ? 1 : 0) }
+    }
+
+    public var readyBeforeVerificationBytes: Int64 {
+        items.reduce(Int64(0)) { partial, item in
+            guard item.verificationStatus == .readyBeforeVerification, item.isExecutable, let bytes = item.sizeBytes else { return partial }
+            return partial + bytes
+        }
+    }
+
+    public var executableCount: Int {
+        items.reduce(0) { $0 + ($1.isExecutable ? 1 : 0) }
+    }
+
+    public var executableMeasuredBytes: Int64 {
+        items.reduce(Int64(0)) { partial, item in
+            guard item.isExecutable, let bytes = item.sizeBytes else { return partial }
+            return partial + bytes
+        }
+    }
+
     public var totalMeasuredBytes: Int64 {
         items.reduce(Int64(0)) { partial, item in
-            guard item.isSelectable, let bytes = item.sizeBytes else {
+            guard !item.isCovered,
+                  item.risk != .blocked,
+                  item.verificationStatus != .unverifiedByMole,
+                  let bytes = item.sizeBytes
+            else {
                 return partial
             }
             return partial + bytes
@@ -233,7 +469,7 @@ public struct CleanSnapshotGroup: Identifiable, Sendable, Codable, Equatable {
     }
 
     public var hasUnmeasuredItems: Bool {
-        items.contains { $0.isSelectable && $0.isUnmeasured }
+        items.contains { !$0.isCovered && $0.risk != .blocked && $0.verificationStatus != .unverifiedByMole && $0.isUnmeasured }
     }
 }
 
@@ -275,6 +511,30 @@ public struct CleanSnapshotSection: Identifiable, Sendable, Codable, Equatable {
 
     public var unverifiedCount: Int {
         groups.reduce(0) { $0 + $1.unverifiedCount }
+    }
+
+    public var pendingVerificationCount: Int {
+        groups.reduce(0) { $0 + $1.pendingVerificationCount }
+    }
+
+    public var pendingVerificationBytes: Int64 {
+        groups.reduce(Int64(0)) { $0 + $1.pendingVerificationBytes }
+    }
+
+    public var readyBeforeVerificationCount: Int {
+        groups.reduce(0) { $0 + $1.readyBeforeVerificationCount }
+    }
+
+    public var readyBeforeVerificationBytes: Int64 {
+        groups.reduce(Int64(0)) { $0 + $1.readyBeforeVerificationBytes }
+    }
+
+    public var executableCount: Int {
+        groups.reduce(0) { $0 + $1.executableCount }
+    }
+
+    public var executableMeasuredBytes: Int64 {
+        groups.reduce(Int64(0)) { $0 + $1.executableMeasuredBytes }
     }
 
     public var coveredCount: Int {
@@ -376,6 +636,30 @@ public struct CleanSnapshot: Sendable, Codable, Equatable {
 
     public var totalUnverifiedCount: Int {
         sections.reduce(0) { $0 + $1.unverifiedCount }
+    }
+
+    public var totalPendingVerificationCount: Int {
+        sections.reduce(0) { $0 + $1.pendingVerificationCount }
+    }
+
+    public var totalPendingVerificationBytes: Int64 {
+        sections.reduce(Int64(0)) { $0 + $1.pendingVerificationBytes }
+    }
+
+    public var totalReadyBeforeVerificationCount: Int {
+        sections.reduce(0) { $0 + $1.readyBeforeVerificationCount }
+    }
+
+    public var totalReadyBeforeVerificationBytes: Int64 {
+        sections.reduce(Int64(0)) { $0 + $1.readyBeforeVerificationBytes }
+    }
+
+    public var totalExecutableCount: Int {
+        sections.reduce(0) { $0 + $1.executableCount }
+    }
+
+    public var totalExecutableMeasuredBytes: Int64 {
+        sections.reduce(Int64(0)) { $0 + $1.executableMeasuredBytes }
     }
 
     public var totalMeasuredBytes: Int64 {

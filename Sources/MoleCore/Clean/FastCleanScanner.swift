@@ -209,6 +209,7 @@ public struct FastCleanScanner: FastCleanScanning, Sendable {
     private struct MeasuredCandidateRecord: Sendable {
         let section: FastCleanSectionKind
         let path: String
+        let targetKind: FastCleanTargetKind
         let sizeBytes: Int64?
         let fileCount: Int?
     }
@@ -313,6 +314,7 @@ public struct FastCleanScanner: FastCleanScanning, Sendable {
                                 MeasuredCandidateRecord(
                                     section: section,
                                     path: cand.path,
+                                    targetKind: cand.targetKind,
                                     sizeBytes: m.kibRoundedBytes,
                                     fileCount: nil
                                 )
@@ -322,6 +324,7 @@ public struct FastCleanScanner: FastCleanScanning, Sendable {
                                 MeasuredCandidateRecord(
                                     section: section,
                                     path: cand.path,
+                                    targetKind: cand.targetKind,
                                     sizeBytes: nil,
                                     fileCount: nil
                                 )
@@ -428,6 +431,7 @@ public struct FastCleanScanner: FastCleanScanning, Sendable {
                     MeasuredCandidateRecord(
                         section: rec.section,
                         path: normPath,
+                        targetKind: rec.targetKind,
                         sizeBytes: rec.sizeBytes,
                         fileCount: rec.fileCount
                     )
@@ -470,7 +474,8 @@ public struct FastCleanScanner: FastCleanScanning, Sendable {
                     sizeBytes: rec.sizeBytes,
                     sizeText: sizeText,
                     itemCount: rec.fileCount,
-                    coveredBy: coveredBy
+                    coveredBy: coveredBy,
+                    targetKind: rec.targetKind
                 )
             )
 
@@ -487,7 +492,7 @@ public struct FastCleanScanner: FastCleanScanning, Sendable {
             renderedLines.append("\(rec.path)  # \(note)")
         }
 
-        return CleanListParser.buildSnapshot(
+        let snapshot = CleanListParser.buildSnapshot(
             sectionOrder: sectionOrder,
             rawRecords: rawRecords,
             homeDirectory: homeDirectory,
@@ -498,6 +503,7 @@ public struct FastCleanScanner: FastCleanScanning, Sendable {
             sourceFileMtime: scannedAt,
             rawSnapshotText: renderedLines.joined(separator: "\n")
         )
+        return CleanMoleVerificationGate.applyPreVerificationTrust(snapshot)
     }
 
     private static func nearestMeasuredAncestor(of path: String, in measuredPaths: Set<String>) -> String? {

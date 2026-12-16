@@ -51,6 +51,7 @@ public final class CleanPreviewCoordinator {
     private var moleVerifyTask: Task<Void, Never>?
     private var lastCompletedFastSnapshot: CleanSnapshot?
     private var scanGeneration: UInt64 = 0
+    private var didLogSelectionEnabledForCurrentScan: Bool = false
 
     public var onStateChanged: (@MainActor (CleanPreviewCoordinatorState) -> Void)?
 
@@ -103,9 +104,9 @@ public final class CleanPreviewCoordinator {
             notifyChanged()
         } else if state.verificationState.isVerifying {
             if let snap = state.snapshot {
-                let locked = CleanMoleVerificationGate.markAllUnverified(
+                let locked = CleanMoleVerificationGate.markFuzzyUnverified(
                     snap,
-                    reason: "后台 Mole 安全核验已取消，请重新扫描或重试核验"
+                    reason: "后台 Mole 安全核验已取消，模糊/项目类路径已锁定，请重新扫描或重试核验"
                 )
                 state.snapshot = locked
                 state.selectionModel?.applyUpdatedSnapshot(locked)
@@ -166,6 +167,7 @@ public final class CleanPreviewCoordinator {
         moleVerifyTask = nil
         scanGeneration &+= 1
         let generation = scanGeneration
+        didLogSelectionEnabledForCurrentScan = false
 
         timingLogger.markScanStarted()
 
@@ -227,18 +229,18 @@ public final class CleanPreviewCoordinator {
                         // Once the first non-empty section arrives, transition cleanly from stale cache
                         // (or empty state) into live streaming results.
                         if !partialSnapshot.isEmpty {
-                            let pendingPartial = CleanMoleVerificationGate.markPendingVerification(partialSnapshot)
+                            let classifiedPartial = CleanMoleVerificationGate.applyPreVerificationTrust(partialSnapshot)
                             let wasStale = self.state.isShowingStaleCache
                             self.state.isShowingStaleCache = false
                             self.state.staleCacheScannedAt = nil
                             self.state.verificationState = .scanningFastPreview
-                            self.state.snapshot = pendingPartial
+                            self.state.snapshot = classifiedPartial
                             if wasStale || self.state.selectionModel == nil {
-                                self.state.selectionModel = CleanSelectionModel(snapshot: pendingPartial)
+                                self.state.selectionModel = CleanSelectionModel(snapshot: classifiedPartial)
                             } else {
-                                self.state.selectionModel?.applyUpdatedSnapshot(pendingPartial)
+                                self.state.selectionModel?.applyUpdatedSnapshot(classifiedPartial)
                             }
-                            self.state.report = pendingPartial.toPreviewReport()
+                            self.state.report = classifiedPartial.toPreviewReport()
 
                             if !didReceiveFirstVisibleCategory {
                                 didReceiveFirstVisibleCategory = true
@@ -246,8 +248,10 @@ public final class CleanPreviewCoordinator {
                                     event: "first_category_visible",
                                     metadata: [
                                         "section": timing.section.title,
-                                        "items": "\(pendingPartial.totalPrimaryItemCount)",
-                                        "bytes": "\(pendingPartial.totalMeasuredBytes)",
+                                        "items": "\(classifiedPartial.totalPrimaryItemCount)",
+                                        "bytes": "\(classifiedPartial.totalMeasuredBytes)",
+                                        "safe_count": "\(classifiedPartial.totalReadyBeforeVerificationCount)",
+                                        "fuzzy_count": "\(classifiedPartial.totalPendingVerificationCount)",
                                     ]
                                 )
                             }
@@ -255,25 +259,32 @@ public final class CleanPreviewCoordinator {
                         self.notifyChanged()
 
                     case .completed(let result):
-                        let pendingFinal = CleanMoleVerificationGate.markPendingVerification(result.snapshot)
+                        let classifiedFinal = CleanMoleVerificationGate.applyPreVerificationTrust(result.snapshot)
                         let wasStale = self.state.isShowingStaleCache
-                        self.lastCompletedFastSnapshot = result.snapshot
+                        self.lastCompletedFastSnapshot = classifiedFinal
                         self.state.isShowingStaleCache = false
                         self.state.staleCacheScannedAt = nil
                         self.state.isScanningFastPreview = false
                         self.state.lastFastMetrics = result.metrics
-                        self.state.lastScanDate = result.snapshot.scannedAt
-                        self.state.snapshot = pendingFinal
+                        self.state.lastScanDate = classifiedFinal.scannedAt
+                        self.state.snapshot = classifiedFinal
                         if wasStale || self.state.selectionModel == nil {
-                            self.state.selectionModel = CleanSelectionModel(snapshot: pendingFinal)
+                            self.state.selectionModel = CleanSelectionModel(snapshot: classifiedFinal)
                         } else {
-                            self.state.selectionModel?.applyUpdatedSnapshot(pendingFinal)
+                            self.state.selectionModel?.applyUpdatedSnapshot(classifiedFinal)
                         }
                         let wlSummary = "Whitelist: \(result.metrics.activeWhitelistCount) patterns active"
-                        self.state.report = pendingFinal.toPreviewReport(whitelistSummary: wlSummary)
+                        self.state.report = classifiedFinal.toPreviewReport(whitelistSummary: wlSummary)
+
+                        let safeCount = classifiedFinal.totalReadyBeforeVerificationCount
+                        let safeBytes = classifiedFinal.totalReadyBeforeVerificationBytes
+                        let fuzzyCount = classifiedFinal.totalPendingVerificationCount
+                        let fuzzyBytes = classifiedFinal.totalPendingVerificationBytes
+                        let selectedSafeCount = self.state.selectionModel?.executableSelectedCount ?? 0
+                        let selectedSafeBytes = self.state.selectionModel?.selectedBytes ?? 0
 
                         let totalStr = String(format: "%.2f", result.metrics.totalDuration)
-                        self.state.liveLog += "★ 快速预览完成：\(pendingFinal.totalPrimaryItemCount) 项 · \(ByteSizeParser.formatDecimal(pendingFinal.totalMeasuredBytes)) · 耗时 \(totalStr) s\n"
+                        self.state.liveLog += "★ 快速预览完成：共 \(classifiedFinal.totalPrimaryItemCount) 项（可立即清理 \(safeCount) 项 · \(ByteSizeParser.formatDecimal(safeBytes))；等待 Mole 核验 \(fuzzyCount) 项 · \(ByteSizeParser.formatDecimal(fuzzyBytes))）· 耗时 \(totalStr) s\n"
 
                         if !didReceiveFirstVisibleCategory {
                             didReceiveFirstVisibleCategory = true
@@ -281,8 +292,10 @@ public final class CleanPreviewCoordinator {
                                 event: "first_category_visible",
                                 metadata: [
                                     "section": "completed",
-                                    "items": "\(pendingFinal.totalPrimaryItemCount)",
-                                    "bytes": "\(pendingFinal.totalMeasuredBytes)",
+                                    "items": "\(classifiedFinal.totalPrimaryItemCount)",
+                                    "bytes": "\(classifiedFinal.totalMeasuredBytes)",
+                                    "safe_count": "\(safeCount)",
+                                    "fuzzy_count": "\(fuzzyCount)",
                                 ]
                             )
                         }
@@ -290,15 +303,21 @@ public final class CleanPreviewCoordinator {
                         timingLogger.record(
                             event: "fast_preview_complete",
                             metadata: [
-                                "items": "\(pendingFinal.totalPrimaryItemCount)",
-                                "bytes": "\(pendingFinal.totalMeasuredBytes)",
+                                "items": "\(classifiedFinal.totalPrimaryItemCount)",
+                                "bytes": "\(classifiedFinal.totalMeasuredBytes)",
+                                "safe_count": "\(safeCount)",
+                                "safe_bytes": "\(safeBytes)",
+                                "selected_safe_count": "\(selectedSafeCount)",
+                                "selected_safe_bytes": "\(selectedSafeBytes)",
+                                "fuzzy_count": "\(fuzzyCount)",
+                                "fuzzy_bytes": "\(fuzzyBytes)",
                                 "fast_total_ms": String(format: "%.1f", result.metrics.totalDuration * 1000.0),
                                 "rules_from_runtime": result.metrics.rulesLoadedFromRuntime ? "true" : "false",
                             ]
                         )
 
                         // Persist fresh snapshot asynchronously so next launch shows warm cache immediately.
-                        let snapshotToCache = result.snapshot
+                        let snapshotToCache = classifiedFinal
                         Task.detached(priority: .utility) {
                             let ver = runtimeVersionProvider()
                             if let wlHash = CleanPreviewCacheStore.whitelistFingerprint(at: whitelistURL) {
@@ -313,12 +332,39 @@ public final class CleanPreviewCoordinator {
 
                         if runBackgroundMoleVerification {
                             self.startBackgroundMoleVerification(
-                                fastSnapshot: result.snapshot,
+                                fastSnapshot: classifiedFinal,
                                 useDebugFlag: useDebugFlag,
                                 generation: generation
                             )
                         } else {
                             self.notifyChanged()
+                        }
+
+                        // Emit `clean_selection_enabled` as soon as SAFE items become cleanable pre-verification.
+                        if !self.didLogSelectionEnabledForCurrentScan,
+                           CleanMoleVerificationGate.canExecuteSelection(
+                               isShowingStaleCache: self.state.isShowingStaleCache,
+                               isScanning: self.state.isScanningFastPreview,
+                               isExecuting: false,
+                               verificationState: self.state.verificationState,
+                               selectionModel: self.state.selectionModel
+                           )
+                        {
+                            self.didLogSelectionEnabledForCurrentScan = true
+                            timingLogger.record(
+                                event: "clean_selection_enabled",
+                                metadata: [
+                                    "stage": "pre_verification",
+                                    "safe_count": "\(safeCount)",
+                                    "safe_bytes": "\(safeBytes)",
+                                    "selected_safe_count": "\(selectedSafeCount)",
+                                    "selected_safe_bytes": "\(selectedSafeBytes)",
+                                    "fuzzy_count": "\(fuzzyCount)",
+                                    "fuzzy_bytes": "\(fuzzyBytes)",
+                                    "total_items": "\(classifiedFinal.totalPrimaryItemCount)",
+                                    "total_bytes": "\(classifiedFinal.totalMeasuredBytes)",
+                                ]
+                            )
                         }
                     }
                 }
@@ -349,11 +395,11 @@ public final class CleanPreviewCoordinator {
         moleVerifyTask = nil
         scanGeneration &+= 1
         let generation = scanGeneration
-        let pending = CleanMoleVerificationGate.markPendingVerification(fastSnapshot)
-        state.snapshot = pending
-        state.selectionModel?.applyUpdatedSnapshot(pending)
+        let classified = CleanMoleVerificationGate.applyPreVerificationTrust(fastSnapshot)
+        state.snapshot = classified
+        state.selectionModel?.applyUpdatedSnapshot(classified)
         startBackgroundMoleVerification(
-            fastSnapshot: fastSnapshot,
+            fastSnapshot: classified,
             useDebugFlag: useDebugFlag,
             generation: generation
         )
@@ -434,10 +480,25 @@ public final class CleanPreviewCoordinator {
                     self.state.verificationState = .verified(summary)
 
                     let durText = String(format: "%.1f", summary.duration)
+                    let verifiedBytes = reconciled.totalExecutableMeasuredBytes
+                    let selectedAfterCount = self.state.selectionModel?.executableSelectedCount ?? 0
+                    let selectedAfterBytes = self.state.selectionModel?.selectedBytes ?? 0
+
                     if summary.lockedItemCount > 0 {
-                        self.state.liveLog += "✓ Mole 权威核验完成（\(durText) s）：已确认 \(summary.verifiedItemCount) 项；\(summary.lockedItemCount) 项未被本次 Mole 列出，已锁定保护\n"
+                        self.state.liveLog += "✓ Mole 权威核验完成（\(durText) s）：已确认 \(summary.verifiedItemCount) 项（\(ByteSizeParser.formatDecimal(verifiedBytes))）；\(summary.lockedItemCount) 项未被本次 Mole 列出，已锁定保护\n"
                     } else {
-                        self.state.liveLog += "✓ Mole 权威核验完成（\(durText) s）：全部 \(summary.verifiedItemCount) 项已确认可清理\n"
+                        self.state.liveLog += "✓ Mole 权威核验完成（\(durText) s）：全部 \(summary.verifiedItemCount) 项（\(ByteSizeParser.formatDecimal(verifiedBytes))）已确认可清理\n"
+                    }
+                    if !summary.safeDisagreedPaths.isEmpty {
+                        let sample = summary.safeDisagreedPaths.prefix(5).joined(separator: ", ")
+                        self.state.liveLog += "⚠ 诊断：\(summary.safeDisagreedPaths.count) 项预判 SAFE 路径未被 Mole 列出（已按 Mole 权威结果锁定）：\(sample)\n"
+                        timingLogger.record(
+                            event: "safe_classification_disagreement",
+                            metadata: [
+                                "count": "\(summary.safeDisagreedPaths.count)",
+                                "sample_paths": sample,
+                            ]
+                        )
                     }
 
                     timingLogger.record(
@@ -445,11 +506,38 @@ public final class CleanPreviewCoordinator {
                         metadata: [
                             "duration_ms": String(format: "%.1f", summary.duration * 1000.0),
                             "verified_count": "\(summary.verifiedItemCount)",
+                            "verified_bytes": "\(verifiedBytes)",
+                            "selected_count": "\(selectedAfterCount)",
+                            "selected_bytes": "\(selectedAfterBytes)",
                             "locked_count": "\(summary.lockedItemCount)",
+                            "safe_disagreed_count": "\(summary.safeDisagreedPaths.count)",
                             "mole_only_count": "\(summary.moleOnlyItemCount)",
                             "skipped_slow_roots": summary.moleSkippedSlowRoots ? "true" : "false",
                         ]
                     )
+
+                    if !self.didLogSelectionEnabledForCurrentScan,
+                       CleanMoleVerificationGate.canExecuteSelection(
+                           isShowingStaleCache: self.state.isShowingStaleCache,
+                           isScanning: self.state.isScanningFastPreview,
+                           isExecuting: false,
+                           verificationState: self.state.verificationState,
+                           selectionModel: self.state.selectionModel
+                       )
+                    {
+                        self.didLogSelectionEnabledForCurrentScan = true
+                        timingLogger.record(
+                            event: "clean_selection_enabled",
+                            metadata: [
+                                "stage": "post_verification",
+                                "verified_count": "\(summary.verifiedItemCount)",
+                                "verified_bytes": "\(verifiedBytes)",
+                                "selected_count": "\(selectedAfterCount)",
+                                "selected_bytes": "\(selectedAfterBytes)",
+                                "locked_count": "\(summary.lockedItemCount)",
+                            ]
+                        )
+                    }
                     self.notifyChanged()
                 }
             } catch is CancellationError {
@@ -472,7 +560,7 @@ public final class CleanPreviewCoordinator {
         reason: String,
         duration: TimeInterval
     ) {
-        let locked = CleanMoleVerificationGate.markAllUnverified(
+        let locked = CleanMoleVerificationGate.markFuzzyUnverified(
             fastSnapshot,
             reason: CleanMoleVerificationGate.verificationFailedNote
         )
