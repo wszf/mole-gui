@@ -208,3 +208,35 @@ macOS 未提供直接弹窗申请完全磁盘访问权限（TCC Full Disk Access
   - `-MoleGUIFDAProbe` 实测 `in_process=denied` 与 `child_process=denied` 一致（`match=true`）。
   - `-MoleGUIP21AuditDir ~/Scratch/mole-gui-shots` 输出 `P21_AUDIT_PASSED`（0 布局/红绿灯/状态违规），原有 `-MoleGUIP20AuditDir` 回归亦 `P20_AUDIT_PASSED`。
   - 验收截图已保存并人工核验于 `~/Scratch/mole-gui-shots/p19_fda_*.png`（涵盖概览未授权横幅深/浅色、概览更新后重授权横幅、设置权限卡片未授权深/浅色、重授权态与已授权平静态，以及独立 CLI `-MoleGUIFDAForceStatus` / `-MoleGUIFDAForceLastGrantedBuild` 验证截图）。
+
+---
+
+## Stage p23a：原生并行清理预扫核心（MoleCore + 对账工具）
+
+### 1. 设计与实现概览
+
+针对性能审计发现内置 Mole 1.75.0 `mo clean --dry-run` 在本机耗时 87–94 s（99.8% 消耗在 3,916 个 Bash 子进程与测体积后丢弃）的瓶颈，在 `MoleCore` 层实现纯原生 Swift 6 并行清理预扫核心（本阶段仅含 `MoleCore`、单元测试、对账工具与文档，未接入 UI 替换，且**未修改** `vendor/mole-runtime/` 任何文件）：
+
+- **运行时规则加载与内存保护引擎（`Sources/MoleCore/Clean/MoleRuleData.swift`）**：
+  - `MoleRuleSource` + `MoleShellArrayParser` 在运行时直接从内置 `Contents/Resources/mole`（或开发态 `vendor/mole-runtime`）解析 `SYSTEM_CRITICAL_BUNDLES`、`APPLE_UNINSTALLABLE_APPS`、`ENDPOINT_SECURITY_BUNDLE_PREFIXES`、`DATA_PROTECTED_BUNDLES`、`DEFAULT_WHITELIST_PATTERNS`、`SAFETY_WHITELIST_PATTERNS`、`MOLE_PURGE_DEFAULT_SEARCH_PATHS`、`MOLE_PURGE_PROJECT_INDICATORS`（零 Shell 执行），并与 `~/.config/mole/whitelist` 合并（对不可读/断链白名单 fail-closed 抛出 `MoleRuleLoadError.unreadableWhitelist`）。
+  - `CompiledGlobSet` + `MolePathProtectionEngine` 移植 Mole 保护与白名单判定（含关键系统组件、数据保护、EDR 代理缓存、OrbStack 运行时、共享主目录状态根、Chromium `Service Worker/ScriptCache`、ML 编译模型缓存 `com.apple.e5rt.e5bundlecache` 及 SQLite 判定）。
+- **一次性原生进程快照（`Sources/MoleCore/Clean/FastCleanProcessSnapshot.swift`）**：
+  - 通过 `proc_listallpids` + `proc_pidpath` + `proc_pidinfo(PROC_PIDT_SHORTBSDINFO)` + `sysctl(KERN_PROCARGS2)` + `NSWorkspace.shared.runningApplications` 在扫描开始时一次采样全部进程（~70 ms、0 子进程），使用预小写 UTF-8 `memmem` 在**测体积之前**跳过运行中应用与活跃 `SingletonLock`；并以 `hasCompleteOpenHandleVisibility`（`geteuid() == 0`）镜像 Mole 非特权 `lsof` fail-closed 语义。
+- **原生并行体积测量（`Sources/MoleCore/Clean/FastCleanSizer.swift`）**：
+  - 通过 `getattrlistbulk(2)` + `FSOPT_ATTR_CMN_EXTENDED` 内联请求 `ATTR_CMNEXT_PRIVATESIZE`（零逐文件 `getattrlist` 系统调用），支持 `.apfsPrivateSize`（默认，精确排除 APFS 克隆共享块）与 `.allocatedBlocks` 双模式，并内置 `getfsstat(MNT_NOWAIT)` 同设备挂载点隔离、硬链接去重、单目标超时、协作式取消与 `MacOSBulkDirReader` 回退。
+- **目标枚举与并行项目缓存扫描（`Sources/MoleCore/Clean/FastCleanTargets.swift`）**：
+  - 按 Mole 源码（均标注 `vendor/mole-runtime/<file>:<line>`）移植全部写入 `clean-list.txt` 的 12 个章节；跳过不写入 `clean-list.txt` 的 `Large files`、`Project artifacts` 与 Homebrew CLI；对项目缓存目录采用 12 并发 work-stealing `opendir`/`readdir`（云盘根按需检测 `SF_DATALESS`）+ 并行嵌套 `.git` 检查 + 批量 `git ls-files -z` 已追踪文件排除。
+- **流式扫描与账本复用（`Sources/MoleCore/Clean/FastCleanScanner.swift`、`CleanListParser.swift`）**：
+  - 提供 `scan()` 与可取消 `scanStream() -> AsyncThrowingStream<FastCleanScanEvent, Error>`，按章节完成即时推送局部 `CleanSnapshot`，最终按 Mole 规范章节顺序以 `(dev, ino)` 去重并计算 `coveredBy`，经 `CleanListParser.buildSnapshot` 产出与 `CleanSelectionModel` / `CleanPathValidator` 100% 兼容的数据模型。
+- **对账工具与设计文档**：
+  - 新增 `Scripts/clean-parity-harness.swift` 与 `Scripts/clean-parity.sh`（只读同环境双跑对比并产出统计），补充设计文档 `docs/clean-fast-scanner.md`。
+
+### 2. 实机基准、对账与测试验收
+
+- **本机同环境双跑对账（`./Scripts/clean-parity.sh --mole-runs 2 --fast-runs 3 --size-mode apfs`）**：
+  - **内置 Mole 1.75.0**：86.789 s / 87.265 s（平均 **87.027 s**；p22 冷启 94.36 s）。
+  - **`FastCleanScanner`（默认 `.apfsPrivateSize`）**：冷启 **6.512 s**，热启 4.409 s / 4.441 s（平均 **4.425 s → 19.7× 提速**），首批结果 **0.120–0.143 s**。
+  - **`FastCleanScanner`（可选 `.allocatedBlocks`）**：3.203 s / 3.056 s / 3.269 s（热启均 **3.163 s → 27.5× 提速**）。
+  - **一致性**：613 个共有主条目中 **0** 处章节不一致；非项目缓存类别 `only-in-new` 为 **0**；178 个项目缓存 `only-in-new` 全部来自 Mole 6 s 超时截断的 4 个根目录（其中 `~/Dropbox` 58、`~/dev_tools` 76、`~/Refs` 32 共 166/166 经 p22 `run1-clean-list.txt` 验证 Mole 本身也会列出，`~/Scratch` 12 项均为未追踪含 `.pyc` 的 `__pycache__`）；`only-in-Mole` 仅 4 项（均为 0 B，为 `NSWorkspace` 拦截运行中 `Bettbox`/`Warp` 等更严格保护）；APFS 克隆目录体积误差 0 MB。
+- **单元测试（`./Scripts/test.sh`）**：全部 **155/155** 通过（原有 145 项 + `FastCleanScannerTests` 新增 10 项，0 Swift 警告），覆盖夹具规则解析、内置 `vendor/mole-runtime` 规则加载、保护引擎、用户白名单覆盖与安全合并、断链/不可读白名单 fail-closed、端到端夹具枚举（含 Git 已追踪文件与嵌套 `.git` 保护、`bun` in PATH、`SingletonLock` 与标记门控）、运行中应用先跳后测、硬链接/符号链接/KiB 取整计量、流式推送与 `coveredBy` 去重及协作式取消。
+- **Debug 与 Release 构建（未触碰 `/Applications/MoleGUI.app`）**：`./Scripts/build.sh Debug` 与 `./Scripts/build.sh Release` 均 0 Swift 警告 / 0 错误通过并完成 ad-hoc 严格签名校验。
