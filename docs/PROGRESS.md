@@ -240,3 +240,40 @@ macOS 未提供直接弹窗申请完全磁盘访问权限（TCC Full Disk Access
   - **一致性**：613 个共有主条目中 **0** 处章节不一致；非项目缓存类别 `only-in-new` 为 **0**；178 个项目缓存 `only-in-new` 全部来自 Mole 6 s 超时截断的 4 个根目录（其中 `~/Dropbox` 58、`~/dev_tools` 76、`~/Refs` 32 共 166/166 经 p22 `run1-clean-list.txt` 验证 Mole 本身也会列出，`~/Scratch` 12 项均为未追踪含 `.pyc` 的 `__pycache__`）；`only-in-Mole` 仅 4 项（均为 0 B，为 `NSWorkspace` 拦截运行中 `Bettbox`/`Warp` 等更严格保护）；APFS 克隆目录体积误差 0 MB。
 - **单元测试（`./Scripts/test.sh`）**：全部 **155/155** 通过（原有 145 项 + `FastCleanScannerTests` 新增 10 项，0 Swift 警告），覆盖夹具规则解析、内置 `vendor/mole-runtime` 规则加载、保护引擎、用户白名单覆盖与安全合并、断链/不可读白名单 fail-closed、端到端夹具枚举（含 Git 已追踪文件与嵌套 `.git` 保护、`bun` in PATH、`SingletonLock` 与标记门控）、运行中应用先跳后测、硬链接/符号链接/KiB 取整计量、流式推送与 `coveredBy` 去重及协作式取消。
 - **Debug 与 Release 构建（未触碰 `/Applications/MoleGUI.app`）**：`./Scripts/build.sh Debug` 与 `./Scripts/build.sh Release` 均 0 Swift 警告 / 0 错误通过并完成 ad-hoc 严格签名校验。
+
+---
+
+## Stage p23b：快速扫描接入应用、缓存快照、Mole 权威安全门控与实机测量
+
+### 1. 实现概览
+
+将 Stage p23a 的原生并行扫描器（`FastCleanScanner`）正式接入 `MoleGUIApp` 的预览与后台重扫链路，同时落地本地快照缓存、后台 Mole 权威安全核验门控及 Swift 外壳并发/增量解析优化（仍保持 `vendor/mole-runtime/` 零修改）：
+
+- **流式预览接入与零位移状态横幅（`CleanStore`、`CleanStore+Selection.swift`、`CleanView.swift`、`CleanSelectionComponents.swift`、`OverviewView.swift`）**：
+  - `CleanStore.startDryRunScan` 与清理/撤销后的 `startBackgroundDryRunRescan` 全面切换至 `CleanPreviewCoordinator` + `FastCleanScanner.scanStream()`，分类随扫描完成即时流式呈现在清单中，用户可立即展开、搜索与预勾选；
+  - `CleanView` 顶部合并为单一定高状态横幅（内嵌固定 4 pt 进度轨），在「过期缓存刷新 → 流式扫描中 → 后台安全核验中 → 核验完成」切换间无向上内容位移，`OperationPageScrollToken.clean` 在预览态保持稳定避免滚动跳动。
+- **版本化本地缓存（`Sources/MoleCore/Clean/CleanPreviewCacheStore.swift`）**：
+  - 将上次完成的快速预览快照以版本化 JSON（`schemaVersion = 1`，含 `scannedAt`、`moleRuntimeVersion`、白名单 SHA-256 指纹 `whitelistHash`、`homeDirectory`）原子保存至 `~/Library/Application Support/MoleGUI/clean-preview-cache-v1.json`；
+  - 启动/进入清理页命中有效缓存时立即展示，顶部标明「上次扫描于 HH:mm · 正在后台刷新」，所有复选框与清理按钮锁定禁用，待新扫描与核验完成后自动替换；运行时版本、白名单内容变更或白名单不可读/断链时自动失效并清理缓存。
+- **权威 Mole 后台安全门控（`Sources/MoleCore/Clean/CleanMoleVerificationGate.swift`、`CleanPreviewCoordinator.swift`）**：
+  - 快速预览完成后，在低优先级后台（`.utility`、可随时取消、不阻塞 UI）运行内置 `mo clean --dry-run` 作为权威核验；
+  - 默认采用 Fail-Closed 策略：任何未被最新完成的 Mole `clean-list.txt` 列出的条目（含 Mole 6 s 超时跳过的项目根目录，如 `~/Scratch` / `~/Dropbox` / `~/dev_tools` / `~/Refs`）均标记 `.unverifiedByMole`（UI 显示「未经 Mole 核验」徽章与说明），自动取消勾选、禁用并从可执行集合剔除；核验失败或超时则全部锁定并支持一键「重试安全核验」；
+  - 「全选 + 永久删除 → `mo clean`」快捷路径收紧为仅当勾选集合与 Mole 权威 `clean-list.txt` 主路径**严格集合相等**时才允许触发，否则一律走 `CleanSelectionExecutor` 逐项复核执行。
+- **Swift 外壳优化**：
+  - `AppState.loadInitialDataAfterRuntimeReady()` 并行启动 `statusStore.refreshOnce()` 与 `cleanStore.startDryRunScan()`（消除 1.1–5.4 s 串行等待），热启缓存提前在 `bootstrap()` 初期秒出；
+  - 新增 `IncrementalCleanTextParser` / `IncrementalCleanTextStreamProcessor`，将 `executeConfirmedClean` 与后台 Mole 干跑的文本解析移出 `@MainActor` 并改为 `O(chunk)` 增量按行解析；
+  - 新增 `CachedAppBundleNameResolver`（线程安全、懒加载、60 s TTL），避免在 `@MainActor` 构造配置时扫描 `/Applications` 并在同次扫描的预扫与 Mole 核验间共享结果；
+  - 新增 `CleanScanTimingLogger`（`OSSignposter` + 环境变量 `MOLEGUI_CLEAN_TIMING_LOG` 门控 JSONL 记录）。
+
+### 2. 测试、构建、实机耗时与 UI 验收
+
+- **单元测试（`./Scripts/test.sh`）**：全部 **163/163** 通过（原有 155 项 + `CleanFastPreviewAppIntegrationTests` 新增 8 项，0 Swift 警告），覆盖缓存往返/版本与白名单失效/断链 Fail-Closed/缓存不可执行、Mole 分歧与超时锁定/父目录防越权放行/精确匹配 `mo clean` 快捷路径门控、假扫描器+假 Runner 的流式协调器全生命周期与取消/失败重试、增量文本解析器分块一致性及 `CachedAppBundleNameResolver` 缓存命中与失效。
+- **构建（未触碰 `/Applications/MoleGUI.app`）**：`./Scripts/build.sh Debug` 与 `./Scripts/build.sh Release` 均 **0 Swift 警告 / 0 错误** 通过并完成 ad-hoc 严格签名校验。
+- **实机 Release 测量（`build/Release/MoleGUI.app`，对比 87–94 s 基线）**：
+  - **冷启（清缓存，3 轮）**：启动至首批分类可见 **0.771 s / 0.784 s / 0.857 s**（扫描起 **0.148–0.159 s**）；启动至完整快速预览 **6.382 s / 6.425 s / 9.768 s**（扫描起中位 **5.789 s → 15.1× 提速**）；`mo status --json` 与快速扫描并行启动（间隔 0.3 ms）；后台 Mole 权威核验 **88.89 s / 86.89 s**（非阻塞，自动锁定未列出项 13 项）。
+  - **热启（缓存命中 598 KB，3 轮）**：启动至缓存首屏可见 **0.787 s / 0.368 s / 0.316 s**（`bootstrap` 起 **20–50 ms**）；新鲜扫描首批分类替换缓存（扫描起 **0.136–0.323 s**）；完整新鲜预扫 **4.524–6.132 s**（均 **5.482 s → 16.0× 提速**）；后台 Mole 权威核验 **87.46 s**（自动锁定未列出项 102 项）。
+- **最终代码对账复跑（`./Scripts/clean-parity.sh --mole-runs 2 --fast-runs 3 --size-mode apfs`）**：
+  - Mole 基线 88.374 s / 77.685 s（均 83.029 s）→ `FastCleanScanner` 7.357 s / 4.812 s / 4.396 s（热启均 **4.604 s → 18.0× 提速**，首批结果 **0.141–0.172 s**）；共有路径章节不一致 **0**、非项目缓存 `only-in-new` **0**、项目缓存 222 项全部来自 Mole 6 s 超时跳过的 5 个项目根（应用内由权威核验门控自动锁定保护）。
+- **UI 截图与布局不变式审计（`-MoleGUIP23AuditDir ~/Scratch/mole-gui-shots`）**：
+  - 全部 5 态（流式扫描中、快速完成核验中、核验完成深/浅色、缓存刷新态） live window 布局不变式 **0 违规**（红绿灯可见、标题栏稳定、侧栏不折行、主滚动区零内容位移）；
+  - 验收截图保存并人工目检于 `~/Scratch/mole-gui-shots/p20_clean_*.png`。

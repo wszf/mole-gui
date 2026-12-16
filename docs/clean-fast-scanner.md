@@ -100,3 +100,50 @@
 
 - **耗时**：Mole 1.75.0 均 **87.03 s**（两次：86.79 s / 87.27 s）→ `FastCleanScanner`（`.apfsPrivateSize`）冷启 **6.51 s**、热启均 **4.43 s**（**19.7× 提速**），首批结果 **0.12–0.14 s**。
 - **对账**：613 个共有主条目中 **0** 处章节不一致；非项目缓存类别 `only-in-new` 为 **0**；178 个项目缓存 `only-in-new` 全部来自 Mole 6 s 超时截断的 4 个根目录且满足 Mole 全部安全条件；`only-in-Mole` 仅 4 项（均为 0 B，为更严格的运行中应用保护）。
+
+---
+
+## 7. 应用层接入、缓存、权威安全门控与选择→执行映射（Stage p23b）
+
+Stage p23b 将 `FastCleanScanner` 完整接入 `MoleGUIApp`，并增加本地缓存、后台 Mole 权威安全核验门控及 Swift 外壳并发/增量解析优化。
+
+### 7.1 模块与数据流
+
+| 组件 | 位置 | 职责 |
+|---|---|---|
+| `CleanPreviewCacheStore` | `Sources/MoleCore/Clean/CleanPreviewCacheStore.swift` | 将最近一次完成的快速预览快照以版本化 JSON（`schemaVersion = 1`，含 `scannedAt`、`moleRuntimeVersion`、白名单 SHA-256 指纹 `whitelistHash`、`homeDirectory`）原子持久化到 `~/Library/Application Support/MoleGUI/clean-preview-cache-v1.json`。版本、白名单变更或白名单不可读（断链/权限拒绝）时自动失效并清理缓存。 |
+| `CleanMoleVerificationGate` | `Sources/MoleCore/Clean/CleanMoleVerificationGate.swift` | 执行「先预览、后权威核验、Fail-Closed 门控」策略；对账快速预览与后台 `mo clean --dry-run` 产出的 `clean-list.txt`，计算可执行路径交集与全量 `mo clean` 快捷路径准入条件。 |
+| `CleanPreviewCoordinator` | `Sources/MoleCore/Clean/CleanPreviewCoordinator.swift` | 统一编排「冷/热缓存加载 → `FastCleanScanning` 逐分类流式推送 → 缓存持久化 → 低优先级后台 `mo clean --dry-run` 核验 → 权威对账与取消」，被 `CleanStore` 直接复用并在 `MoleCoreTests` 中以假扫描器/假 Runner 完整单测。 |
+| `IncrementalCleanTextParser` / `IncrementalCleanTextStreamProcessor` | `Sources/MoleCore/Parsers/TextParsers.swift` | 按行增量解析 Mole 输出（`O(chunk)`），脱离 `@MainActor` 运行，彻底消除 `executeConfirmedClean` 与后台 Mole 输出流每块全量重解析的 `O(N²)` 主线程卡顿。 |
+| `CachedAppBundleNameResolver` | `Sources/MoleCore/Clean/CleanListParser.swift` | 线程安全、懒加载、60 s TTL 缓存的 `/Applications` `Info.plist` 解析器；每次扫描在后台线程采样一次并被快速预扫与后台 Mole 核验复用，不在 `@MainActor` 上执行任何磁盘扫描。 |
+| `CleanScanTimingLogger` | `Sources/MoleCore/Clean/CleanScanTimingLogger.swift` | 始终输出 `OSSignposter`（`com.wszf.MoleGUI` / `CleanScan`），并在显式设置环境变量 `MOLEGUI_CLEAN_TIMING_LOG` 时将实机耗时事件以 JSONL 落盘（未设置时零文件 I/O 开销）。 |
+
+### 7.2 权威安全核验策略（Fail-Closed Default）
+
+鉴于对账中 Mole 1.75.0 会因 6 s 超时跳过部分大型项目根目录（导致快速扫描发现若干未出现在本次 Mole 输出中的项目缓存，含 `~/Scratch` 下 12 项未由 Mole 历史运行佐证的 `__pycache__`），MoleGUI 采用**严格的 Mole 权威核验门控（Fail-Closed）**：
+
+1. **缓存快照严格只读**：热启动或进入清理页时若命中有效缓存，立即展示快照并在顶部横幅标明「上次扫描于 HH:mm · 正在后台刷新」，所有复选框与底部清理按钮锁定禁用，**绝不可直接执行删除**。
+2. **快速预扫实时流式呈现**：`FastCleanScanner.scanStream()` 按分类完成即刻推送 UI（首批分类 ~0.14–0.16 s 到达、完整预扫 ~4.5–6.1 s），所有条目先标记为 `.pendingVerification`；用户可立即浏览、展开、搜索与预勾选，但底部清理按钮保持禁用（「安全核验中…」）。
+3. **后台权威 Mole 干跑核验**：快速预览完成后立即在低优先级（`.utility`、可随时取消、不阻塞 UI）后台运行内置 `mo clean --dry-run`，由 `CleanSnapshotLoader` 读取最新生成的 `~/.config/mole/clean-list.txt`，经 `CleanMoleVerificationGate.reconcile` 逐项对账：
+   - **Mole 已列出**（精确命中或被 Mole 已列出的祖先目录覆盖，且非 `.blocked`）：标记 `.verified`，开放执行。注意**禁止用 Mole 列出的子路径反推放行更宽的父目录**。
+   - **Mole 未列出**（包括 Mole 因 6 s 超时跳过的项目根目录、或任何保护规则/运行状态分歧）：标记 `.unverifiedByMole`（UI 显示「未经 Mole 核验」锁定徽章与原因悬停说明），**自动取消勾选、禁用复选框、从可执行集合中剔除**。
+   - **Mole 核验超时、取消或非零退出**：全量条目 Fail-Closed 锁定为 `.unverifiedByMole`，禁止清理，并提供「重试安全核验」按钮。
+   - **仅 Mole 列出、快速扫描已跳过**（如运行中的 `Bettbox`/`Warp` 缓存）：保持快速扫描更严格的排除结果，不自动加回（实际可执行集始终为 `Fast ∩ Mole`，严格不宽于任一方）。
+
+### 7.3 精确的「勾选 → 执行」映射
+
+| UI 状态 / 用户操作 | `canExecuteSelection` | 执行路径 | 传给执行器的允许路径集 |
+|---|---|---|---|
+| 展示过期缓存（`isShowingStaleCache == true`） | `false` | 拒绝执行 | `∅` |
+| 快速预扫进行中（`isScanning == true`） | `false` | 拒绝执行 | `∅` |
+| 后台 Mole 核验中或失败/取消（`!verificationState.isVerified`） | `false` | 拒绝执行 | `∅` |
+| 已核验 + 移至废纸篓（默认） | `true`（`selectedCount > 0`） | `CleanSelectionExecutor` 逐项 `FileManager.trashItem` | `Fast ∩ Mole`（仅 `.verified` 且 `.isExecutable` 项），执行前再次逐项跑 `CleanPathValidator.validateForExecution` + 运行中应用跳过 |
+| 已核验 + 永久删除 + **非精确全选**（部分勾选、存在锁定未核验项、或 `moleOnlyItemCount > 0`） | `true` | `CleanSelectionExecutor` 逐项 `FileManager.removeItem` | 同上（严格仅删除已勾选且经 Mole 核验的条目） |
+| 已核验 + 永久删除 + **精确全选**（`isEntireSnapshotSelected == true` 且 `selectedPaths == molePrimaryPathSet` **严格集合相等**，非夹具模式） | `true` | 内置 `mo clean` 快捷路径 | 仅当 UI 勾选集合与 Mole 最新 `clean-list.txt` 主路径集合完全一致时才允许调用 `mo clean`，避免清理快速扫描未展示的条目 |
+
+### 7.4 Swift 外壳优化与实机 Release 测量
+
+- **启动并发化**：`AppState.loadInitialDataAfterRuntimeReady()` 将 `statusStore.refreshOnce()`（`mo status --json`）与 `cleanStore.startDryRunScan()` 并发启动（实测两者启动间隔 0.3 ms），消除原先 1.1–5.4 s 的串行等待；热启动缓存更在 `bootstrap()` 初期即同步呈现（20–50 ms）。
+- **实机 Release（`build/Release/MoleGUI.app`，3 轮冷启 + 3 轮热启，vs 87–94 s 基线）**：
+  - **冷启（清缓存）**：启动至首批分类可见 **0.77–0.86 s**（扫描起 **0.15–0.16 s**）；启动至完整快速预览 **6.38–6.42 s**（中位 **6.42 s**，扫描起中位 **5.79 s → 15.1× 提速**）；后台 Mole 权威核验 **86.9–88.9 s**（非阻塞）。
+  - **热启（有缓存）**：启动至缓存首屏可见 **0.32–0.79 s**（`bootstrap` 起 **20–50 ms**）；刷新首批分类替换缓存（扫描起 **0.14–0.32 s**）；完整新鲜预扫 **4.52–6.13 s**（均 **5.48 s → 16.0× 提速**）；后台 Mole 权威核验 **87.5 s**。
