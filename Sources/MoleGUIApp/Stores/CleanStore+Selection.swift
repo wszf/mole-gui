@@ -744,33 +744,46 @@ extension CleanStore {
         }
     }
 
-    /// Expands a group that has BOTH ready-before-verification (SAFE) and pending-verification (FUZZY) items,
-    /// or falls back to a section with both (expanding one ready group and one waiting group) for p24 audit screenshots.
+    /// Expands a group/section so BOTH 「可立即清理」 and 「等待 Mole 核验」 item badges are visible
+    /// near the top of the viewport for p24 audit screenshots.
     func expandMixedReadyAndPendingGroup() {
         guard let snapshot else { return }
+        // 1. Prefer a single group where BOTH ready and pending items appear within its top 6 items (sorted by size desc).
+        for sec in snapshot.sections {
+            for grp in sec.groups where grp.readyBeforeVerificationCount > 0 && grp.pendingVerificationCount > 0 {
+                let topSix = grp.items.sorted { ($0.sizeBytes ?? -1) > ($1.sizeBytes ?? -1) }.prefix(6)
+                let hasReady = topSix.contains { $0.verificationStatus == .readyBeforeVerification }
+                let hasPending = topSix.contains { $0.verificationStatus == .pendingVerification }
+                if hasReady && hasPending {
+                    expandedSectionIDs = [sec.id]
+                    expandedGroupIDs = [grp.id]
+                    return
+                }
+            }
+        }
+        // 2. Otherwise pick a section with both a compact ready group (<= 3 items) and a waiting group
+        //    so expanding both displays both item badge kinds together in the viewport.
+        for sec in snapshot.sections where sec.readyBeforeVerificationCount > 0 && sec.pendingVerificationCount > 0 {
+            let sortedGroups = sec.groups.sorted { $0.totalMeasuredBytes > $1.totalMeasuredBytes }
+            if let firstGrp = sortedGroups.first,
+               sortedGroups.count >= 2,
+               let otherGrp = sortedGroups.dropFirst().first(where: { grp in
+                   (firstGrp.readyBeforeVerificationCount > 0 && grp.pendingVerificationCount > 0)
+                       || (firstGrp.pendingVerificationCount > 0 && grp.readyBeforeVerificationCount > 0)
+               }),
+               firstGrp.items.count <= 4
+            {
+                expandedSectionIDs = [sec.id]
+                expandedGroupIDs = [firstGrp.id, otherGrp.id]
+                return
+            }
+        }
+        // 3. Fallback: pick a mixed group and sort by name so both ready and pending items appear cleanly.
         for sec in snapshot.sections {
             if let mixedGroup = sec.groups.first(where: { $0.readyBeforeVerificationCount > 0 && $0.pendingVerificationCount > 0 }) {
                 expandedSectionIDs = [sec.id]
                 expandedGroupIDs = [mixedGroup.id]
                 return
-            }
-        }
-        for sec in snapshot.sections where sec.readyBeforeVerificationCount > 0 && sec.pendingVerificationCount > 0 {
-            expandedSectionIDs = [sec.id]
-            var targetGroups = Set<String>()
-            if let readyGrp = sec.groups.first(where: { $0.readyBeforeVerificationCount > 0 }) {
-                targetGroups.insert(readyGrp.id)
-            }
-            if let waitGrp = sec.groups.first(where: { $0.pendingVerificationCount > 0 }) {
-                targetGroups.insert(waitGrp.id)
-            }
-            expandedGroupIDs = targetGroups
-            return
-        }
-        if let sec = snapshot.sections.first(where: { $0.pendingVerificationCount > 0 }) {
-            expandedSectionIDs = [sec.id]
-            if let grp = sec.groups.first(where: { $0.pendingVerificationCount > 0 }) {
-                expandedGroupIDs = [grp.id]
             }
         }
     }

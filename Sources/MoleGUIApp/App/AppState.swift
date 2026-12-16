@@ -356,6 +356,7 @@ final class AppState {
                 || launchOptions.showCleanResultFixture
                 || launchOptions.cleanFixtureDir != nil
                 || launchOptions.p23AuditDir != nil
+                || launchOptions.p24AuditDir != nil
             #else
             return false
             #endif
@@ -405,7 +406,7 @@ final class AppState {
             }
         case .clean:
             #if DEBUG
-            if launchOptions.p23AuditDir != nil {
+            if launchOptions.p23AuditDir != nil || launchOptions.p24AuditDir != nil {
                 break
             }
             if launchOptions.showMockMoleCleanProgress {

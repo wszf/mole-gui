@@ -221,10 +221,55 @@ struct CleanSelectionSectionCard: View {
                                     Text(section.localizedTitle)
                                         .font(.system(size: 15.5, weight: .bold))
                                         .foregroundStyle(palette.textPrimary)
-                                    if section.localizedTitle != section.title {
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    let activePillCount =
+                                        (!store.isShowingStaleCache && section.readyBeforeVerificationCount > 0 ? 1 : 0)
+                                        + (!store.isShowingStaleCache && section.pendingVerificationCount > 0 ? 1 : 0)
+                                        + (section.cautionCount > 0 ? 1 : 0)
+                                        + (section.unverifiedCount > 0 ? 1 : 0)
+                                    if section.localizedTitle != section.title && activePillCount < 2 {
                                         Text(section.title)
                                             .font(.system(size: 11))
                                             .foregroundStyle(palette.textMuted)
+                                            .lineLimit(1)
+                                    }
+                                    if !store.isShowingStaleCache && section.readyBeforeVerificationCount > 0 {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 9.5))
+                                            Text("可立即清理 \(section.readyBeforeVerificationCount)")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .monospacedDigit()
+                                                .lineLimit(1)
+                                        }
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .foregroundStyle(palette.safe)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(palette.safe.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                                        )
+                                    }
+                                    if !store.isShowingStaleCache && section.pendingVerificationCount > 0 {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "lock.fill")
+                                                .font(.system(size: 9))
+                                            Text("\(section.pendingVerificationCount) 项待核验")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .monospacedDigit()
+                                                .lineLimit(1)
+                                        }
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .foregroundStyle(palette.review)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(palette.review.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                                        )
+                                        .help("\(section.pendingVerificationCount) 项等待 Mole 后台核验")
                                     }
                                     if section.cautionCount > 0 {
                                         HStack(spacing: 3) {
@@ -232,7 +277,10 @@ struct CleanSelectionSectionCard: View {
                                                 .font(.system(size: 9.5))
                                             Text("\(section.cautionCount) 项谨慎")
                                                 .font(.system(size: 10.5, weight: .semibold))
+                                                .monospacedDigit()
+                                                .lineLimit(1)
                                         }
+                                        .fixedSize(horizontal: true, vertical: false)
                                         .foregroundStyle(palette.review)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
@@ -247,7 +295,10 @@ struct CleanSelectionSectionCard: View {
                                                 .font(.system(size: 9.5))
                                             Text("\(section.unverifiedCount) 项未核验")
                                                 .font(.system(size: 10.5, weight: .semibold))
+                                                .monospacedDigit()
+                                                .lineLimit(1)
                                         }
+                                        .fixedSize(horizontal: true, vertical: false)
                                         .foregroundStyle(palette.textSecondary)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
@@ -362,6 +413,50 @@ struct CleanSelectionGroupRow: View {
                                         .foregroundStyle(palette.textMuted)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
+                                }
+                                if !store.isShowingStaleCache && group.readyBeforeVerificationCount > 0 {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 8.5))
+                                        Text(
+                                            group.pendingVerificationCount > 0
+                                                ? "可立即清理 \(group.readyBeforeVerificationCount)"
+                                                : "可立即清理"
+                                        )
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                    }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(palette.safe)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(palette.safe.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                                    )
+                                }
+                                if !store.isShowingStaleCache && group.pendingVerificationCount > 0 {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "lock.fill")
+                                            .font(.system(size: 8.5))
+                                        Text(
+                                            group.readyBeforeVerificationCount > 0
+                                                ? "\(group.pendingVerificationCount) 项待核验"
+                                                : "等待 Mole 核验"
+                                        )
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                    }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(palette.review)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(palette.review.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                                    )
                                 }
                                 if group.cautionCount > 0 {
                                     Text("含谨慎项")
@@ -518,6 +613,38 @@ struct CleanSelectionItemRow: View {
                             .font(.system(size: 10.5))
                             .monospacedDigit()
                             .foregroundStyle(palette.textMuted)
+                    }
+
+                    if !isStaleCacheReadOnly && item.verificationStatus == .readyBeforeVerification {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 9))
+                            Text("可立即清理")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.safe)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.safe.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                        )
+                        .help(item.verificationNote ?? CleanMoleVerificationGate.readyBeforeVerificationNote)
+                    } else if !isStaleCacheReadOnly && item.verificationStatus == .pendingVerification {
+                        HStack(spacing: 3) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 8.5))
+                            Text("等待 Mole 核验")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.review)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.review.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                        )
+                        .help(item.verificationNote ?? CleanMoleVerificationGate.waitingForMoleNote)
                     }
 
                     if item.verificationStatus == .unverifiedByMole {

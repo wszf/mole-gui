@@ -287,8 +287,10 @@ struct CleanView: View {
             case .verified(let summary):
                 return summary.lockedItemCount > 0 ? palette.review : palette.safe
             case .verificationFailed:
-                return palette.caution
-            case .verifyingWithMole, .scanningFastPreview, .staleCache, .idle:
+                return store.effectiveReadyBeforeVerificationCount > 0 ? palette.review : palette.caution
+            case .verifyingWithMole:
+                return store.effectiveReadyBeforeVerificationCount > 0 ? palette.safe : palette.accentCyan
+            case .scanningFastPreview, .staleCache, .idle:
                 return palette.accentCyan
             }
         }()
@@ -337,12 +339,28 @@ struct CleanView: View {
                             .padding(.vertical, 3.5)
                             .background(Capsule().fill(palette.review.opacity(0.15)))
                     } else if case .verifyingWithMole = store.verificationState {
-                        Text("后台安全核验中")
+                        let readyCount = store.effectiveReadyBeforeVerificationCount
+                        let pendingCount = store.effectivePendingVerificationCount
+                        let badgeText: String = {
+                            if readyCount > 0 && pendingCount > 0 {
+                                return "可立即清理 \(readyCount) · 核验中 \(pendingCount)"
+                            } else if readyCount > 0 {
+                                return "可立即清理 \(readyCount) 项 · 复核中"
+                            } else {
+                                return "后台安全核验中"
+                            }
+                        }()
+                        Text(badgeText)
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.accentCyan)
+                            .monospacedDigit()
+                            .foregroundStyle(readyCount > 0 ? palette.safe : palette.accentCyan)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 3.5)
-                            .background(Capsule().fill(palette.accentCyan.opacity(0.14)))
+                            .background(
+                                Capsule().fill(
+                                    (readyCount > 0 ? palette.safe : palette.accentCyan).opacity(0.14)
+                                )
+                            )
                     } else if case .verified(let summary) = store.verificationState {
                         let label = summary.lockedItemCount > 0
                             ? "已核验 \(summary.verifiedItemCount) 项 · 锁定 \(summary.lockedItemCount) 项"
@@ -428,16 +446,32 @@ struct CleanView: View {
         }
         switch store.verificationState {
         case .verifyingWithMole:
+            let readyCount = store.effectiveReadyBeforeVerificationCount
+            let readySize = ByteSizeParser.formatDecimal(store.effectiveReadyBeforeVerificationBytes)
+            let pendingCount = store.effectivePendingVerificationCount
+            if readyCount > 0 && pendingCount > 0 {
+                return "可立即清理 \(readyCount) 项 · \(readySize)；\(pendingCount) 项等待 Mole 核验"
+            } else if readyCount > 0 {
+                return "可立即清理 \(readyCount) 项 · \(readySize)（后台 Mole 正在复核）"
+            } else if pendingCount > 0 {
+                return "快速预览已完成 · \(pendingCount) 项等待 Mole 核验"
+            }
             if let dur = store.lastFastMetrics?.totalDuration {
                 return String(format: "快速预览已完成（%.2f 秒）· 正在后台通过 Mole 安全核验", dur)
             }
             return "快速预览已完成 · 正在后台通过 Mole 安全核验"
         case .verified(let summary):
+            let verifiedSize = ByteSizeParser.formatDecimal(store.effectiveExecutableBytes)
             if summary.lockedItemCount > 0 {
-                return "已完成 Mole 权威安全核验 · \(summary.verifiedItemCount) 项可清理，\(summary.lockedItemCount) 项已锁定"
+                return "已完成 Mole 权威安全核验 · \(summary.verifiedItemCount) 项可清理（\(verifiedSize)），\(summary.lockedItemCount) 项已锁定"
             }
-            return "已完成 Mole 权威安全核验 · 当前为预览模式，不会删除任何文件"
+            return "已完成 Mole 权威安全核验 · \(summary.verifiedItemCount) 项可清理（\(verifiedSize)）"
         case .verificationFailed:
+            let readyCount = store.effectiveReadyBeforeVerificationCount
+            if readyCount > 0 {
+                let readySize = ByteSizeParser.formatDecimal(store.effectiveReadyBeforeVerificationBytes)
+                return "可立即清理 \(readyCount) 项 · \(readySize)；\(store.effectiveUnverifiedCount) 项因核验未完成已锁定"
+            }
             return "后台 Mole 安全核验未完成 · 为确保安全暂禁止清理"
         case .staleCache(let at):
             return "上次扫描于 \(formatCacheTimestamp(at)) · 正在后台刷新"
@@ -448,18 +482,25 @@ struct CleanView: View {
 
     private func statusBannerSubtitle(store: CleanStore) -> String {
         if store.isShowingStaleCache {
-            return "当前展示上次保存的只读快照，新扫描结果将自动替换；刷新并完成 Mole 安全核验后开放清理。"
+            return "当前展示上次保存的只读快照，新扫描结果将自动替换；刷新完成后安全规则项将立即可清理。"
         }
         if store.isScanning {
             if !store.completedSectionTitles.isEmpty {
                 let recent = store.completedSectionTitles.suffix(3).joined(separator: "、")
-                return "已就绪：\(recent)；可先行浏览与展开分组，全部扫描并完成安全核验后开放清理。"
+                return "已就绪：\(recent)；可先行浏览与展开分组，快速扫描完成后明确安全项即可立即清理。"
             }
             return "当前为只读预览扫描，不会删除任何文件；已完成分类会实时流式展示。"
         }
         switch store.verificationState {
         case .verifyingWithMole:
-            return "可先浏览、搜索与预勾选清单；后台 Mole 1.75.0 干跑核验完成后将自动锁定未列入路径并开放清理。"
+            let readyCount = store.effectiveReadyBeforeVerificationCount
+            let pendingCount = store.effectivePendingVerificationCount
+            if readyCount > 0 && pendingCount > 0 {
+                return "已匹配 Mole 明确安全缓存/日志规则的条目可直接点击「清理所选」；其余 \(pendingCount) 项启发式或项目目录项等待后台核验后解锁。"
+            } else if readyCount > 0 {
+                return "已匹配 Mole 明确安全规则，可立即点击「清理所选」；后台仍在同步运行 Mole 复核。"
+            }
+            return "当前条目均属启发式或项目目录项，等待后台 Mole 1.75.0 干跑核验确认后自动解锁。"
         case .verified(let summary):
             if summary.lockedItemCount > 0 {
                 let extra = summary.moleSkippedSlowRoots ? "（含超时跳过目录）" : ""
@@ -467,6 +508,9 @@ struct CleanView: View {
             }
             return "只处理已勾选项目，未勾选将保留；默认移至废纸篓（可恢复），确认弹窗可切换永久删除。"
         case .verificationFailed(let reason):
+            if store.effectiveReadyBeforeVerificationCount > 0 {
+                return "\(reason)。明确安全规则项仍可立即清理；其余模糊/项目类路径已锁定，可点击右侧重试核验。"
+            }
             return "\(reason)。请点击右侧「重试安全核验」或「重新扫描」。"
         case .staleCache, .scanningFastPreview, .idle:
             return "只会处理你勾选的项目；安全缓存默认已勾选，「谨慎」项目默认不勾选。"
@@ -809,6 +853,7 @@ struct CleanView: View {
                 let selectedCount = store.effectiveSelectedCount
                 let unselectedCount = store.effectiveUnselectedCount
                 let cautionCount = store.effectiveSelectedCautionCount
+                let pendingCount = store.effectivePendingVerificationCount
                 let unverifiedCount = store.effectiveUnverifiedCount
                 let sizeText = ByteSizeParser.formatDecimal(
                     store.effectiveSelectedBytes,
@@ -822,8 +867,11 @@ struct CleanView: View {
                     if store.isScanning {
                         return "扫描中…"
                     }
+                    if canClean {
+                        return "清理所选…"
+                    }
                     if store.isVerifyingWithMole {
-                        return "安全核验中…"
+                        return "等待核验…"
                     }
                     if case .verificationFailed = store.verificationState {
                         return "等待核验通过"
@@ -850,9 +898,20 @@ struct CleanView: View {
                                 .background(Capsule().fill(palette.review.opacity(0.16)))
                         }
 
+                        if pendingCount > 0 && !store.isShowingStaleCache {
+                            Label("\(pendingCount) 项等待 Mole 核验", systemImage: "lock.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(palette.bgSubtleSurface))
+                        }
+
                         if unverifiedCount > 0 {
                             Label("锁定 \(unverifiedCount) 项未核验", systemImage: "lock.shield.fill")
                                 .font(.system(size: 11.5, weight: .semibold))
+                                .monospacedDigit()
                                 .foregroundStyle(palette.textSecondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2.5)
@@ -862,9 +921,11 @@ struct CleanView: View {
 
                     Text(
                         store.isShowingStaleCache
-                            ? "缓存快照仅供预览不可清理，请等待后台刷新与 Mole 安全核验完成"
+                            ? "缓存快照仅供预览不可清理，请等待后台刷新完成"
                             : (store.isVerifyingWithMole
-                                ? "未选 \(unselectedCount) 项将保留 · 等待后台 Mole 安全核验完成后开放清理"
+                                ? (canClean
+                                    ? "未选 \(unselectedCount) 项将保留 · 明确安全项可立即移至废纸篓，\(pendingCount) 项等待 Mole 核验暂已锁定"
+                                    : "未选 \(unselectedCount) 项将保留 · 等待后台 Mole 安全核验完成后解锁")
                                 : "未选 \(unselectedCount) 项将保留 · 默认移至废纸篓（可在确认弹窗切换永久删除）")
                     )
                     .font(.system(size: 11.5))

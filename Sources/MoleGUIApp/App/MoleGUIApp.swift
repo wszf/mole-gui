@@ -119,6 +119,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p20AuditDir != nil
             || state.launchOptions.p21AuditDir != nil
             || state.launchOptions.p23AuditDir != nil
+            || state.launchOptions.p24AuditDir != nil
             || state.launchOptions.fdaProbe
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
@@ -165,7 +166,9 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p23Dir = appState.launchOptions.p23AuditDir {
+    if let p24Dir = appState.launchOptions.p24AuditDir {
+        await runP24SafeBeforeVerifyAudit(toDirectory: p24Dir, appState: appState)
+    } else if let p23Dir = appState.launchOptions.p23AuditDir {
         await runP23FastScannerAudit(toDirectory: p23Dir, appState: appState)
     } else if let p21Dir = appState.launchOptions.p21AuditDir {
         await runP21FullDiskAccessAudit(toDirectory: p21Dir, appState: appState)
@@ -2729,6 +2732,150 @@ private func runP23FastScannerAudit(toDirectory dirPath: String, appState: AppSt
     \(logLines.joined(separator: "\n"))
     """
     try? reportText.write(to: dirURL.appendingPathComponent("p23_audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 2)
+}
+
+@MainActor
+private func runP24SafeBeforeVerifyAudit(toDirectory dirPath: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+    try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+
+    func check(_ label: String) {
+        let issues = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: issues)
+        logLines.append(issues.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(issues.joined(separator: "; "))")
+        logLines.append(dumpLiveWindowGeometry(label: label, window: window))
+    }
+
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    appState.selectedPage = .clean
+    appState.appearance = .dark
+    try? await Task.sleep(for: .milliseconds(250))
+
+    // Start real read-only fast scan (cold: no cache first, so we capture fresh pre-verify & post-verify states).
+    appState.cleanStore.startDryRunScan(loadCacheFirst: false)
+
+    // 1. Wait until fast scan completes (while background Mole verification is still running).
+    let fastDoneDeadline = Date().addingTimeInterval(35.0)
+    while appState.cleanStore.isScanning && Date() < fastDoneDeadline {
+        try? await Task.sleep(for: .milliseconds(80))
+    }
+    try? await Task.sleep(for: .milliseconds(250))
+
+    check("P24_PRE_VERIFY_DARK")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p21_clean_pre_verify_dark.png").path
+    )
+    appState.appearance = .light
+    try? await Task.sleep(for: .milliseconds(200))
+    check("P24_PRE_VERIFY_LIGHT")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p21_clean_pre_verify_light.png").path
+    )
+
+    // 2. Expanded group/section showing BOTH 「可立即清理」 and 「等待 Mole 核验」 badges (dark + light).
+    appState.cleanStore.expandMixedReadyAndPendingGroup()
+    appState.appearance = .dark
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P24_PRE_VERIFY_EXPANDED_MIXED_DARK")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p21_clean_pre_verify_expanded_mixed_dark.png").path
+    )
+    appState.appearance = .light
+    try? await Task.sleep(for: .milliseconds(200))
+    check("P24_PRE_VERIFY_EXPANDED_MIXED_LIGHT")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p21_clean_pre_verify_expanded_mixed_light.png").path
+    )
+
+    logLines.append(
+        "[P24_PRE_VERIFY] ready=\(appState.cleanStore.effectiveReadyBeforeVerificationCount) (\(ByteSizeParser.formatDecimal(appState.cleanStore.effectiveReadyBeforeVerificationBytes))) pending=\(appState.cleanStore.effectivePendingVerificationCount) (\(ByteSizeParser.formatDecimal(appState.cleanStore.effectivePendingVerificationBytes))) selected=\(appState.cleanStore.effectiveSelectedCount) canExecute=\(appState.cleanStore.canExecuteSelection)"
+    )
+
+    // Collapse back before waiting for post-verification screenshots.
+    appState.cleanStore.expandedSectionIDs = []
+    appState.cleanStore.expandedGroupIDs = []
+    appState.appearance = .dark
+
+    // 3. Wait for authoritative background Mole verification to finish (up to 180s).
+    let verifyDeadline = Date().addingTimeInterval(180.0)
+    while appState.cleanStore.isVerifyingWithMole && Date() < verifyDeadline {
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+
+    check("P24_POST_VERIFY_DARK")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p21_clean_post_verify_dark.png").path
+    )
+    appState.appearance = .light
+    try? await Task.sleep(for: .milliseconds(220))
+    check("P24_POST_VERIFY_LIGHT")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p21_clean_post_verify_light.png").path
+    )
+
+    if case .verified(let summary) = appState.cleanStore.verificationState {
+        logLines.append(
+            "[P24_POST_VERIFY] verified=\(summary.verifiedItemCount) (\(ByteSizeParser.formatDecimal(appState.cleanStore.effectiveExecutableBytes))) locked=\(summary.lockedItemCount) safeDisagreed=\(summary.safeDisagreedPaths.count) moleOnly=\(summary.moleOnlyItemCount) dur=\(String(format: "%.2f", summary.duration))s canExecute=\(appState.cleanStore.canExecuteSelection)"
+        )
+        if !summary.safeDisagreedPaths.isEmpty {
+            logLines.append("[P24_SAFE_DISAGREED_PATHS] \(summary.safeDisagreedPaths.joined(separator: ", "))")
+        }
+    } else {
+        logLines.append("[P24_POST_VERIFY] state=\(appState.cleanStore.verificationState)")
+    }
+
+    let reportText = """
+    P24 Safe-Before-Verify UI Audit Report
+    Violations: \(allViolations.count)
+    \(allViolations.isEmpty ? "ALL INVARIANTS PASSED" : allViolations.joined(separator: "\n"))
+
+    \(logLines.joined(separator: "\n"))
+    """
+    try? reportText.write(to: dirURL.appendingPathComponent("p24_audit.log"), atomically: true, encoding: .utf8)
 
     appState.cancelAllTasks()
     MoleProcessRegistry.shared.terminateAllSynchronously()
