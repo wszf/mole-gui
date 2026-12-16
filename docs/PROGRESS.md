@@ -277,3 +277,36 @@ macOS 未提供直接弹窗申请完全磁盘访问权限（TCC Full Disk Access
 - **UI 截图与布局不变式审计（`-MoleGUIP23AuditDir ~/Scratch/mole-gui-shots`）**：
   - 全部 5 态（流式扫描中、快速完成核验中、核验完成深/浅色、缓存刷新态） live window 布局不变式 **0 违规**（红绿灯可见、标题栏稳定、侧栏不折行、主滚动区零内容位移）；
   - 验收截图保存并人工目检于 `~/Scratch/mole-gui-shots/p20_clean_*.png`。
+
+---
+
+## Stage p24：明确安全项免等 Mole 核验即时可清理（分级安全门控）
+
+### 1. 设计与实现概览
+
+在 Stage p23b 的原生快速扫描 + 后台 Mole 权威核验架构之上，落地「明确安全项快速扫描完成即可清理、模糊/启发式项等待 Mole 核验解锁」的分级安全策略（仍保持 `vendor/mole-runtime/` 零修改）：
+
+- **显式规则来源分类（`Sources/MoleCore/Clean/CleanSelectionModels.swift`、`FastCleanTargets.swift`、`FastCleanScanner.swift`、`CleanListParser.swift`）**：
+  - 新增 `FastCleanTrustLevel`（`.safe` / `.fuzzy`）与 `FastCleanTargetKind` 穷举白名单（共 10 类 SAFE 固定规则 + 10 类 FUZZY/默认未分类规则），在 `FastCleanTargets` 命中 Mole 规则的瞬间显式赋值（必填参数编译期兜底），未分类项默认 `.unclassified` → `.fuzzy`（Fail-Closed）；
+  - 对 `~/Library/Caches/<name>` 与沙盒容器增加 `isAmbiguousReverseDNSCacheName(_:)` 校验，凡不符合反向域名佐证条件（如 `com.foo`、`io.mpv`、`main.kts.compiled.cache`）均归类 `.ambiguousReverseDNSCache`（FUZZY）；
+  - 项目缓存遍历（`.projectCacheWalk`）、通用 `Application Support` 启发式遍历（`.appSupportHeuristicWalk`）、按时间扫描文件、`.obsolete` 扩展、废纸篓与系统更新/固件等均严格归类 FUZZY，锁定等待 Mole 核验。
+- **分级门控与删除期实时复核（`CleanMoleVerificationGate.swift`、`CleanSelectionModel.swift`、`CleanPreviewCoordinator.swift`、`CleanSelectionExecutor.swift`、`CleanStore+Selection.swift`）**：
+  - 过期缓存与快速扫描进行中始终不可清理（`canExecuteSelection == false`、允许集为 `∅`）；
+  - 快速扫描完成后、Mole 核验结束前：SAFE 项标记 `.readyBeforeVerification` 并立即可选可清理，FUZZY 项标记 `.pendingVerification`（不可选、不可清理）；
+  - 后台 Mole 核验完成后 **Mole 永远优先**：`Fast ∩ Mole` 解锁为 `.verified`，任何未被 Mole 列出的路径（含原判 SAFE 项）均锁定为 `.unverifiedByMole` 并触发 `safe_classification_disagreement` 诊断日志；
+  - 「全选 + 永久删除 → `mo clean`」快捷路径仍严格限定仅在 `.verified` 且精确等于 Mole 主列表时启用，核验前一律走逐项执行；
+  - `LiveCleanSelectionExecutor` 升级为在**每一项删除前**重新查询 `LiveRunningAppsProvider`（覆盖 `Caches`/`Containers`/`HTTPStorages`/`WebKit`/`Logs`/`Saved Application State`）并复核 `Application Support/<App>/SingletonLock` 活 PID，叠加原有 `CleanPathValidator.validateForExecution`。
+- **界面清晰区分与计时扩展（`CleanView.swift`、`CleanSelectionComponents.swift`、`CleanPreviewCoordinator.swift`）**：
+  - 状态横幅在核验中展示「可立即清理 N 项 · X GB；M 项等待 Mole 核验」，分组/条目分别显示「可立即清理」绿标与「等待 Mole 核验」锁标，底部「清理所选…」按钮在快速扫描完成后即刻启用；
+  - `CleanScanTimingLogger` 扩展 `clean_selection_enabled`（含 `stage`、SAFE/FUZZY 数量与字节）及 `safe_classification_disagreement` 诊断事件；
+  - 详细分类白名单表见 `docs/clean-fast-scanner.md` §8。
+
+### 2. 测试、构建、实机测量与截图验收
+
+- **单元测试（`./Scripts/test.sh`）**：全部 **167/167** 通过（新增 4 组覆盖全部 p24 场景的端到端与单元单测，0 Swift 警告，兼容 Xcode 16.4 / Swift 6.0），覆盖 SAFE 核验前可清理、项目/启发式/模糊名锁定直至核验、运行中应用与白名单/受保护项永不可清、过期缓存不可清、逐项删除前验证器+运行中应用实时复核、`mo clean` 快捷路径仅精确核验匹配放行、以及 SAFE 项与 Mole 分歧后自动锁定并记录诊断。
+- **构建（未触碰 `/Applications/MoleGUI.app`）**：`./Scripts/build.sh Debug` 与 `./Scripts/build.sh Release` 均 **0 Swift 警告 / 0 错误** 通过并完成 ad-hoc 严格签名。
+- **实机 Release 测量（`build/Release/MoleGUI.app`，2 轮只读干跑）**：
+  - **到「清理所选」可用耗时**：Run 1（冷启）扫描起 **5.680 s**（启动起 **6.385 s**），Run 2（热启，缓存 0.405 s 秒出）扫描起 **6.362 s**（启动起 **7.109 s**），相比原先等待 88–94 s 核验提速 **15–16.5×**；
+  - **可清理规模**：核验前立即可清理 **368 项 · 4.76 GB**（默认已选 334 项 · **4.75 GB**），同时锁定 **412 项 · 5.47 GB** 等待 Mole 核验；Run 1 后台 Mole 核验 88.18 s 完成后可清理扩展至 **678 项 · 8.84 GB**（102 项超时项目根继续锁定；1 条已由 npm 自行轮转消失的 `.npm/_logs/*-debug-0.log` 触发诊断并自动锁定，0 规则误判）。
+- **UI 截图与布局不变式审计（`-MoleGUIP24AuditDir ~/Scratch/mole-gui-shots`）**：
+  - 深/浅色核验前、展开混合分组、深/浅色核验完成态均通过 live window 布局不变式校验（0 违规、红绿灯可见、侧栏不折行、零向上位移），截图保存于 `~/Scratch/mole-gui-shots/p21_clean_*.png`。

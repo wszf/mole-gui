@@ -147,3 +147,61 @@ Stage p23b 将 `FastCleanScanner` 完整接入 `MoleGUIApp`，并增加本地缓
 - **实机 Release（`build/Release/MoleGUI.app`，3 轮冷启 + 3 轮热启，vs 87–94 s 基线）**：
   - **冷启（清缓存）**：启动至首批分类可见 **0.77–0.86 s**（扫描起 **0.15–0.16 s**）；启动至完整快速预览 **6.38–6.42 s**（中位 **6.42 s**，扫描起中位 **5.79 s → 15.1× 提速**）；后台 Mole 权威核验 **86.9–88.9 s**（非阻塞）。
   - **热启（有缓存）**：启动至缓存首屏可见 **0.32–0.79 s**（`bootstrap` 起 **20–50 ms**）；刷新首批分类替换缓存（扫描起 **0.14–0.32 s**）；完整新鲜预扫 **4.52–6.13 s**（均 **5.48 s → 16.0× 提速**）；后台 Mole 权威核验 **87.5 s**。
+
+---
+
+## 8. 明确安全项免等 Mole 核验即时可清理（Stage p24 · 分级信任门控）
+
+Stage p24 在保持「Mole 权威核验优先」与逐项执行期复核不变的前提下，将预扫条目在规则命中点显式划分为 **SAFE（可立即清理）** 与 **FUZZY（等待 Mole 核验）** 两级：快速预扫完成后，明确安全的常规缓存/日志条目**立即开放勾选与清理**（耗时从 ~88–94 s 缩短至 **5.7–6.4 s**），而项目缓存、启发式遍历目录与模糊命名项继续锁定至后台 Mole 1.75.0 干跑核验列出后才解锁。
+
+### 8.1 显式分类枚举与精确白名单（`FastCleanTargetKind` → `FastCleanTrustLevel`）
+
+分类定义在 `Sources/MoleCore/Clean/CleanSelectionModels.swift`（`FastCleanTargetKind` 与 `FastCleanTrustLevel`），由 `FastCleanTargets` 在匹配每条 Mole 规则的瞬间显式标注（`appendEligible` / `appendVisibleChildren` 将 `targetKind` 设为必填参数，编译期杜绝漏标；任何未分类或旧版文本解析条目默认 `.unclassified` → **`.fuzzy`（Fail-Closed）**）：
+
+| `FastCleanTargetKind` | 信任级别 | 匹配来源（对应 Mole 1.75.0 规则） | 核验前是否可清理 |
+|---|---|---|:-:|
+| `userAppCache` | **SAFE** | `~/Library/Caches/<app>` 普通目录名或规范反向域名（`>=3` 段、标准前缀、末段 `>=4` 字符且存在非 `com` 佐证段，对应 `user.sh:340-398`），且扫描期已排除运行中应用、活 `SingletonLock`、SQLite、受保护项与白名单 | ✅ 是（快速扫描完成后） |
+| `userAppLog` | **SAFE** | `~/Library/Logs/*`、`~/Library/Logs/DiagnosticReports/*`、`~/Library/DiagnosticReports/*`、`Library/Logs/{JetBrains,CoreSimulator,Zed,Claude,PCSX2,warp.log}` | ✅ 是 |
+| `systemAppleCache` | **SAFE** | Mole 明确列出的 Apple/系统用户缓存（`Saved Application State`、`QuickLook`、`com.apple.iconservices*`、`GeoServices`、`com.apple.helpd`、`Messages` 预览/贴纸缓存等，`user.sh:1356-1408`） | ✅ 是 |
+| `sandboxedContainerCache` | **SAFE** | Mole 明确列出的 `~/Library/Containers/<bundle>/Data/{Library/Caches,Library/Logs,tmp}` 及非模糊反向域名沙盒缓存（注：非特权用户下 Mole 仍按 `lsof` fail-closed 跳过通用容器扫描） | ✅ 是 |
+| `browserCache` | **SAFE** | 明确浏览器缓存与配置子目录缓存叶节点（Safari、Chrome、Chromium、Edge、Arc、Dia、Brave、Helium、Yandex、Firefox、Opera、Vivaldi、Comet、Orion、Zen、QQBrowser3、BrowserOS，`user.sh:2205-2471`），均已先检运行态 | ✅ 是 |
+| `cloudAndOfficeCache` | **SAFE** | 明确云盘与办公软件缓存（Dropbox、Google Drive、OneDrive、Word/Excel/PowerPoint/Outlook、iWork、WPS、Thunderbird、Mail，`user.sh:2474-2560`） | ✅ 是 |
+| `developerToolFixedCache` | **SAFE** | 固定路径开发工具缓存（npm、pnpm、bun、tnpm、Yarn、pyenv/poetry/uv/ruff/mypy/pytest、mise、cargo/rustup、rbenv/gem/bundle/cpan、docker/kube/gcloud/azure、oh-my-zsh、前端缓存、Android/Xcode DerivedData/Products/IB Support/CoreSimulator/SwiftPM/Expo、Gradle、Clang ModuleCache、Composer/Bazel/Zig、数据库/API 工具缓存、Homebrew downloads） | ✅ 是 |
+| `appUtilityExplicitCache` | **SAFE** | `app_caches.sh` 明确列出的具名应用缓存与 shell 临时文件（WeChat、Zoom、Telegram、Steam、Figma、Notion、Obsidian、Alfred、Ghostty、`.lesshst`、`.zcompdump*` 等） | ✅ 是 |
+| `virtualizationCache` | **SAFE** | 明确虚拟化缓存（VMware Fusion、Parallels、UTM、VirtualBox `.cache`、Lima、Vagrant `tmp`，`user.sh:2700-2709`） | ✅ 是 |
+| `appSupportExplicitCache` | **SAFE** | 明确匹配的 `Application Support` 缓存/日志子目录（VS Code、Cursor、Zed、CodeBuddy、Antigravity、Filo、Claude、Qoder、T3 Code、Discord、Slack、Teams、Figma、Steam、Minecraft、WeType、`group.com.apple.contentdelivery` 非批量日志；UI 仍按 `CleanPathValidator` 标为「谨慎」默认不勾选，需用户显式勾选） | ✅ 是（需手动勾选） |
+| `projectCacheWalk` | **FUZZY** | 用户项目根目录启发式遍历产出的 `.dart_tool`、`__pycache__`、`.next/cache/*`、兄弟 `build/`（含 Mole 可能因 6 s 超时跳过的目录） | ❌ 否（锁定等待 Mole） |
+| `appSupportHeuristicWalk` | **FUZZY** | Section 8 对任意 `~/Library/Application Support/<any-app>` 的通用启发式遍历及 `>100` 项批量未知大小目录 | ❌ 否（锁定等待 Mole） |
+| `ambiguousReverseDNSCache` | **FUZZY** | `~/Library/Caches/<name>` 或容器中含 `.` 但不满足规范反向域名佐证条件的模糊名称（如 `com.foo`、`io.mpv`、`notion.id`、`main.kts.compiled.cache`） | ❌ 否（锁定等待 Mole） |
+| `userTrash` | **FUZZY** | `~/.Trash/*` 顶层条目（使用 Mole `#1517` 豁免跳过 `should_protect_path`） | ❌ 否（锁定等待 Mole） |
+| `recentItemsSharedFileList` | **FUZZY** | `~/Library/Application Support/com.apple.sharedfilelist/*.sfl2` | ❌ 否（锁定等待 Mole） |
+| `obsoleteIDEExtension` | **FUZZY** | 解析 `~/.vscode/extensions` / `~/.cursor/extensions` 中 `.obsolete` JSON 得到的旧扩展目录 | ❌ 否（锁定等待 Mole） |
+| `ageBasedHeuristicFile` | **FUZZY** | 按修改时间递归/通配筛出的文件（CrashReporter `>30d`、Cursor Agent 日志 `>7d`、更新残留 `>3d`、Handoff 剪贴板 `>60m`） | ❌ 否（锁定等待 Mole） |
+| `appleSiliconUpdate` | **FUZZY** | Rosetta / Apple Silicon 系统邻近更新缓存（`/Library/Apple/...`、`com.apple.rosetta.update` 等） | ❌ 否（锁定等待 Mole） |
+| `deviceFirmware` | **FUZZY** | `~/Library/iTunes/* Software Updates/*.ipsw` 设备固件包 | ❌ 否（锁定等待 Mole） |
+| `unclassified` | **FUZZY** | **Fail-Closed 默认值**：任何未标注来源或旧版纯文本/旧缓存反序列化的条目 | ❌ 否（锁定等待 Mole） |
+
+### 8.2 更新后的执行门控与「勾选 → 执行」映射
+
+| UI 状态 / 用户操作 | `canExecuteSelection` | 执行路径 | 传给执行器的允许路径集 |
+|---|---|---|---|
+| 展示过期缓存（`isShowingStaleCache == true`） | `false` | 拒绝执行 | `∅`（即便缓存中含 SAFE 条目也全部强制锁定为 `.pendingVerification`） |
+| 快速预扫进行中（`isScanning == true`） | `false` | 拒绝执行 | `∅` |
+| 快速预扫完成、后台 Mole 核验中（`.verifyingWithMole`） | `true`（仅当已勾选的 SAFE 项 `>= 1`） | **始终走 `CleanSelectionExecutor` 逐项执行**（禁止 `mo clean` 快捷路径） | 仅 `trustLevel == .safe && verificationStatus == .readyBeforeVerification && risk != .blocked` 的集合；FUZZY 项标记「等待 Mole 核验」锁定不可选 |
+| 后台 Mole 核验完成（`.verified`）+ 移至废纸篓 / 非精确全选永久删除 | `true`（已勾选可清理项 `>= 1`） | `CleanSelectionExecutor` 逐项执行 | `Fast ∩ Mole`（仅 `.verified`）；**Mole 永远优先**：若某条原本 SAFE 的项未被 Mole 列出，亦立即锁定为 `.unverifiedByMole` 并输出 `safe_classification_disagreement` 诊断日志 |
+| 后台 Mole 核验完成（`.verified`）+ 永久删除 + **精确全选**（`selectedPaths == molePrimaryPathSet`） | `true` | 内置 `mo clean` 快捷路径 | 严格集合相等且无锁定/待核验项时才允许 |
+| 后台 Mole 核验失败或被用户取消（`.verificationFailed`） | 仅当已勾选 SAFE 项 `>= 1` | `CleanSelectionExecutor` 逐项执行 | 所有 FUZZY/未分类项 Fail-Closed 锁定为 `.unverifiedByMole`；仅明确 SAFE 项仍保持可清理 |
+
+> **逐项删除前复核（不变式增强）**：`LiveCleanSelectionExecutor` 对每一条待删路径在真正调用 `trashItem` / `removeItem` **之前**逐项执行：(1) `CleanPathValidator.validateForExecution`（结构校验、父目录符号链接逃逸、实时读取 `~/.config/mole/whitelist`、快照成员校验）；(2) 实时重新查询运行中应用（`LiveRunningAppsProvider` 覆盖 `Caches`/`Containers`/`HTTPStorages`/`WebKit`/`Logs`/`Saved Application State`）与 `Application Support/<App>/SingletonLock` 活 PID 校验，拦截扫描后或清理中途新启动的应用。
+
+### 8.3 Stage p24 实机 Release 测量（`build/Release/MoleGUI.app`）
+
+使用 `MOLEGUI_CLEAN_TIMING_LOG` 在本机实测 2 轮（原始日志位于 `ops/perf-audit/p24-real-app-timings/*.jsonl`，全程只读预览未执行删除）：
+
+| 指标 | Run 1（冷启，等待至 `mole_verify_complete`） | Run 2（热启，缓存 0.405 s 秒出） | 对比旧版（需等 Mole 核验） |
+|---|---:|---:|---|
+| 扫描起 → 首批分类可见 | **0.157 s**（启动起 0.862 s） | **0.142 s**（启动起 0.889 s） | — |
+| 扫描起 → 「清理所选」首次启用（`clean_selection_enabled`） | **5.680 s**（启动起 **6.385 s**） | **6.362 s**（启动起 **7.109 s**） | 从 **~93.9 s** 降至 **5.68–6.36 s（~15–16.5× 提速）** |
+| 核验前可立即清理（SAFE） | **368 项 · 4.76 GB**（默认勾选 334 项 · **4.75 GB**） | **368 项 · 4.76 GB**（默认勾选 334 项 · **4.75 GB**） | 无需等待 88 s 即可清理全部常规缓存/日志 |
+| 核验前锁定等待（FUZZY） | **412 项 · 5.47 GB**（锁定不可选） | **412 项 · 5.47 GB**（锁定不可选） | 项目缓存/启发式目录严格等待 Mole 核验 |
+| 后台 Mole 核验完成（`mole_verify_complete`） | **88.18 s**（总 93.88 s）：核验通过 **678 项 · 8.84 GB**，锁定 102 项（超时项目根） | *(测至按钮启用即止)* | 仅 1 条 `.npm/_logs/*-debug-0.log` 因 88 s 期间被 npm 自行轮转消失触发 `safe_classification_disagreement` 诊断并自动锁定（0 规则误判） |
