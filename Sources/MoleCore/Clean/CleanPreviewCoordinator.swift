@@ -52,7 +52,7 @@ public final class CleanPreviewCoordinator {
     private var lastCompletedFastSnapshot: CleanSnapshot?
     private var scanGeneration: UInt64 = 0
 
-    public var onStateChanged: ((CleanPreviewCoordinatorState) -> Void)?
+    public var onStateChanged: (@MainActor (CleanPreviewCoordinatorState) -> Void)?
 
     public init(
         scannerFactory: @escaping ScannerFactory,
@@ -379,35 +379,22 @@ public final class CleanPreviewCoordinator {
         let timingLogger = self.timingLogger
 
         moleVerifyTask = Task.detached(priority: .utility) { [weak self] in
-            let parser = IncrementalCleanTextStreamProcessor()
-            let (chunkStream, chunkContinuation) = AsyncStream<String>.makeStream(bufferingPolicy: .unbounded)
-            let parseTask = Task.detached(priority: .utility) {
-                for await chunk in chunkStream {
-                    await parser.append(chunk)
-                }
-                await parser.finish()
-            }
-            defer {
-                chunkContinuation.finish()
-                parseTask.cancel()
-            }
+            let parser = LockedIncrementalCleanTextParser()
 
             do {
                 let res = try await runner.run(arguments: args) { chunk in
-                    chunkContinuation.yield(chunk)
+                    parser.append(chunk)
                 }
-                chunkContinuation.finish()
-                await parseTask.value
+                parser.finish()
                 try Task.checkCancellation()
 
                 // If the runner returned output without streaming chunks (e.g. a mock runner),
                 // feed combinedOutput once incrementally off MainActor.
-                var finalReport = await parser.previewReport()
-                let streamedLog = await parser.cleanedLog()
-                if streamedLog.isEmpty && !res.combinedOutput.isEmpty {
-                    await parser.append(res.combinedOutput)
-                    await parser.finish()
-                    finalReport = await parser.previewReport()
+                var finalReport = parser.previewReport()
+                if parser.cleanedLog().isEmpty && !res.combinedOutput.isEmpty {
+                    parser.append(res.combinedOutput)
+                    parser.finish()
+                    finalReport = parser.previewReport()
                 }
 
                 let moleSnapshot = cleanListLoader(verifyStartedAt, finalReport)

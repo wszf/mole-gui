@@ -308,85 +308,45 @@ final class CleanStore {
             elapsed: 0
         )
 
-        let (chunkStream, chunkContinuation) = AsyncStream<String>.makeStream(bufferingPolicy: .unbounded)
-        let incrementalParser = IncrementalCleanTextStreamProcessor()
+        let incrementalParser = LockedIncrementalCleanTextParser()
+        incrementalParser.append("$ mo clean\n")
+        _ = incrementalParser.drainPendingRawLog()
         let runner = self.runner
 
-        // Off-MainActor incremental parser (O(chunk) per arrival, never reparses full log on MainActor)
-        progressConsumerTask = Task.detached(priority: .userInitiated) { [weak self] in
-            await incrementalParser.append("$ mo clean\n")
-            var lastUIUpdate = Date.distantPast
-            var pendingLogBuffer = ""
-
-            for await chunk in chunkStream {
-                await incrementalParser.append(chunk)
-                pendingLogBuffer += chunk
-                let now = Date()
-                if now.timeIntervalSince(lastUIUpdate) >= 0.08 {
-                    lastUIUpdate = now
-                    let progress = await incrementalParser.executionProgress(
-                        estimatedTotalBytes: estimatedBytes,
-                        estimatedTotalCategories: estimatedCategories,
-                        elapsed: now.timeIntervalSince(startedAt)
-                    )
-                    let flushLog = pendingLogBuffer
-                    pendingLogBuffer = ""
-                    await MainActor.run { [weak self] in
-                        guard let store = self else { return }
-                        store.liveLog += flushLog
-                        store.executionProgress = progress
-                    }
-                }
-            }
-
-            await incrementalParser.finish()
-            if !pendingLogBuffer.isEmpty {
-                let flushLog = pendingLogBuffer
-                let finalProgress = await incrementalParser.executionProgress(
-                    estimatedTotalBytes: estimatedBytes,
-                    estimatedTotalCategories: estimatedCategories,
-                    elapsed: Date().timeIntervalSince(startedAt)
-                )
-                await MainActor.run { [weak self] in
-                    guard let store = self else { return }
-                    store.liveLog += flushLog
-                    store.executionProgress = finalProgress
-                }
-            }
-        }
-
-        // 5 Hz elapsed heartbeat reading off-MainActor incremental parser (O(1), no reparse)
+        // Periodic MainActor UI sync reading O(1) state from the off-MainActor incremental parser
         executionHeartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled, let store = self, store.isExecuting, store.isExecutingFullMoleClean else {
                     break
                 }
+                let drained = incrementalParser.drainPendingRawLog()
+                if !drained.isEmpty {
+                    store.liveLog += drained
+                }
                 let elapsed = Date().timeIntervalSince(startedAt)
-                let progress = await incrementalParser.executionProgress(
+                store.executionProgress = incrementalParser.executionProgress(
                     estimatedTotalBytes: estimatedBytes,
                     estimatedTotalCategories: estimatedCategories,
                     elapsed: elapsed,
-                    isHeartbeat: true
+                    isHeartbeat: drained.isEmpty
                 )
-                guard !Task.isCancelled else { break }
-                store.executionProgress = progress
             }
         }
 
         activeTask = Task { [weak self] in
-            guard let store = self else {
-                chunkContinuation.finish()
-                return
-            }
+            guard let store = self else { return }
             do {
                 let res = try await runner.run(arguments: ["clean"]) { chunk in
-                    chunkContinuation.yield(chunk)
+                    incrementalParser.append(chunk)
                 }
-                chunkContinuation.finish()
-                await store.progressConsumerTask?.value
+                incrementalParser.finish()
                 store.executionHeartbeatTask?.cancel()
                 store.executionHeartbeatTask = nil
+                let remaining = incrementalParser.drainPendingRawLog()
+                if !remaining.isEmpty {
+                    store.liveLog += remaining
+                }
 
                 let parsed = CleanDryRunTextParser.parseExecutionResult(
                     res.combinedOutput,
@@ -401,10 +361,13 @@ final class CleanStore {
                     onComplete: onComplete
                 )
             } catch is CancellationError {
-                chunkContinuation.finish()
-                await store.progressConsumerTask?.value
+                incrementalParser.finish()
                 store.executionHeartbeatTask?.cancel()
                 store.executionHeartbeatTask = nil
+                let remaining = incrementalParser.drainPendingRawLog()
+                if !remaining.isEmpty {
+                    store.liveLog += remaining
+                }
                 if store.isCancellingExecution {
                     let partial = CleanDryRunTextParser.parseExecutionResult(
                         store.liveLog,
@@ -424,10 +387,13 @@ final class CleanStore {
                     store.executionProgress = nil
                 }
             } catch MoleRunnerError.cancelled {
-                chunkContinuation.finish()
-                await store.progressConsumerTask?.value
+                incrementalParser.finish()
                 store.executionHeartbeatTask?.cancel()
                 store.executionHeartbeatTask = nil
+                let remaining = incrementalParser.drainPendingRawLog()
+                if !remaining.isEmpty {
+                    store.liveLog += remaining
+                }
                 if store.isCancellingExecution {
                     let partial = CleanDryRunTextParser.parseExecutionResult(
                         store.liveLog,
@@ -447,7 +413,7 @@ final class CleanStore {
                     store.executionProgress = nil
                 }
             } catch {
-                chunkContinuation.finish()
+                incrementalParser.finish()
                 store.executionHeartbeatTask?.cancel()
                 store.executionHeartbeatTask = nil
                 store.errorMessage = error.localizedDescription

@@ -266,6 +266,68 @@ public actor IncrementalCleanTextStreamProcessor {
     }
 }
 
+/// Lock-protected `Sendable` wrapper around `IncrementalCleanTextParser` for strictly ordered
+/// synchronous off-MainActor pipe callbacks without sending non-`Sendable` `AsyncStream` values
+/// across Swift 6.0 isolation boundaries.
+public final class LockedIncrementalCleanTextParser: @unchecked Sendable {
+    private let lock = NSLock()
+    private var parser = IncrementalCleanTextParser()
+    private var pendingRawLog = ""
+
+    public init() {}
+
+    public func append(_ chunk: String) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        parser.append(chunk)
+        pendingRawLog += chunk
+        lock.unlock()
+    }
+
+    public func finish() {
+        lock.lock()
+        parser.finish()
+        lock.unlock()
+    }
+
+    public func drainPendingRawLog() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !pendingRawLog.isEmpty else { return "" }
+        let drained = pendingRawLog
+        pendingRawLog = ""
+        return drained
+    }
+
+    public func previewReport() -> CleanPreviewReport {
+        lock.lock()
+        defer { lock.unlock() }
+        return parser.currentPreviewReport()
+    }
+
+    public func executionProgress(
+        estimatedTotalBytes: Int64 = 0,
+        estimatedTotalCategories: Int = 0,
+        elapsed: TimeInterval = 0,
+        isHeartbeat: Bool = false
+    ) -> CleanExecutionProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        return parser.currentExecutionProgress(
+            estimatedTotalBytes: estimatedTotalBytes,
+            estimatedTotalCategories: estimatedTotalCategories,
+            elapsed: elapsed,
+            isHeartbeat: isHeartbeat
+        )
+    }
+
+    public func cleanedLog() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return parser.cleanedLog
+    }
+}
+
 // MARK: - Clean Dry-Run & Execution Text Parser
 
 public enum CleanDryRunTextParser {

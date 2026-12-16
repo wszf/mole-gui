@@ -469,22 +469,17 @@ public enum FastCleanSizer {
             }
         }
 
-        let resultsPtr = UnsafeMutablePointer<FastCleanSizeMeasurement>.allocate(capacity: paths.count)
-        resultsPtr.initialize(repeating: FastCleanSizeMeasurement(rawBytes: nil), count: paths.count)
-        defer {
-            resultsPtr.deinitialize(count: paths.count)
-            resultsPtr.deallocate()
-        }
-        nonisolated(unsafe) let unsafeResults = resultsPtr
         let cursor = IndexCursor(total: paths.count)
+        var output = Array(repeating: FastCleanSizeMeasurement(rawBytes: nil), count: paths.count)
 
-        await withTaskGroup(of: Void.self) { group in
+        await withTaskGroup(of: [(Int, FastCleanSizeMeasurement)].self) { group in
             for _ in 0..<workerCount {
                 group.addTask {
                     let buf = BulkDirBuffer()
+                    var localResults: [(Int, FastCleanSizeMeasurement)] = []
                     while let idx = cursor.next() {
                         if Task.isCancelled { break }
-                        unsafeResults[idx] = measurePath(
+                        let measurement = measurePath(
                             paths[idx],
                             mode: mode,
                             timeout: perTargetTimeout,
@@ -492,16 +487,19 @@ public enum FastCleanSizer {
                             mountPoints: mountPoints,
                             shouldCancel: { Task.isCancelled }
                         )
+                        localResults.append((idx, measurement))
                     }
+                    return localResults
+                }
+            }
+
+            for await batch in group {
+                for (idx, measurement) in batch {
+                    output[idx] = measurement
                 }
             }
         }
 
-        var output: [FastCleanSizeMeasurement] = []
-        output.reserveCapacity(paths.count)
-        for i in 0..<paths.count {
-            output.append(resultsPtr[i])
-        }
         return output
     }
 

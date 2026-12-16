@@ -1551,25 +1551,33 @@ public enum FastCleanTargets {
         deadlineNs: UInt64
     ) -> [String] {
         // 1. Parallel nested `.git` check across candidates.
-        var hasNestedGit = [Bool](repeating: false, count: candidates.count)
-        let nestedLock = NSLock()
-        let nestedPtr = UnsafeMutablePointer<Bool>.allocate(capacity: candidates.count)
-        nestedPtr.initialize(repeating: false, count: candidates.count)
-        defer { nestedPtr.deallocate() }
-        nonisolated(unsafe) let unsafeNested = nestedPtr
+        final class FlaggedIndexSet: @unchecked Sendable {
+            private let lock = NSLock()
+            private var flagged = Set<Int>()
+
+            func mark(_ idx: Int) {
+                lock.lock()
+                flagged.insert(idx)
+                lock.unlock()
+            }
+
+            func snapshot() -> Set<Int> {
+                lock.lock()
+                defer { lock.unlock() }
+                return flagged
+            }
+        }
+        let flaggedNested = FlaggedIndexSet()
 
         DispatchQueue.concurrentPerform(iterations: candidates.count) { idx in
             let cand = candidates[idx]
             if isSymlink(cand) {
-                unsafeNested[idx] = true
+                flaggedNested.mark(idx)
             } else if isExistingDirectory(cand) && directoryContainsNestedGitRepo(cand) {
-                unsafeNested[idx] = true
+                flaggedNested.mark(idx)
             }
         }
-        _ = nestedLock
-        for i in 0..<candidates.count {
-            hasNestedGit[i] = nestedPtr[i]
-        }
+        let nestedGitIndices = flaggedNested.snapshot()
 
         // 2. Group remaining candidates by enclosing git repo root (or nil if outside any repo).
         var byRepo: [String: [(original: String, relSpec: String)]] = [:]
@@ -1577,7 +1585,7 @@ public enum FastCleanTargets {
         var repoCache: [String: String?] = [:]
 
         for (idx, cand) in candidates.enumerated() {
-            if hasNestedGit[idx] { continue }
+            if nestedGitIndices.contains(idx) { continue }
             guard let physical = canonicalPhysicalPath(cand) else { continue }
             if let repo = findEnclosingGitRepo(for: physical, cache: &repoCache) {
                 if repo == physical { continue }
