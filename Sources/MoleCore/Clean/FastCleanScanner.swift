@@ -31,7 +31,7 @@ public struct FastCleanScanConfiguration: Sendable {
         ruleSource: MoleRuleSource = .defaultBundled(),
         whitelistURL: URL? = nil,
         processSnapshotProvider: CleanProcessSnapshotProviding = LiveCleanProcessSnapshotProvider(),
-        appNameResolver: AppBundleNameResolving = LiveAppBundleNameResolver(),
+        appNameResolver: AppBundleNameResolving = CachedAppBundleNameResolver.shared,
         nowProvider: @Sendable @escaping () -> Date = { Date() },
         sections: [FastCleanSectionKind] = FastCleanSectionKind.canonicalOrder,
         sizeMode: FastCleanSizeMode = .apfsPrivateSize,
@@ -140,6 +140,12 @@ public enum FastCleanScanEvent: Sendable {
 
 // MARK: - Fast Native Clean Scanner
 
+/// Protocol abstraction over `FastCleanScanner` so stores, coordinators, and unit tests
+/// can inject fake/controllable streaming scanners cleanly.
+public protocol FastCleanScanning: Sendable {
+    func scanStream() -> AsyncThrowingStream<FastCleanScanEvent, Error>
+}
+
 /// High-speed native Swift preview scanner that replaces `mo clean --dry-run` for MoleGUI previews.
 ///
 /// Key properties:
@@ -148,7 +154,7 @@ public enum FastCleanScanEvent: Sendable {
 /// - Sizes candidates in parallel with `MacOSBulkDirReader` (`getattrlistbulk(2)`) + optional APFS private size.
 /// - Streams per-section results via `AsyncThrowingStream` and supports cooperative cancellation.
 /// - Produces a `CleanSnapshot` 100% compatible with `CleanSelectionModel` and `CleanPathValidator`.
-public struct FastCleanScanner: Sendable {
+public struct FastCleanScanner: FastCleanScanning, Sendable {
     public let configuration: FastCleanScanConfiguration
 
     public init(configuration: FastCleanScanConfiguration = FastCleanScanConfiguration()) {
@@ -232,6 +238,10 @@ public struct FastCleanScanner: Sendable {
         let procStart = DispatchTime.now().uptimeNanoseconds
         let processSnapshot = config.processSnapshotProvider.captureSnapshot()
         let procDuration = Self.elapsedSeconds(since: procStart)
+
+        // Capture a single per-scan app bundle name map off the main actor.
+        let perScanResolver: AppBundleNameResolving = (config.appNameResolver as? CachedAppBundleNameResolver)?.snapshotForScan()
+            ?? config.appNameResolver
 
         try Task.checkCancellation()
 
@@ -341,7 +351,7 @@ public struct FastCleanScanner: Sendable {
                     recordsBySection: completedBySection,
                     homeDirectory: config.homeDirectory,
                     validator: validator,
-                    appNameResolver: config.appNameResolver,
+                    appNameResolver: perScanResolver,
                     scannedAt: scannedAt
                 )
                 yield(.sectionCompleted(timing: output.timing, partialSnapshot: partialSnapshot))
@@ -356,7 +366,7 @@ public struct FastCleanScanner: Sendable {
             recordsBySection: completedBySection,
             homeDirectory: config.homeDirectory,
             validator: validator,
-            appNameResolver: config.appNameResolver,
+            appNameResolver: perScanResolver,
             scannedAt: scannedAt
         )
 

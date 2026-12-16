@@ -60,6 +60,63 @@ public struct LiveAppBundleNameResolver: AppBundleNameResolving {
     }
 }
 
+/// Thread-safe, lazy-loading TTL cache around `LiveAppBundleNameResolver`.
+/// Avoids scanning `/Applications` `Info.plist` files on `@MainActor` or repeating the scan
+/// across fast preview and background Mole verification within the same scan window.
+public final class CachedAppBundleNameResolver: AppBundleNameResolving, @unchecked Sendable {
+    public static let shared = CachedAppBundleNameResolver()
+
+    private let lock = NSLock()
+    private let ttl: TimeInterval
+    private let loader: @Sendable () -> LiveAppBundleNameResolver
+    private var cachedResolver: LiveAppBundleNameResolver?
+    private var cachedAt: Date?
+
+    public init(
+        ttl: TimeInterval = 60.0,
+        loader: @escaping @Sendable () -> LiveAppBundleNameResolver = { LiveAppBundleNameResolver() }
+    ) {
+        self.ttl = max(0, ttl)
+        self.loader = loader
+    }
+
+    public func appName(forBundleID bundleID: String) -> String? {
+        let resolver = currentResolver()
+        return resolver.appName(forBundleID: bundleID)
+    }
+
+    /// Captures a frozen per-scan snapshot of the resolver (populating the cache if expired)
+    /// so all sections in a scan and its background verification share one consistent map.
+    public func snapshotForScan() -> LiveAppBundleNameResolver {
+        currentResolver()
+    }
+
+    public func invalidate() {
+        lock.withLock {
+            cachedResolver = nil
+            cachedAt = nil
+        }
+    }
+
+    private func currentResolver() -> LiveAppBundleNameResolver {
+        let now = Date()
+        if let existing = lock.withLock({ () -> LiveAppBundleNameResolver? in
+            if let r = cachedResolver, let at = cachedAt, now.timeIntervalSince(at) <= ttl {
+                return r
+            }
+            return nil
+        }) {
+            return existing
+        }
+        let fresh = loader()
+        lock.withLock {
+            cachedResolver = fresh
+            cachedAt = now
+        }
+        return fresh
+    }
+}
+
 // MARK: - Structured Raw Record (Shared by CleanListParser & FastCleanScanner)
 
 public struct CleanRawRecord: Sendable, Equatable {

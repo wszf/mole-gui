@@ -1,141 +1,282 @@
 import Foundation
 
-// MARK: - Clean Dry-Run & Execution Text Parser
+// MARK: - Incremental Clean Text Parser (O(N) Streaming, Off-MainActor Friendly)
 
-public enum CleanDryRunTextParser {
-    public static func parse(_ raw: String) -> CleanPreviewReport {
-        let cleaned = ANSIStripper.clean(raw)
-        let lines = cleaned.components(separatedBy: "\n")
+/// Line-buffered incremental parser for `mo clean` / `mo clean --dry-run` streaming output.
+/// Processes only newly arrived lines in O(chunk.count) instead of reparsing the entire log per chunk.
+public struct IncrementalCleanTextParser: Sendable {
+    private var lineBuffer: String = ""
+    private var completedSections: [CleanSection] = []
+    private var currentSectionTitle: String?
+    private var currentItems: [CleanCategoryItem] = []
+    private var currentNothingToClean = false
+    private var notes: [String] = []
+    private var freeSpaceText: String?
+    private var whitelistSummary: String?
+    private var summaryPotentialBytes: Int64?
+    private var summaryHasUnmeasured = false
 
-        var sections: [CleanSection] = []
-        var currentSectionTitle: String?
-        var currentItems: [CleanCategoryItem] = []
-        var currentNothingToClean = false
-        var notes: [String] = []
-        var freeSpaceText: String?
-        var whitelistSummary: String?
-        var summaryPotentialBytes: Int64?
-        var summaryHasUnmeasured = false
+    // Debug metadata tracking
+    private var activeDebugCategory: String?
+    private var riskByCategory: [String: (RiskLevel, String)] = [:]
+    private var keptNotesByCategory: [String: [String]] = [:]
 
-        // Track debug metadata per category name
-        var activeDebugCategory: String?
-        var riskByCategory: [String: (RiskLevel, String)] = [:]
-        var keptNotesByCategory: [String: [String]] = [:]
+    // Incremental execution progress tracking
+    private var localizedCurrentSection: String?
+    private var latestLine: String = ""
+    private var recentLines: [String] = []
+    private var completedCheckCategories: Int = 0
+    private var measuredItemBytesSum: Int64 = 0
+    private var parsedCategoryCount: Int = 0
+    private var accumulatedCleanLog: String = ""
 
-        func flushSection() {
-            if let title = currentSectionTitle {
-                sections.append(
-                    CleanSection(
-                        title: title,
-                        items: currentItems,
-                        nothingToClean: currentNothingToClean && currentItems.isEmpty
-                    )
+    public init() {}
+
+    public mutating func append(_ chunk: String) {
+        guard !chunk.isEmpty else { return }
+        let cleaned = ANSIStripper.clean(chunk)
+        accumulatedCleanLog += cleaned
+        lineBuffer += cleaned
+
+        var startIdx = lineBuffer.startIndex
+        while let newlineIdx = lineBuffer[startIdx...].firstIndex(of: "\n") {
+            let line = String(lineBuffer[startIdx..<newlineIdx])
+            processLine(line)
+            startIdx = lineBuffer.index(after: newlineIdx)
+        }
+        if startIdx > lineBuffer.startIndex {
+            lineBuffer = String(lineBuffer[startIdx...])
+        }
+    }
+
+    public mutating func finish() {
+        if !lineBuffer.isEmpty {
+            let remaining = lineBuffer
+            lineBuffer = ""
+            processLine(remaining)
+        }
+    }
+
+    public var cleanedLog: String {
+        accumulatedCleanLog
+    }
+
+    public func currentPreviewReport() -> CleanPreviewReport {
+        var allSections = completedSections
+        if let title = currentSectionTitle {
+            allSections.append(
+                CleanSection(
+                    title: title,
+                    items: currentItems,
+                    nothingToClean: currentNothingToClean && currentItems.isEmpty
                 )
-            }
-            currentSectionTitle = nil
-            currentItems = []
-            currentNothingToClean = false
+            )
         }
-
-        for rawLine in lines {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { continue }
-
-            // Header / notes
-            if trimmed.hasPrefix("◎ ") {
-                notes.append(String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces))
-                continue
-            }
-            if trimmed.hasPrefix("⚙ ") {
-                let body = String(trimmed.dropFirst(2))
-                if let range = body.range(of: "Free space:") {
-                    freeSpaceText = body[range.upperBound...].trimmingCharacters(in: .whitespaces)
-                } else if body.localizedCaseInsensitiveContains("Whitelist:") {
-                    whitelistSummary = body.trimmingCharacters(in: .whitespaces)
-                }
-                continue
-            }
-
-            // Debug metadata lines
-            if trimmed.hasPrefix("[DEBUG]") {
-                let debugBody = String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespaces)
-                if debugBody.hasPrefix("=== ") && debugBody.hasSuffix(" ===") {
-                    let cat = String(debugBody.dropFirst(4).dropLast(4)).trimmingCharacters(in: .whitespaces)
-                    activeDebugCategory = cat
-                } else if debugBody.hasPrefix("Risk Level:"), let cat = activeDebugCategory {
-                    let rest = String(debugBody.dropFirst("Risk Level:".count)).trimmingCharacters(in: .whitespaces)
-                    riskByCategory[cat] = (RiskLevel.fromMoleDebug(rest), rest)
-                } else if (debugBody.contains("keep:") || debugBody.contains("kept ") || debugBody.contains("Keeping ")),
-                          let cat = activeDebugCategory {
-                    var arr = keptNotesByCategory[cat, default: []]
-                    if arr.count < 8 {
-                        arr.append(debugBody)
-                        keptNotesByCategory[cat] = arr
-                    }
-                }
-                continue
-            }
-
-            // Section header: `➤ User essentials`
-            if trimmed.hasPrefix("➤ ") {
-                flushSection()
-                currentSectionTitle = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                continue
-            }
-
-            // Summary lines
-            if trimmed.hasPrefix("Potential space:") {
-                let rest = String(trimmed.dropFirst("Potential space:".count)).trimmingCharacters(in: .whitespaces)
-                if rest.contains("+") { summaryHasUnmeasured = true }
-                summaryPotentialBytes = ByteSizeParser.parseBytes(rest)
-                continue
-            }
-
-            // Nothing to clean inside section
-            if trimmed.hasPrefix("✓ Nothing to clean") || trimmed == "Nothing to clean" {
-                currentNothingToClean = true
-                continue
-            }
-
-            // Category item line:
-            //   ○ User app cache · 50 items, 314.3MB dry
-            //   ○ Sandboxed app caches · 766KB dry
-            //   ○ npm cache · would clean
-            //   ✓ User app cache · 50 items, 314.3MB
-            if trimmed.hasPrefix("○ ") || trimmed.hasPrefix("✓ ") {
-                let content = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                if content.localizedCaseInsensitiveContains("Nothing to clean") {
-                    currentNothingToClean = true
-                    continue
-                }
-                if let parsed = parseCleanItemLine(
-                    content,
-                    section: currentSectionTitle ?? "其他",
-                    riskInfo: riskByCategory,
-                    keptNotes: keptNotesByCategory
-                ) {
-                    if currentSectionTitle == nil {
-                        currentSectionTitle = "清理项目"
-                    }
-                    currentItems.append(parsed)
-                }
-            }
-        }
-
-        flushSection()
-
         return CleanPreviewReport(
-            sections: sections,
+            sections: allSections,
             notes: notes,
             freeSpaceText: freeSpaceText,
             whitelistSummary: whitelistSummary,
             summaryPotentialBytes: summaryPotentialBytes,
             summaryHasUnmeasured: summaryHasUnmeasured,
-            rawLog: cleaned
+            rawLog: accumulatedCleanLog
         )
     }
 
-    private static func parseCleanItemLine(
+    public func currentExecutionProgress(
+        estimatedTotalBytes: Int64 = 0,
+        estimatedTotalCategories: Int = 0,
+        elapsed: TimeInterval = 0,
+        isHeartbeat: Bool = false
+    ) -> CleanExecutionProgress {
+        let completedCount = max(completedCheckCategories, parsedCategoryCount)
+        let freedBytes = summaryPotentialBytes ?? measuredItemBytesSum
+        return CleanExecutionProgress(
+            completed: completedCount,
+            total: max(0, estimatedTotalCategories),
+            processedBytes: freedBytes,
+            totalBytes: max(0, estimatedTotalBytes),
+            currentPath: latestLine.isEmpty ? "正在等待 Mole 输出…" : latestLine,
+            currentDisplayName: localizedCurrentSection ?? "用户级清理（mo clean）",
+            currentItemBytes: nil,
+            currentSection: localizedCurrentSection,
+            phaseLabel: "正在执行用户级清理（永久删除）",
+            elapsed: elapsed,
+            currentItemStartedAt: nil,
+            isHeartbeat: isHeartbeat,
+            isIndeterminate: true,
+            recentCompletedPaths: recentLines
+        )
+    }
+
+    private mutating func flushSection() {
+        if let title = currentSectionTitle {
+            completedSections.append(
+                CleanSection(
+                    title: title,
+                    items: currentItems,
+                    nothingToClean: currentNothingToClean && currentItems.isEmpty
+                )
+            )
+        }
+        currentSectionTitle = nil
+        currentItems = []
+        currentNothingToClean = false
+    }
+
+    private mutating func processLine(_ rawLine: String) {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return }
+
+        // Execution live-line tracking
+        if !trimmed.hasPrefix("$ ") {
+            if trimmed.hasPrefix("➤ ") {
+                let rawSec = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                localizedCurrentSection = MoleMessageLocalizer.localizeSectionTitle(rawSec)
+                latestLine = "分节：\(localizedCurrentSection ?? rawSec)"
+            } else if trimmed.hasPrefix("✓ ") {
+                let body = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if !body.localizedCaseInsensitiveContains("Nothing to clean") {
+                    completedCheckCategories += 1
+                    recentLines.append(body)
+                    if recentLines.count > 6 { recentLines.removeFirst() }
+                }
+                latestLine = body
+            } else if !trimmed.hasPrefix("[DEBUG]") && !trimmed.hasPrefix("====") {
+                latestLine = trimmed
+            }
+        }
+
+        // Header / notes
+        if trimmed.hasPrefix("◎ ") {
+            notes.append(String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces))
+            return
+        }
+        if trimmed.hasPrefix("⚙ ") {
+            let body = String(trimmed.dropFirst(2))
+            if let range = body.range(of: "Free space:") {
+                freeSpaceText = body[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            } else if body.localizedCaseInsensitiveContains("Whitelist:") {
+                whitelistSummary = body.trimmingCharacters(in: .whitespaces)
+            }
+            return
+        }
+
+        // Debug metadata lines
+        if trimmed.hasPrefix("[DEBUG]") {
+            let debugBody = String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+            if debugBody.hasPrefix("=== ") && debugBody.hasSuffix(" ===") {
+                let cat = String(debugBody.dropFirst(4).dropLast(4)).trimmingCharacters(in: .whitespaces)
+                activeDebugCategory = cat
+            } else if debugBody.hasPrefix("Risk Level:"), let cat = activeDebugCategory {
+                let rest = String(debugBody.dropFirst("Risk Level:".count)).trimmingCharacters(in: .whitespaces)
+                riskByCategory[cat] = (RiskLevel.fromMoleDebug(rest), rest)
+            } else if (debugBody.contains("keep:") || debugBody.contains("kept ") || debugBody.contains("Keeping ")),
+                      let cat = activeDebugCategory {
+                var arr = keptNotesByCategory[cat, default: []]
+                if arr.count < 8 {
+                    arr.append(debugBody)
+                    keptNotesByCategory[cat] = arr
+                }
+            }
+            return
+        }
+
+        // Section header: `➤ User essentials`
+        if trimmed.hasPrefix("➤ ") {
+            flushSection()
+            currentSectionTitle = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            return
+        }
+
+        // Summary lines
+        if trimmed.hasPrefix("Potential space:") {
+            let rest = String(trimmed.dropFirst("Potential space:".count)).trimmingCharacters(in: .whitespaces)
+            if rest.contains("+") { summaryHasUnmeasured = true }
+            summaryPotentialBytes = ByteSizeParser.parseBytes(rest)
+            return
+        }
+
+        // Nothing to clean inside section
+        if trimmed.hasPrefix("✓ Nothing to clean") || trimmed == "Nothing to clean" {
+            currentNothingToClean = true
+            return
+        }
+
+        // Category item line
+        if trimmed.hasPrefix("○ ") || trimmed.hasPrefix("✓ ") {
+            let content = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            if content.localizedCaseInsensitiveContains("Nothing to clean") {
+                currentNothingToClean = true
+                return
+            }
+            if let parsed = CleanDryRunTextParser.parseCleanItemLine(
+                content,
+                section: currentSectionTitle ?? "其他",
+                riskInfo: riskByCategory,
+                keptNotes: keptNotesByCategory
+            ) {
+                if currentSectionTitle == nil {
+                    currentSectionTitle = "清理项目"
+                }
+                currentItems.append(parsed)
+                parsedCategoryCount += 1
+                if let b = parsed.sizeBytes {
+                    measuredItemBytesSum += b
+                }
+            }
+        }
+    }
+}
+
+/// Thread-safe actor wrapper around `IncrementalCleanTextParser` for off-MainActor streaming parsing.
+public actor IncrementalCleanTextStreamProcessor {
+    private var parser = IncrementalCleanTextParser()
+
+    public init() {}
+
+    public func append(_ chunk: String) {
+        parser.append(chunk)
+    }
+
+    public func finish() {
+        parser.finish()
+    }
+
+    public func previewReport() -> CleanPreviewReport {
+        parser.currentPreviewReport()
+    }
+
+    public func executionProgress(
+        estimatedTotalBytes: Int64 = 0,
+        estimatedTotalCategories: Int = 0,
+        elapsed: TimeInterval = 0,
+        isHeartbeat: Bool = false
+    ) -> CleanExecutionProgress {
+        parser.currentExecutionProgress(
+            estimatedTotalBytes: estimatedTotalBytes,
+            estimatedTotalCategories: estimatedTotalCategories,
+            elapsed: elapsed,
+            isHeartbeat: isHeartbeat
+        )
+    }
+
+    public func cleanedLog() -> String {
+        parser.cleanedLog
+    }
+}
+
+// MARK: - Clean Dry-Run & Execution Text Parser
+
+public enum CleanDryRunTextParser {
+    public static func parse(_ raw: String) -> CleanPreviewReport {
+        var incremental = IncrementalCleanTextParser()
+        incremental.append(raw)
+        incremental.finish()
+        return incremental.currentPreviewReport()
+    }
+
+    fileprivate static func parseCleanItemLine(
         _ content: String,
         section: String,
         riskInfo: [String: (RiskLevel, String)],
@@ -224,53 +365,14 @@ public enum CleanDryRunTextParser {
         elapsed: TimeInterval = 0,
         isHeartbeat: Bool = false
     ) -> CleanExecutionProgress {
-        let cleaned = ANSIStripper.clean(raw)
-        let preview = parse(cleaned)
-        let lines = cleaned.components(separatedBy: "\n")
-
-        var currentSection: String?
-        var latestLine = ""
-        var recentLines: [String] = []
-        var completedCategories = 0
-
-        for rawLine in lines {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix("$ ") else { continue }
-            if trimmed.hasPrefix("➤ ") {
-                let rawSec = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                currentSection = MoleMessageLocalizer.localizeSectionTitle(rawSec)
-                latestLine = "分节：\(currentSection ?? rawSec)"
-            } else if trimmed.hasPrefix("✓ ") {
-                let body = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                if !body.localizedCaseInsensitiveContains("Nothing to clean") {
-                    completedCategories += 1
-                    recentLines.append(body)
-                    if recentLines.count > 6 { recentLines.removeFirst() }
-                }
-                latestLine = body
-            } else if !trimmed.hasPrefix("[DEBUG]") && !trimmed.hasPrefix("====") {
-                latestLine = trimmed
-            }
-        }
-
-        let completedCount = max(completedCategories, preview.totalCategoryCount)
-        let freedBytes = preview.measuredTotalBytes
-
-        return CleanExecutionProgress(
-            completed: completedCount,
-            total: max(0, estimatedTotalCategories),
-            processedBytes: freedBytes,
-            totalBytes: max(0, estimatedTotalBytes),
-            currentPath: latestLine.isEmpty ? "正在等待 Mole 输出…" : latestLine,
-            currentDisplayName: currentSection ?? "用户级清理（mo clean）",
-            currentItemBytes: nil,
-            currentSection: currentSection,
-            phaseLabel: "正在执行用户级清理（永久删除）",
+        var incremental = IncrementalCleanTextParser()
+        incremental.append(raw)
+        incremental.finish()
+        return incremental.currentExecutionProgress(
+            estimatedTotalBytes: estimatedTotalBytes,
+            estimatedTotalCategories: estimatedTotalCategories,
             elapsed: elapsed,
-            currentItemStartedAt: nil,
-            isHeartbeat: isHeartbeat,
-            isIndeterminate: true,
-            recentCompletedPaths: recentLines
+            isHeartbeat: isHeartbeat
         )
     }
 

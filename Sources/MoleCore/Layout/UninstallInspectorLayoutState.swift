@@ -93,9 +93,9 @@ public enum OperationPageScrollToken: Sendable {
         if showsProgress { return "clean:progress" }
         if let selectionResultID { return "clean:selection-result:\(selectionResultID)" }
         if let executionResultID { return "clean:exec-result:\(executionResultID)" }
-        if isScanning { return "clean:scanning" }
-        let stamp = Int64(((snapshotDate?.timeIntervalSince1970 ?? 0) * 1000).rounded())
-        return "clean:preview:\(stamp)"
+        // Keep preview & streaming on a stable token so streamed categories and background
+        // Mole verification updates never jank or reset the user's scroll position.
+        return "clean:preview"
     }
 
     public static func purge(

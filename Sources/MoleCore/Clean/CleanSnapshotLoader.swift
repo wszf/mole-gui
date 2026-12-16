@@ -56,7 +56,7 @@ public enum CleanSnapshotLoader {
             userCacheVarFolderPrefix: userCacheVarFolderPrefix,
             whitelistPatterns: whitelistPatterns
         )
-        let resolver = appNameResolver ?? LiveAppBundleNameResolver()
+        let resolver = appNameResolver ?? CachedAppBundleNameResolver.shared.snapshotForScan()
 
         let snapshot = CleanListParser.parse(
             rawContent,
