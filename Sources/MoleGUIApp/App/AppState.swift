@@ -4,12 +4,43 @@ import MoleCore
 import SwiftUI
 @preconcurrency import UserNotifications
 
+private final class RuntimeInfoBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var directoryPath: String?
+    private var version: String
+
+    init(directoryPath: String?, version: String) {
+        self.directoryPath = directoryPath
+        self.version = version
+    }
+
+    func update(directoryPath: String?, version: String?) {
+        lock.withLock {
+            if let directoryPath {
+                self.directoryPath = directoryPath
+            }
+            if let version, !version.isEmpty {
+                self.version = version
+            }
+        }
+    }
+
+    func currentDirectoryPath() -> String? {
+        lock.withLock { directoryPath }
+    }
+
+    func currentVersion() -> String {
+        lock.withLock { version }
+    }
+}
+
 @MainActor
 @Observable
 final class AppState {
     let runner: LiveMoleRunner
     let bundledRuntime: BundledMoleRuntime
     let launchOptions: LaunchOptions
+    @ObservationIgnored private let runtimeInfoBox: RuntimeInfoBox
 
     var selectedPage: NavigationPage
     var appearance: AppAppearance {
@@ -136,9 +167,16 @@ final class AppState {
 
         let runner = LiveMoleRunner(bundledDirectory: nil)
         self.runner = runner
-        self.bundledMetadata = BundledMoleRuntime.defaultSourceDirectory().map {
+        let initialRuntimeDir = BundledMoleRuntime.defaultSourceDirectory()
+        let initialMeta = initialRuntimeDir.map {
             BundledMoleMetadata.load(from: $0)
         }
+        self.bundledMetadata = initialMeta
+        let runtimeInfoBox = RuntimeInfoBox(
+            directoryPath: initialRuntimeDir?.path,
+            version: initialMeta?.version ?? "1.75.0"
+        )
+        self.runtimeInfoBox = runtimeInfoBox
 
         if let forced = launchOptions.forcedAppearance {
             self.appearance = forced
@@ -152,7 +190,11 @@ final class AppState {
         self.selectedPage = launchOptions.initialPage ?? .overview
 
         self.statusStore = StatusStore(runner: runner)
-        self.cleanStore = CleanStore(runner: runner)
+        self.cleanStore = CleanStore(
+            runner: runner,
+            runtimeDirectoryProvider: { runtimeInfoBox.currentDirectoryPath() },
+            runtimeVersionProvider: { runtimeInfoBox.currentVersion() }
+        )
         #if DEBUG
         self.cleanStore.debugItemDelayMilliseconds = launchOptions.cleanProgressDelayMS
         self.cleanStore.debugForceReduceMotion = launchOptions.forceReduceMotion
@@ -294,6 +336,10 @@ final class AppState {
     }
 
     func bootstrap() async {
+        CleanScanTimingLogger.shared.record(
+            event: "bootstrap_start",
+            metadata: ["page": selectedPage.rawValue]
+        )
         applyWindowAppearance()
         loginItemService.refreshStatus()
         updaterService.refreshStatus()
@@ -302,12 +348,35 @@ final class AppState {
         updaterService.scheduleDebugLaunchUpdateCheckIfNeeded(launchOptions: launchOptions)
         #endif
 
+        // Warm launch: immediately show validated stale cached snapshot on Overview/Clean
+        // before waiting for runtime preparation or `mo status --json`.
+        let skipAutoCleanCache: Bool = {
+            #if DEBUG
+            return launchOptions.showMockMoleCleanProgress
+                || launchOptions.showCleanResultFixture
+                || launchOptions.cleanFixtureDir != nil
+                || launchOptions.p23AuditDir != nil
+            #else
+            return false
+            #endif
+        }()
+        if !skipAutoCleanCache && (selectedPage == .overview || selectedPage == .clean) {
+            _ = cleanStore.loadCachedSnapshotIfAvailable()
+        }
+
         await configureSmartDeleteWatcherHandlers()
         if smartDeleteEnabled {
             await startSmartDeleteWatcher()
         }
 
         await refreshBinaryInfo()
+        CleanScanTimingLogger.shared.record(
+            event: "runtime_ready",
+            metadata: [
+                "version": moleVersion ?? bundledMetadata?.version ?? "unknown",
+                "available": moleBinaryPath != nil ? "true" : "false",
+            ]
+        )
         guard moleBinaryPath != nil else { return }
 
         await loadInitialDataAfterRuntimeReady()
@@ -320,17 +389,25 @@ final class AppState {
     }
 
     private func loadInitialDataAfterRuntimeReady() async {
-        // Always fetch initial read-only status snapshot so sidebar ring + overview have live numbers
-        await statusStore.refreshOnce()
+        // Run read-only status refresh IN PARALLEL with the active page's initial scan
+        // so `cleanStore.startDryRunScan()` never waits 1–1.8s on `mo status --json`.
+        CleanScanTimingLogger.shared.record(event: "status_refresh_start")
+        let statusTask = Task { [weak self] in
+            await self?.statusStore.refreshOnce()
+            CleanScanTimingLogger.shared.record(event: "status_refresh_complete")
+        }
 
-        // Trigger safe read-only / dry-run initial load for the active page
+        // Trigger safe read-only / dry-run initial load for the active page immediately
         switch selectedPage {
         case .overview:
-            if cleanStore.report == nil && !cleanStore.isScanning {
+            if (cleanStore.snapshot == nil || cleanStore.isShowingStaleCache) && !cleanStore.isScanning {
                 cleanStore.startDryRunScan()
             }
         case .clean:
             #if DEBUG
+            if launchOptions.p23AuditDir != nil {
+                break
+            }
             if launchOptions.showMockMoleCleanProgress {
                 cleanStore.loadDebugMockMoleCleanMidProgress()
                 break
@@ -360,7 +437,7 @@ final class AppState {
                 break
             }
             #endif
-            if cleanStore.report == nil && !cleanStore.isScanning {
+            if (cleanStore.snapshot == nil || cleanStore.isShowingStaleCache) && !cleanStore.isScanning {
                 cleanStore.startDryRunScan()
             }
             #if DEBUG
@@ -422,6 +499,8 @@ final class AppState {
         case .settings:
             break
         }
+
+        await statusTask.value
     }
 
     func refreshBinaryInfo(forceReprepare: Bool = false) async {
@@ -437,6 +516,10 @@ final class AppState {
             bundledMetadata = BundledMoleMetadata.load(from: defaultDir)
         }
         runner.setBundledDirectory(prep.directory)
+        runtimeInfoBox.update(
+            directoryPath: prep.directory?.path,
+            version: bundledMetadata?.version
+        )
 
         let resolvedPath = runner.binaryPath()
         moleBinaryPath = resolvedPath
@@ -445,6 +528,10 @@ final class AppState {
             do {
                 let res = try await runner.run(arguments: ["--version"])
                 moleVersion = res.exitCode == 0 ? LiveMoleRunner.parseVersionOutput(res.stdout) : nil
+                runtimeInfoBox.update(
+                    directoryPath: prep.directory?.path,
+                    version: moleVersion ?? bundledMetadata?.version
+                )
             } catch {
                 moleVersion = nil
             }

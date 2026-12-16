@@ -435,7 +435,7 @@ struct MainWindowView: View {
         guard appState.moleBinaryPath != nil else { return }
         switch page {
         case .clean:
-            if appState.cleanStore.report == nil && !appState.cleanStore.isScanning {
+            if (appState.cleanStore.snapshot == nil || appState.cleanStore.isShowingStaleCache) && !appState.cleanStore.isScanning {
                 appState.cleanStore.startDryRunScan()
             }
         case .uninstall:

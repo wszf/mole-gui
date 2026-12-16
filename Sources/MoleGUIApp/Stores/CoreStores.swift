@@ -61,6 +61,11 @@ final class StatusStore {
 final class CleanStore {
     let runner: MoleRunning
     let selectionExecutor: CleanSelectionExecuting
+    let cacheStore: CleanPreviewCacheStore
+    private let runtimeDirectoryProvider: @Sendable () -> String?
+    private let runtimeVersionProvider: @Sendable () -> String
+    private let previewCoordinator: CleanPreviewCoordinator
+
     var activeTask: Task<Void, Never>?
     var backgroundRescanTask: Task<Void, Never>?
     var activeExecutionHandle: CleanExecutionHandle?
@@ -82,12 +87,26 @@ final class CleanStore {
     var debugItemDelayMilliseconds: Int = 0
     var debugForceReduceMotion: Bool = false
 
+    // Fast scanner streaming, stale cache & authoritative Mole verification state (p23b)
+    var isShowingStaleCache = false
+    var staleCacheScannedAt: Date?
+    var completedSectionCount = 0
+    var totalExpectedSectionCount = FastCleanSectionKind.canonicalOrder.count
+    var completedSectionTitles: [String] = []
+    var lastFastMetrics: FastCleanScanMetrics?
+    var verificationState: CleanMoleVerificationState = .idle
+
+    var isVerifyingWithMole: Bool {
+        verificationState.isVerifying
+    }
+
     var showsOperationProgressStage: Bool {
         (isExecuting && executionProgress != nil) || completionTransition != nil
     }
 
     var canStartClean: Bool {
         guard let report else { return false }
+        guard !isShowingStaleCache, verificationState.isVerified else { return false }
         return executionResult == nil && !isScanning && !isExecuting && completionTransition == nil && report.totalCategoryCount > 0
     }
 
@@ -111,14 +130,94 @@ final class CleanStore {
 
     init(
         runner: MoleRunning,
-        selectionExecutor: CleanSelectionExecuting = LiveCleanSelectionExecutor()
+        selectionExecutor: CleanSelectionExecuting = LiveCleanSelectionExecutor(),
+        cacheStore: CleanPreviewCacheStore = CleanPreviewCacheStore(),
+        runtimeDirectoryProvider: @escaping @Sendable () -> String? = {
+            BundledMoleRuntime.defaultSourceDirectory()?.path
+        },
+        runtimeVersionProvider: @escaping @Sendable () -> String = { "1.75.0" }
     ) {
         self.runner = runner
         self.selectionExecutor = selectionExecutor
+        self.cacheStore = cacheStore
+        self.runtimeDirectoryProvider = runtimeDirectoryProvider
+        self.runtimeVersionProvider = runtimeVersionProvider
+        self.previewCoordinator = CleanPreviewCoordinator(
+            scannerFactory: {
+                let ruleDir = runtimeDirectoryProvider()
+                let ruleSource = ruleDir.map { MoleRuleSource(runtimeRootDirectory: $0) }
+                    ?? MoleRuleSource.defaultBundled()
+                let config = FastCleanScanConfiguration(
+                    ruleSource: ruleSource,
+                    appNameResolver: CachedAppBundleNameResolver.shared
+                )
+                return FastCleanScanner(configuration: config)
+            },
+            runner: runner,
+            cacheStore: cacheStore,
+            runtimeVersionProvider: runtimeVersionProvider
+        )
+        self.previewCoordinator.onStateChanged = { [weak self] newState in
+            self?.applyCoordinatorState(newState)
+        }
+    }
+
+    private func applyCoordinatorState(_ newState: CleanPreviewCoordinatorState) {
+        let wasStale = isShowingStaleCache
+        let previousSnapshot = snapshot
+
+        isScanning = newState.isScanningFastPreview
+        isShowingStaleCache = newState.isShowingStaleCache
+        staleCacheScannedAt = newState.staleCacheScannedAt
+        completedSectionCount = newState.completedSectionCount
+        totalExpectedSectionCount = newState.totalExpectedSectionCount
+        completedSectionTitles = newState.completedSectionTitles
+        lastFastMetrics = newState.lastFastMetrics
+        verificationState = newState.verificationState
+        lastScanDate = newState.lastScanDate
+        errorMessage = newState.errorMessage
+        liveLog = newState.liveLog
+        report = newState.report
+
+        if let newSnap = newState.snapshot {
+            if previousSnapshot == nil || (wasStale && !newState.isShowingStaleCache) {
+                snapshot = newSnap
+                selectionModel = CleanSelectionModel(snapshot: newSnap)
+                expandedSectionIDs = []
+                expandedGroupIDs = []
+                visibleLimitByGroup = [:]
+            } else if previousSnapshot != newSnap {
+                snapshot = newSnap
+                if selectionModel == nil {
+                    selectionModel = CleanSelectionModel(snapshot: newSnap)
+                } else {
+                    selectionModel?.applyUpdatedSnapshot(newSnap)
+                }
+            }
+        } else if previousSnapshot != nil && !isBackgroundRescanning {
+            snapshot = nil
+            selectionModel = nil
+        }
+
+        if isBackgroundRescanning && !newState.isScanningFastPreview {
+            isBackgroundRescanning = false
+        }
+    }
+
+    @discardableResult
+    func loadCachedSnapshotIfAvailable() -> Bool {
+        guard snapshot == nil, !isScanning, !isExecuting else { return false }
+        return previewCoordinator.loadCachedSnapshotIfAvailable()
+    }
+
+    func retryMoleVerification() {
+        guard !isScanning, !isExecuting, !isShowingStaleCache else { return }
+        previewCoordinator.retryMoleVerification(useDebugFlag: useDebugFlag)
     }
 
     func cancel() {
         isCancellingExecution = false
+        previewCoordinator.cancel()
         activeExecutionHandle?.cancel()
         activeExecutionHandle = nil
         activeTask?.cancel()
@@ -160,57 +259,28 @@ final class CleanStore {
         debugForceReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
-    func startDryRunScan() {
+    func startDryRunScan(loadCacheFirst: Bool = true) {
         cancel()
-        isScanning = true
         errorMessage = nil
         executionResult = nil
         selectionResult = nil
         restoreResult = nil
         activeFixtureHomeDirectory = nil
-        liveLog = "$ mo clean --dry-run\(useDebugFlag ? " --debug" : "")\n"
+        previewCoordinator.startPreviewScan(
+            useDebugFlag: useDebugFlag,
+            loadCacheFirst: loadCacheFirst,
+            runBackgroundMoleVerification: true
+        )
+    }
 
-        let scanStartedAt = Date()
-        let args = useDebugFlag ? ["clean", "--dry-run", "--debug"] : ["clean", "--dry-run"]
-        let runner = self.runner
-
-        activeTask = Task { [weak self] in
-            guard let store = self else { return }
-            do {
-                let res = try await runner.run(arguments: args) { [weak store] chunk in
-                    Task { @MainActor in
-                        guard let store else { return }
-                        store.liveLog += chunk
-                        // Incrementally update parsed preview as sections stream in!
-                        let partial = CleanDryRunTextParser.parse(store.liveLog)
-                        if !partial.sections.isEmpty {
-                            store.report = partial
-                        }
-                    }
-                }
-                guard !Task.isCancelled else { return }
-                let parsed = CleanDryRunTextParser.parse(res.combinedOutput)
-                // Immediately snapshot ~/.config/mole/clean-list.txt off the main thread
-                let loadedSnapshot = await Task.detached(priority: .userInitiated) {
-                    CleanSnapshotLoader.loadSnapshotIfFresh(
-                        after: scanStartedAt,
-                        report: parsed
-                    )
-                }.value
-                guard !Task.isCancelled else { return }
-                store.report = parsed
-                store.applyLoadedSnapshot(loadedSnapshot)
-                store.lastScanDate = Date()
-                store.isScanning = false
-            } catch is CancellationError {
-                store.isScanning = false
-            } catch MoleRunnerError.cancelled {
-                store.isScanning = false
-            } catch {
-                store.errorMessage = error.localizedDescription
-                store.isScanning = false
-            }
-        }
+    /// Starts a fast streaming background rescan after deletion or undo, keeping the result card visible.
+    func startFastBackgroundRescan() {
+        isBackgroundRescanning = true
+        previewCoordinator.startPreviewScan(
+            useDebugFlag: useDebugFlag,
+            loadCacheFirst: false,
+            runBackgroundMoleVerification: true
+        )
     }
 
     /// MUST only be called from ConfirmationSheetView's confirmed action after a dry-run preview.
@@ -239,28 +309,53 @@ final class CleanStore {
         )
 
         let (chunkStream, chunkContinuation) = AsyncStream<String>.makeStream(bufferingPolicy: .unbounded)
+        let incrementalParser = IncrementalCleanTextStreamProcessor()
         let runner = self.runner
 
-        // Single MainActor consumer for streamed chunks (never nests per-chunk Tasks)
-        progressConsumerTask = Task { [weak self] in
+        // Off-MainActor incremental parser (O(chunk) per arrival, never reparses full log on MainActor)
+        progressConsumerTask = Task.detached(priority: .userInitiated) { [weak self] in
+            await incrementalParser.append("$ mo clean\n")
             var lastUIUpdate = Date.distantPast
+            var pendingLogBuffer = ""
+
             for await chunk in chunkStream {
-                guard let store = self else { break }
-                store.liveLog += chunk
+                await incrementalParser.append(chunk)
+                pendingLogBuffer += chunk
                 let now = Date()
                 if now.timeIntervalSince(lastUIUpdate) >= 0.08 {
                     lastUIUpdate = now
-                    store.executionProgress = CleanDryRunTextParser.parseLiveExecutionProgress(
-                        store.liveLog,
+                    let progress = await incrementalParser.executionProgress(
                         estimatedTotalBytes: estimatedBytes,
                         estimatedTotalCategories: estimatedCategories,
                         elapsed: now.timeIntervalSince(startedAt)
                     )
+                    let flushLog = pendingLogBuffer
+                    pendingLogBuffer = ""
+                    await MainActor.run { [weak self] in
+                        guard let store = self else { return }
+                        store.liveLog += flushLog
+                        store.executionProgress = progress
+                    }
+                }
+            }
+
+            await incrementalParser.finish()
+            if !pendingLogBuffer.isEmpty {
+                let flushLog = pendingLogBuffer
+                let finalProgress = await incrementalParser.executionProgress(
+                    estimatedTotalBytes: estimatedBytes,
+                    estimatedTotalCategories: estimatedCategories,
+                    elapsed: Date().timeIntervalSince(startedAt)
+                )
+                await MainActor.run { [weak self] in
+                    guard let store = self else { return }
+                    store.liveLog += flushLog
+                    store.executionProgress = finalProgress
                 }
             }
         }
 
-        // 5 Hz elapsed heartbeat while waiting on coarse Mole CLI stdout lines
+        // 5 Hz elapsed heartbeat reading off-MainActor incremental parser (O(1), no reparse)
         executionHeartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
@@ -268,13 +363,14 @@ final class CleanStore {
                     break
                 }
                 let elapsed = Date().timeIntervalSince(startedAt)
-                store.executionProgress = CleanDryRunTextParser.parseLiveExecutionProgress(
-                    store.liveLog,
+                let progress = await incrementalParser.executionProgress(
                     estimatedTotalBytes: estimatedBytes,
                     estimatedTotalCategories: estimatedCategories,
                     elapsed: elapsed,
                     isHeartbeat: true
                 )
+                guard !Task.isCancelled else { break }
+                store.executionProgress = progress
             }
         }
 

@@ -110,6 +110,7 @@ struct LaunchOptions: Sendable {
     let p17IndexDir: String?
     let p20AuditDir: String?
     let p21AuditDir: String?
+    let p23AuditDir: String?
     let fdaProbe: Bool
     let fdaForcedStatus: FullDiskAccessStatus?
     let fdaForcedLastGrantedBuild: String?
@@ -164,6 +165,7 @@ struct LaunchOptions: Sendable {
         var p17IndexDir: String?
         var p20AuditDir: String?
         var p21AuditDir: String?
+        var p23AuditDir: String?
         let fdaDebugHooks = DebugHookConfig.parseFDADebugHooks(arguments: arguments, isDebugBuild: true)
         let updateDebugHooks = DebugHookConfig.parseUpdateDebugHooks(arguments: arguments, isDebugBuild: true)
         var snapshotWidth: Double = 1180
@@ -392,6 +394,11 @@ struct LaunchOptions: Sendable {
                 idx += 2
                 continue
             }
+            if arg == "-MoleGUIP23AuditDir", idx + 1 < arguments.count {
+                p23AuditDir = arguments[idx + 1]
+                idx += 2
+                continue
+            }
             if arg == "-MoleGUISnapshotSize", idx + 2 < arguments.count {
                 if let w = Double(arguments[idx + 1]), let h = Double(arguments[idx + 2]), w >= 800, h >= 500 {
                     snapshotWidth = w
@@ -446,6 +453,7 @@ struct LaunchOptions: Sendable {
             p17IndexDir: p17IndexDir,
             p20AuditDir: p20AuditDir,
             p21AuditDir: p21AuditDir,
+            p23AuditDir: p23AuditDir,
             fdaProbe: fdaDebugHooks.runProbe,
             fdaForcedStatus: fdaDebugHooks.forcedStatus,
             fdaForcedLastGrantedBuild: fdaDebugHooks.forcedLastGrantedBuild,
@@ -500,6 +508,7 @@ struct LaunchOptions: Sendable {
             p17IndexDir: nil,
             p20AuditDir: nil,
             p21AuditDir: nil,
+            p23AuditDir: nil,
             fdaProbe: false,
             fdaForcedStatus: nil,
             fdaForcedLastGrantedBuild: nil,
@@ -538,6 +547,7 @@ struct LaunchOptions: Sendable {
             || p17AuditDir != nil
             || p20AuditDir != nil
             || p21AuditDir != nil
+            || p23AuditDir != nil
             || fdaProbe
             || fdaForcedStatus != nil
             || fdaForcedLastGrantedBuild != nil

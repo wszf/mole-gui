@@ -101,6 +101,7 @@ struct MoleGUIApp: App {
     }
 
     init() {
+        CleanScanTimingLogger.shared.record(event: "app_launch")
         // Clamp any restored sidebar width before the window is materialized.
         SidebarColumnMetrics.sanitizePersistedFrames()
         #if DEBUG
@@ -117,6 +118,7 @@ struct MoleGUIApp: App {
             || state.launchOptions.p17AuditDir != nil
             || state.launchOptions.p20AuditDir != nil
             || state.launchOptions.p21AuditDir != nil
+            || state.launchOptions.p23AuditDir != nil
             || state.launchOptions.fdaProbe
             || state.launchOptions.screenshotPath != nil {
             let delegate = _appDelegate.wrappedValue
@@ -163,7 +165,9 @@ private func runDebugBootstrapAndSnapshots(appState: AppState, appDelegate: Mole
     await appState.bootstrap()
 
     #if DEBUG
-    if let p21Dir = appState.launchOptions.p21AuditDir {
+    if let p23Dir = appState.launchOptions.p23AuditDir {
+        await runP23FastScannerAudit(toDirectory: p23Dir, appState: appState)
+    } else if let p21Dir = appState.launchOptions.p21AuditDir {
         await runP21FullDiskAccessAudit(toDirectory: p21Dir, appState: appState)
     } else if let p20Dir = appState.launchOptions.p20AuditDir {
         await runP20BundledOnlyAudit(toDirectory: p20Dir, appState: appState)
@@ -2567,6 +2571,169 @@ private func captureDebugWindowSnapshot(to path: String, delay: Double, appState
     appState.pendingConfirmation = nil
     try? await Task.sleep(for: .milliseconds(150))
     exit(0)
+}
+
+@MainActor
+private func runP23FastScannerAudit(toDirectory dirPath: String, appState: AppState) async {
+    let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
+    try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+    var allViolations: [String] = []
+    var logLines: [String] = []
+
+    let winDeadline = Date().addingTimeInterval(8.0)
+    while NSApp.windows.first(where: { !($0 is NSPanel) }) == nil && Date() < winDeadline {
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+    let window = NSApp.windows.first(where: { !($0 is NSPanel) })
+
+    func check(_ label: String) {
+        let issues = checkLiveWindowInvariants(label: label, window: window)
+        allViolations.append(contentsOf: issues)
+        logLines.append(issues.isEmpty ? "[\(label)] OK (0 violations)" : "[\(label)] VIOLATIONS: \(issues.joined(separator: "; "))")
+        logLines.append(dumpLiveWindowGeometry(label: label, window: window))
+    }
+
+    if let window {
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    appState.selectedPage = .clean
+    appState.appearance = .dark
+    try? await Task.sleep(for: .milliseconds(250))
+
+    // Start real read-only fast scan (cold: don't load cache first so we capture true streaming mid-scan).
+    appState.cleanStore.startDryRunScan(loadCacheFirst: false)
+
+    // 1. Mid-scan streaming state: capture as soon as first 1..4 sections have streamed in while still scanning.
+    let streamDeadline = Date().addingTimeInterval(15.0)
+    var capturedMidScan = false
+    while Date() < streamDeadline {
+        if appState.cleanStore.isScanning,
+           let snap = appState.cleanStore.snapshot,
+           snap.sections.count >= 2 {
+            try? await Task.sleep(for: .milliseconds(80))
+            check("P23_MID_SCAN_STREAMING")
+            renderDebugSnapshot(
+                appState: appState,
+                colorScheme: .dark,
+                width: 1180,
+                height: 760,
+                to: dirURL.appendingPathComponent("p20_clean_mid_scan_streaming.png").path
+            )
+            logLines.append("[P23_MID_SCAN_STREAMING] sections=\(snap.sections.count) items=\(snap.totalPrimaryItemCount) completedSections=\(appState.cleanStore.completedSectionCount)")
+            capturedMidScan = true
+            break
+        }
+        if !appState.cleanStore.isScanning {
+            break
+        }
+        try? await Task.sleep(for: .milliseconds(40))
+    }
+    if !capturedMidScan {
+        logLines.append("[P23_MID_SCAN_STREAMING] Fast scan completed before 2-section mid-capture window; rendering completed snapshot")
+        renderDebugSnapshot(
+            appState: appState,
+            colorScheme: .dark,
+            width: 1180,
+            height: 760,
+            to: dirURL.appendingPathComponent("p20_clean_mid_scan_streaming.png").path
+        )
+    }
+
+    // 2. Fast preview completed (background Mole verification still running)
+    let fastDoneDeadline = Date().addingTimeInterval(30.0)
+    while appState.cleanStore.isScanning && Date() < fastDoneDeadline {
+        try? await Task.sleep(for: .milliseconds(80))
+    }
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P23_FAST_COMPLETED_VERIFYING")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p20_clean_completed_verifying.png").path
+    )
+    if let snap = appState.cleanStore.snapshot {
+        logLines.append("[P23_FAST_COMPLETED_VERIFYING] sections=\(snap.sections.count) items=\(snap.totalPrimaryItemCount) canExecute=\(appState.cleanStore.canExecuteSelection)")
+    }
+
+    // 3. Wait for authoritative background Mole verification to finish (up to 180s)
+    let verifyDeadline = Date().addingTimeInterval(180.0)
+    while appState.cleanStore.isVerifyingWithMole && Date() < verifyDeadline {
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+    try? await Task.sleep(for: .milliseconds(350))
+    check("P23_VERIFICATION_FINISHED_DARK")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p20_clean_verification_finished_dark.png").path
+    )
+    // Light mode verification finished
+    appState.appearance = .light
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P23_VERIFICATION_FINISHED_LIGHT")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .light,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p20_clean_verification_finished_light.png").path
+    )
+    appState.appearance = .dark
+    try? await Task.sleep(for: .milliseconds(200))
+
+    // Also capture expanded section showing locked unverified items (if any exist)
+    if appState.cleanStore.effectiveUnverifiedCount > 0 {
+        appState.cleanStore.expandFirstSectionWithUnverifiedItems()
+        try? await Task.sleep(for: .milliseconds(250))
+        renderDebugSnapshot(
+            appState: appState,
+            colorScheme: .dark,
+            width: 1180,
+            height: 760,
+            to: dirURL.appendingPathComponent("p20_clean_verification_locked_items.png").path
+        )
+    }
+
+    if case .verified(let summary) = appState.cleanStore.verificationState {
+        logLines.append("[P23_VERIFICATION_FINISHED] verified=\(summary.verifiedItemCount) locked=\(summary.lockedItemCount) moleOnly=\(summary.moleOnlyItemCount) dur=\(String(format: "%.2f", summary.duration))s canExecute=\(appState.cleanStore.canExecuteSelection)")
+    } else {
+        logLines.append("[P23_VERIFICATION_FINISHED] state=\(appState.cleanStore.verificationState)")
+    }
+
+    // 4. Stale-cache state loaded from the just-persisted real cache file
+    let loadedStale = appState.cleanStore.applyDebugStaleCacheFromDisk(simulatingBackgroundRefresh: true)
+    try? await Task.sleep(for: .milliseconds(250))
+    check("P23_STALE_CACHE")
+    renderDebugSnapshot(
+        appState: appState,
+        colorScheme: .dark,
+        width: 1180,
+        height: 760,
+        to: dirURL.appendingPathComponent("p20_clean_stale_cache.png").path
+    )
+    logLines.append("[P23_STALE_CACHE] loaded=\(loadedStale) isShowingStaleCache=\(appState.cleanStore.isShowingStaleCache) canExecute=\(appState.cleanStore.canExecuteSelection)")
+
+    let reportText = """
+    P23 Fast Scanner UI Audit Report
+    Violations: \(allViolations.count)
+    \(allViolations.isEmpty ? "ALL INVARIANTS PASSED" : allViolations.joined(separator: "\n"))
+
+    \(logLines.joined(separator: "\n"))
+    """
+    try? reportText.write(to: dirURL.appendingPathComponent("p23_audit.log"), atomically: true, encoding: .utf8)
+
+    appState.cancelAllTasks()
+    MoleProcessRegistry.shared.terminateAllSynchronously()
+    try? await Task.sleep(for: .milliseconds(150))
+    exit(allViolations.isEmpty ? 0 : 2)
 }
 #endif
 

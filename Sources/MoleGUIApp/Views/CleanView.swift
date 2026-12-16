@@ -48,18 +48,18 @@ struct CleanView: View {
                         .disabled(store.isScanning || store.isExecuting)
                 }
 
-                if store.isScanning {
+                if store.isScanning || store.isVerifyingWithMole {
                     Button {
                         store.cancel()
                     } label: {
-                        Label("取消扫描", systemImage: "xmark")
+                        Label(store.isScanning ? "取消扫描" : "取消核验", systemImage: "xmark")
                     }
                     .buttonStyle(SecondaryGlassButtonStyle())
                 }
 
                 if !store.showsOperationProgressStage {
                     Button {
-                        store.startDryRunScan()
+                        store.startDryRunScan(loadCacheFirst: false)
                     } label: {
                         Label(store.isScanning ? "扫描中…" : "重新扫描", systemImage: "arrow.clockwise")
                     }
@@ -144,18 +144,11 @@ struct CleanView: View {
                         } else if let result = store.executionResult {
                             celebrationCard(result: result, palette: palette)
                                 .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
-                        } else if store.hasPerItemSelection {
-                            PreviewModeBanner(
-                                message: "当前为预览模式，不会删除任何文件。只会处理你勾选的项目；未勾选的会保留。安全缓存默认已勾选，「谨慎」项目默认不勾选，确认弹窗默认移至废纸篓（可恢复）。"
-                            )
-                        } else if store.isScanning {
-                            PreviewModeBanner(
-                                message: "当前为预览模式（mo clean --dry-run），不会删除任何文件。扫描完成后将自动加载逐项清单，支持按分类全选与单项勾选。"
-                            )
                         } else {
-                            PreviewModeBanner(
-                                message: "当前为预览模式（mo clean --dry-run），不会删除任何文件。未获取到逐项清单快照，已回退为 Mole 全量用户级清理模式，点击底部按钮并二次确认后执行。"
-                            )
+                            // Single unified status banner with fixed structure so transitioning between
+                            // stale cache -> streaming scan -> Mole verification -> verified never causes
+                            // abrupt vertical content shifts.
+                            cleanUnifiedStatusBanner(store: store, palette: palette)
                         }
 
                         if let error = store.errorMessage {
@@ -167,27 +160,6 @@ struct CleanView: View {
                                         .font(.system(size: 13))
                                         .foregroundStyle(palette.textPrimary)
                                     Spacer()
-                                }
-                            }
-                        }
-
-                        if store.isScanning {
-                            GlassCard(padding: 16, cornerRadius: 16) {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack {
-                                        MoleSpinner(size: 16)
-                                        Text("正在流式扫描可清理分类与逐项清单…")
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundStyle(palette.textPrimary)
-                                        Spacer()
-                                        if let report = store.report {
-                                            Text("已发现 \(report.totalCategoryCount) 类 · \(ByteSizeParser.formatDecimal(report.measuredTotalBytes))")
-                                                .font(.system(size: 12, weight: .medium))
-                                                .monospacedDigit()
-                                                .foregroundStyle(palette.accentCyan)
-                                        }
-                                    }
-                                    FlowingProgressBar()
                                 }
                             }
                         }
@@ -304,6 +276,208 @@ struct CleanView: View {
             bottomActionBar(palette: palette)
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func cleanUnifiedStatusBanner(store: CleanStore, palette: MolePalette) -> some View {
+        let accent: Color = {
+            if store.isShowingStaleCache {
+                return palette.review
+            }
+            switch store.verificationState {
+            case .verified(let summary):
+                return summary.lockedItemCount > 0 ? palette.review : palette.safe
+            case .verificationFailed:
+                return palette.caution
+            case .verifyingWithMole, .scanningFastPreview, .staleCache, .idle:
+                return palette.accentCyan
+            }
+        }()
+
+        let isBusy = store.isScanning || store.isVerifyingWithMole
+
+        return GlassCard(padding: 14, cornerRadius: 14, accentTint: accent) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    if isBusy && !reduceMotion {
+                        MoleSpinner(size: 15)
+                    } else {
+                        Image(systemName: statusBannerSymbol(store: store))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(accent)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(statusBannerTitle(store: store))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        Text(statusBannerSubtitle(store: store))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if store.isScanning {
+                        let done = min(store.completedSectionCount, store.totalExpectedSectionCount)
+                        let total = max(1, store.totalExpectedSectionCount)
+                        Text("已完成 \(done)/\(total) 分类")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.accentCyan)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule().fill(palette.accentCyan.opacity(0.14)))
+                    } else if store.isShowingStaleCache {
+                        Text("缓存预览 · 暂不可清理")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.review)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule().fill(palette.review.opacity(0.15)))
+                    } else if case .verifyingWithMole = store.verificationState {
+                        Text("后台安全核验中")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.accentCyan)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule().fill(palette.accentCyan.opacity(0.14)))
+                    } else if case .verified(let summary) = store.verificationState {
+                        let label = summary.lockedItemCount > 0
+                            ? "已核验 \(summary.verifiedItemCount) 项 · 锁定 \(summary.lockedItemCount) 项"
+                            : "Mole 已核验 \(summary.verifiedItemCount) 项"
+                        Text(label)
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(summary.lockedItemCount > 0 ? palette.review : palette.safe)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                Capsule().fill(
+                                    (summary.lockedItemCount > 0 ? palette.review : palette.safe).opacity(0.14)
+                                )
+                            )
+                    } else if case .verificationFailed = store.verificationState {
+                        Button {
+                            store.retryMoleVerification()
+                        } label: {
+                            Label("重试安全核验", systemImage: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .buttonStyle(SecondaryGlassButtonStyle())
+                    }
+                }
+
+                // Fixed-height 4pt progress rail keeps card height identical across scanning,
+                // verifying, and completed states (prevents upward content shift).
+                Group {
+                    if store.isScanning {
+                        let fraction = Double(min(store.completedSectionCount, store.totalExpectedSectionCount))
+                            / Double(max(1, store.totalExpectedSectionCount))
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(palette.bgSubtleSurface)
+                                Capsule()
+                                    .fill(palette.accentGradient)
+                                    .frame(width: max(geo.size.width * max(0.08, fraction), 18))
+                                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: fraction)
+                            }
+                        }
+                        .frame(height: 4)
+                    } else if store.isVerifyingWithMole {
+                        FlowingProgressBar()
+                            .frame(height: 4)
+                    } else {
+                        Capsule()
+                            .fill(accent.opacity(0.28))
+                            .frame(height: 4)
+                    }
+                }
+            }
+        }
+    }
+
+    private func statusBannerSymbol(store: CleanStore) -> String {
+        if store.isShowingStaleCache {
+            return "clock.arrow.circlepath"
+        }
+        switch store.verificationState {
+        case .verified(let summary):
+            return summary.lockedItemCount > 0 ? "checkmark.shield.fill" : "checkmark.seal.fill"
+        case .verificationFailed:
+            return "exclamationmark.shield.fill"
+        case .verifyingWithMole, .scanningFastPreview, .staleCache, .idle:
+            return "eye.fill"
+        }
+    }
+
+    private func statusBannerTitle(store: CleanStore) -> String {
+        if store.isShowingStaleCache {
+            let stamp = store.staleCacheScannedAt.map { formatCacheTimestamp($0) } ?? "较早时间"
+            if store.isScanning {
+                return "上次扫描于 \(stamp) · 正在后台刷新"
+            }
+            return "上次扫描于 \(stamp) · 缓存预览（不可直接清理）"
+        }
+        if store.isScanning {
+            if let snap = store.snapshot, !snap.isEmpty {
+                return "正在并行扫描剩余分类 · 已发现 \(snap.totalPrimaryItemCount) 项（\(ByteSizeParser.formatDecimal(snap.totalMeasuredBytes))）"
+            }
+            return "正在原生并行扫描可清理分类与逐项清单…"
+        }
+        switch store.verificationState {
+        case .verifyingWithMole:
+            if let dur = store.lastFastMetrics?.totalDuration {
+                return String(format: "快速预览已完成（%.2f 秒）· 正在后台通过 Mole 安全核验", dur)
+            }
+            return "快速预览已完成 · 正在后台通过 Mole 安全核验"
+        case .verified(let summary):
+            if summary.lockedItemCount > 0 {
+                return "已完成 Mole 权威安全核验 · \(summary.verifiedItemCount) 项可清理，\(summary.lockedItemCount) 项已锁定"
+            }
+            return "已完成 Mole 权威安全核验 · 当前为预览模式，不会删除任何文件"
+        case .verificationFailed:
+            return "后台 Mole 安全核验未完成 · 为确保安全暂禁止清理"
+        case .staleCache(let at):
+            return "上次扫描于 \(formatCacheTimestamp(at)) · 正在后台刷新"
+        case .scanningFastPreview, .idle:
+            return "当前为预览模式，不会删除任何文件"
+        }
+    }
+
+    private func statusBannerSubtitle(store: CleanStore) -> String {
+        if store.isShowingStaleCache {
+            return "当前展示上次保存的只读快照，新扫描结果将自动替换；刷新并完成 Mole 安全核验后开放清理。"
+        }
+        if store.isScanning {
+            if !store.completedSectionTitles.isEmpty {
+                let recent = store.completedSectionTitles.suffix(3).joined(separator: "、")
+                return "已就绪：\(recent)；可先行浏览与展开分组，全部扫描并完成安全核验后开放清理。"
+            }
+            return "当前为只读预览扫描，不会删除任何文件；已完成分类会实时流式展示。"
+        }
+        switch store.verificationState {
+        case .verifyingWithMole:
+            return "可先浏览、搜索与预勾选清单；后台 Mole 1.75.0 干跑核验完成后将自动锁定未列入路径并开放清理。"
+        case .verified(let summary):
+            if summary.lockedItemCount > 0 {
+                let extra = summary.moleSkippedSlowRoots ? "（含超时跳过目录）" : ""
+                return "\(summary.lockedItemCount) 项未被 Mole 列出\(extra)已锁定；安全缓存默认勾选，默认移至废纸篓。"
+            }
+            return "只处理已勾选项目，未勾选将保留；默认移至废纸篓（可恢复），确认弹窗可切换永久删除。"
+        case .verificationFailed(let reason):
+            return "\(reason)。请点击右侧「重试安全核验」或「重新扫描」。"
+        case .staleCache, .scanningFastPreview, .idle:
+            return "只会处理你勾选的项目；安全缓存默认已勾选，「谨慎」项目默认不勾选。"
+        }
+    }
+
+    private func formatCacheTimestamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "MM-dd HH:mm"
+        return formatter.string(from: date)
     }
 
     private func cleanPostResultNextStepsCard(palette: MolePalette) -> some View {
@@ -635,11 +809,27 @@ struct CleanView: View {
                 let selectedCount = store.effectiveSelectedCount
                 let unselectedCount = store.effectiveUnselectedCount
                 let cautionCount = store.effectiveSelectedCautionCount
+                let unverifiedCount = store.effectiveUnverifiedCount
                 let sizeText = ByteSizeParser.formatDecimal(
                     store.effectiveSelectedBytes,
                     includePlus: store.effectiveSelectedHasUnmeasured
                 )
-                let canClean = selectedCount > 0 && !store.isScanning && !store.isExecuting
+                let canClean = store.canExecuteSelection
+                let cleanButtonTitle: String = {
+                    if store.isShowingStaleCache {
+                        return "等待刷新完成"
+                    }
+                    if store.isScanning {
+                        return "扫描中…"
+                    }
+                    if store.isVerifyingWithMole {
+                        return "安全核验中…"
+                    }
+                    if case .verificationFailed = store.verificationState {
+                        return "等待核验通过"
+                    }
+                    return "清理所选…"
+                }()
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -659,18 +849,33 @@ struct CleanView: View {
                                 .padding(.vertical, 2.5)
                                 .background(Capsule().fill(palette.review.opacity(0.16)))
                         }
+
+                        if unverifiedCount > 0 {
+                            Label("锁定 \(unverifiedCount) 项未核验", systemImage: "lock.shield.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(palette.bgSubtleSurface))
+                        }
                     }
 
-                    Text("未选 \(unselectedCount) 项将保留 · 默认移至废纸篓（可在确认弹窗切换永久删除）")
-                        .font(.system(size: 11.5))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.textSecondary)
+                    Text(
+                        store.isShowingStaleCache
+                            ? "缓存快照仅供预览不可清理，请等待后台刷新与 Mole 安全核验完成"
+                            : (store.isVerifyingWithMole
+                                ? "未选 \(unselectedCount) 项将保留 · 等待后台 Mole 安全核验完成后开放清理"
+                                : "未选 \(unselectedCount) 项将保留 · 默认移至废纸篓（可在确认弹窗切换永久删除）")
+                    )
+                    .font(.system(size: 11.5))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
                 }
 
                 Spacer()
 
                 Button {
-                    store.startDryRunScan()
+                    store.startDryRunScan(loadCacheFirst: false)
                 } label: {
                     Label("重新扫描", systemImage: "arrow.clockwise")
                 }
@@ -690,7 +895,7 @@ struct CleanView: View {
                         }
                     }
                 } label: {
-                    Label("清理所选…", systemImage: "sparkles")
+                    Label(cleanButtonTitle, systemImage: canClean ? "sparkles" : "lock.shield")
                 }
                 .buttonStyle(DestructiveGradientButtonStyle())
                 .disabled(!canClean)

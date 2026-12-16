@@ -105,6 +105,7 @@ struct CleanSelectionToolbar: View {
                 HStack(spacing: 8) {
                     CleanTriStateCheckbox(
                         state: globalState,
+                        isBlocked: store.isShowingStaleCache,
                         accessibilityTitle: globalState == .all ? "取消全选所有清理项" : "全选所有可清理项"
                     ) {
                         store.toggleGlobalSelection()
@@ -114,9 +115,10 @@ struct CleanSelectionToolbar: View {
                     } label: {
                         Text(globalState == .all ? "取消全选" : "全选")
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
+                            .foregroundStyle(store.isShowingStaleCache ? palette.textMuted : palette.textPrimary)
                     }
                     .buttonStyle(.plain)
+                    .disabled(store.isShowingStaleCache)
                 }
 
                 Divider()
@@ -203,7 +205,7 @@ struct CleanSelectionSectionCard: View {
                 HStack(spacing: 12) {
                     CleanTriStateCheckbox(
                         state: triState,
-                        isBlocked: section.selectableCount == 0,
+                        isBlocked: section.selectableCount == 0 || store.isShowingStaleCache,
                         accessibilityTitle: "全选分类 \(section.localizedTitle)"
                     ) {
                         store.toggleSectionSelection(section.id)
@@ -237,6 +239,21 @@ struct CleanSelectionSectionCard: View {
                                         .background(
                                             Capsule(style: .continuous)
                                                 .fill(palette.review.opacity(colorScheme == .dark ? 0.16 : 0.14))
+                                        )
+                                    }
+                                    if section.unverifiedCount > 0 {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "lock.shield.fill")
+                                                .font(.system(size: 9.5))
+                                            Text("\(section.unverifiedCount) 项未核验")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(palette.textSecondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(palette.bgSubtleSurface)
                                         )
                                     }
                                 }
@@ -314,7 +331,7 @@ struct CleanSelectionGroupRow: View {
             HStack(spacing: 10) {
                 CleanTriStateCheckbox(
                     state: triState,
-                    isBlocked: group.selectableCount == 0,
+                    isBlocked: group.selectableCount == 0 || store.isShowingStaleCache,
                     accessibilityTitle: "勾选分组 \(group.title)"
                 ) {
                     store.toggleGroupSelection(group.id)
@@ -357,6 +374,17 @@ struct CleanSelectionGroupRow: View {
                                                 .fill(palette.review.opacity(0.15))
                                         )
                                 }
+                                if group.unverifiedCount > 0 {
+                                    Text("\(group.unverifiedCount) 项未核验")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(palette.bgSubtleSurface)
+                                        )
+                                }
                             }
                         }
 
@@ -393,6 +421,7 @@ struct CleanSelectionGroupRow: View {
                             CleanSelectionItemRow(
                                 item: item,
                                 isSelected: store.selectionModel?.isSelected(itemID: item.id) ?? false,
+                                isStaleCacheReadOnly: store.isShowingStaleCache,
                                 onToggle: { store.toggleItemSelection(item.id) }
                             )
                         }
@@ -458,17 +487,19 @@ struct CleanSelectionItemRow: View {
     @Environment(\.colorScheme) private var colorScheme
     let item: CleanPathItem
     let isSelected: Bool
+    var isStaleCacheReadOnly: Bool = false
     let onToggle: () -> Void
 
     @State private var isHovered = false
 
     var body: some View {
         let palette = MolePalette(colorScheme: colorScheme)
+        let isLocked = !item.isSelectable || isStaleCacheReadOnly
 
         HStack(spacing: 10) {
             CleanTriStateCheckbox(
                 state: isSelected ? .all : .none,
-                isBlocked: !item.isSelectable,
+                isBlocked: isLocked,
                 accessibilityTitle: "勾选清理项 \(item.name)"
             ) {
                 onToggle()
@@ -489,7 +520,22 @@ struct CleanSelectionItemRow: View {
                             .foregroundStyle(palette.textMuted)
                     }
 
-                    if item.risk == .caution {
+                    if item.verificationStatus == .unverifiedByMole {
+                        HStack(spacing: 3) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 9))
+                            Text("未经 Mole 核验")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.review)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.review.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                        )
+                        .help(item.verificationNote ?? CleanMoleVerificationGate.defaultDisagreementNote)
+                    } else if item.risk == .caution {
                         HStack(spacing: 3) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 9))
@@ -574,7 +620,7 @@ struct CleanSelectionItemRow: View {
         .contentShape(Rectangle())
         .focusable()
         .onKeyPress(.space) {
-            guard item.isSelectable else { return .ignored }
+            guard item.isSelectable && !isStaleCacheReadOnly else { return .ignored }
             onToggle()
             return .handled
         }

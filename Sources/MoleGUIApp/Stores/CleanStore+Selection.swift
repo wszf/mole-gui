@@ -27,6 +27,36 @@ extension CleanStore {
         snapshot != nil && selectionModel != nil
     }
 
+    /// Strict fail-closed execution gate:
+    /// - Never executable while showing stale cache, scanning, executing, or with 0 selected items.
+    /// - For real scans, requires authoritative Mole background verification (`.verified`).
+    /// - Synthetic DEBUG fixture snapshots are already verified by their fixture `clean-list.txt`.
+    var canExecuteSelection: Bool {
+        CleanMoleVerificationGate.canExecuteSelection(
+            isShowingStaleCache: isShowingStaleCache,
+            isScanning: isScanning,
+            isExecuting: isExecuting,
+            verificationState: verificationState,
+            selectedCount: effectiveSelectedCount
+        )
+    }
+
+    /// Full-selection permanent `mo clean` shortcut is permitted ONLY when the selection
+    /// equals Mole's authoritative verified `clean-list.txt` primary paths **exactly**.
+    var canUseFullMoleCleanShortcut: Bool {
+        guard let model = selectionModel else { return false }
+        return CleanMoleVerificationGate.canUseFullMoleCleanShortcut(
+            selectionModel: model,
+            verificationState: verificationState,
+            isShowingStaleCache: isShowingStaleCache,
+            isFixtureMode: activeFixtureHomeDirectory != nil
+        )
+    }
+
+    var effectiveUnverifiedCount: Int {
+        snapshot?.totalUnverifiedCount ?? 0
+    }
+
     var effectiveSelectedCount: Int {
         selectionModel?.selectedCount ?? 0
     }
@@ -213,6 +243,9 @@ extension CleanStore {
     // MARK: - Confirmation Sheet Request (Per-Item Selection)
 
     func buildSelectionConfirmationRequest() -> DestructiveConfirmationRequest? {
+        guard canExecuteSelection else {
+            return nil
+        }
         guard let model = selectionModel, model.selectedCount > 0 else {
             return buildConfirmationRequest()
         }
@@ -231,7 +264,7 @@ extension CleanStore {
             return "\(item.displayPath) · \(item.sizeText)\(riskTag)"
         }
 
-        let useFullMoleShortcutForPermanent = model.isEntireSnapshotSelected && activeFixtureHomeDirectory == nil
+        let useFullMoleShortcutForPermanent = canUseFullMoleCleanShortcut
 
         let trashCommandDisplay = "移至废纸篓（FileManager.trashItem · 已选 \(selectedCount) 项，保留未选 \(unselectedCount) 项）"
         let trashWarning = "默认移至系统废纸篓（可恢复），清空废纸篓后才会真正释放磁盘空间；正在运行的应用缓存与受保护路径会自动跳过。"
@@ -274,14 +307,39 @@ extension CleanStore {
         freeSpaceBefore: Int64?,
         onComplete: @escaping @MainActor () -> Void
     ) {
-        guard let model = selectionModel, let currentSnapshot = snapshot, model.selectedCount > 0 else {
+        guard canExecuteSelection,
+              let model = selectionModel,
+              let currentSnapshot = snapshot,
+              model.selectedCount > 0
+        else {
             return
         }
 
-        // Full selection shortcut: if ALL snapshot items are selected AND user explicitly opted into permanent delete,
-        // delegate to native `mo clean` (Mole's built-in safety logic) unless running in a synthetic fixture directory.
-        if mode == .permanentDelete && model.isEntireSnapshotSelected && activeFixtureHomeDirectory == nil {
+        // Full selection shortcut: ONLY when ALL snapshot items are selected, user explicitly opted into
+        // permanent delete, AND the selected set equals Mole's authoritative verified clean-list.txt EXACTLY.
+        if mode == .permanentDelete && canUseFullMoleCleanShortcut {
             executeConfirmedClean(freeSpaceBefore: freeSpaceBefore, onComplete: onComplete)
+            return
+        }
+
+        // Authoritative execution path set: strictly the Mole-verified intersection (never stale/unverified paths).
+        let authoritativeSnapshotPaths: Set<String>
+        if activeFixtureHomeDirectory != nil {
+            authoritativeSnapshotPaths = currentSnapshot.snapshotPathSet
+        } else {
+            authoritativeSnapshotPaths = CleanMoleVerificationGate.executableSnapshotPathSet(
+                fastSnapshot: currentSnapshot,
+                verificationState: verificationState
+            )
+        }
+        guard !authoritativeSnapshotPaths.isEmpty else {
+            return
+        }
+
+        let itemsToClean = model.selectedItems.filter {
+            activeFixtureHomeDirectory != nil ? $0.isSelectable : $0.isExecutable
+        }
+        guard !itemsToClean.isEmpty else {
             return
         }
 
@@ -296,9 +354,8 @@ extension CleanStore {
         restoreResult = nil
         completionTransition = nil
 
-        let itemsToClean = model.selectedItems
         let totalEstimatedBytes = itemsToClean.reduce(Int64(0)) { $0 + max(0, $1.sizeBytes ?? 0) }
-        let snapshotPaths = currentSnapshot.snapshotPathSet
+        let snapshotPaths = authoritativeSnapshotPaths
         let homeDir = activeFixtureHomeDirectory ?? NSHomeDirectory()
         let wlURL = CleanSnapshotLoader.defaultWhitelistURL(homeDirectory: homeDir)
         let wlPatterns = CleanPathValidator.loadWhitelistPatterns(from: wlURL)
@@ -464,33 +521,8 @@ extension CleanStore {
 
     func startBackgroundDryRunRescan() {
         backgroundRescanTask?.cancel()
-        isBackgroundRescanning = true
-        let scanStartedAt = Date()
-        let args = useDebugFlag ? ["clean", "--dry-run", "--debug"] : ["clean", "--dry-run"]
-        let runner = self.runner
-
-        backgroundRescanTask = Task { [weak self] in
-            do {
-                let res = try await runner.run(arguments: args)
-                guard !Task.isCancelled else { return }
-                let parsed = CleanDryRunTextParser.parse(res.combinedOutput)
-                let loadedSnapshot = await Task.detached(priority: .utility) {
-                    CleanSnapshotLoader.loadSnapshotIfFresh(after: scanStartedAt, report: parsed)
-                }.value
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard let store = self else { return }
-                    store.report = parsed
-                    store.applyLoadedSnapshot(loadedSnapshot)
-                    store.lastScanDate = Date()
-                    store.isBackgroundRescanning = false
-                }
-            } catch {
-                await MainActor.run {
-                    self?.isBackgroundRescanning = false
-                }
-            }
-        }
+        backgroundRescanTask = nil
+        startFastBackgroundRescan()
     }
 
     // MARK: - Undo from Trash
@@ -573,6 +605,21 @@ extension CleanStore {
         }
 
         self.activeFixtureHomeDirectory = validatedDir
+        self.isShowingStaleCache = false
+        self.staleCacheScannedAt = nil
+        self.verificationState = .verified(
+            CleanMoleVerificationSummary(
+                verifiedAt: Date(),
+                duration: 0,
+                verifiedItemCount: loaded.totalSelectableCount,
+                lockedItemCount: 0,
+                moleOnlyItemCount: 0,
+                molePrimaryPathSet: loaded.primaryPathSet,
+                moleSnapshotPathSet: loaded.snapshotPathSet,
+                moleSkippedSlowRoots: false,
+                disagreedPaths: []
+            )
+        )
         self.report = CleanPreviewReport(
             sections: loaded.sections.map { sec in
                 CleanSection(
@@ -631,6 +678,35 @@ extension CleanStore {
             estimatedTotalCategories: 8,
             elapsed: 19.0
         )
+    }
+
+    /// DEBUG-only helper to re-enter the stale-cache visual state from the persisted cache file
+    /// (simulating warm app relaunch while background refresh is running).
+    func applyDebugStaleCacheFromDisk(simulatingBackgroundRefresh: Bool = true) -> Bool {
+        cancel()
+        snapshot = nil
+        selectionModel = nil
+        report = nil
+        isShowingStaleCache = false
+        staleCacheScannedAt = nil
+        verificationState = .idle
+        let loaded = loadCachedSnapshotIfAvailable()
+        if loaded && simulatingBackgroundRefresh {
+            isScanning = true
+            completedSectionCount = 1
+        }
+        return loaded
+    }
+
+    /// Expands the first section & group containing Mole-unverified locked items (for DEBUG audit screenshots).
+    func expandFirstSectionWithUnverifiedItems() {
+        guard let snapshot else { return }
+        if let sec = snapshot.sections.first(where: { $0.unverifiedCount > 0 }) {
+            expandedSectionIDs = [sec.id]
+            if let grp = sec.groups.first(where: { $0.unverifiedCount > 0 }) {
+                expandedGroupIDs = [grp.id]
+            }
+        }
     }
     #endif
 }

@@ -140,15 +140,19 @@ struct OverviewView: View {
                                         HStack(spacing: 6) {
                                             Image(systemName: "sparkles")
                                                 .foregroundStyle(palette.accentCyan)
-                                            Text("预计可清理空间（预览）")
-                                                .font(.system(size: 13, weight: .semibold))
-                                                .foregroundStyle(palette.textSecondary)
+                                            Text(
+                                                appState.cleanStore.isShowingStaleCache
+                                                    ? "预计可清理空间（上次缓存 · 刷新中）"
+                                                    : "预计可清理空间（预览）"
+                                            )
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(palette.textSecondary)
                                         }
 
                                         if appState.cleanStore.isScanning && cleanReport == nil {
                                             HStack(spacing: 10) {
                                                 MoleSpinner(size: 18)
-                                                Text("正在安全扫描（dry-run）…")
+                                                Text("正在快速并行扫描…")
                                                     .font(.system(size: 20, weight: .bold, design: .rounded))
                                                     .foregroundStyle(palette.textPrimary)
                                             }
@@ -172,7 +176,19 @@ struct OverviewView: View {
 
                                 HStack(spacing: 12) {
                                     if let cleanReport {
-                                        Text("已发现 \(cleanReport.totalCategoryCount) 个分类 · \(cleanReport.totalItemCount) 个条目")
+                                        let suffix: String = {
+                                            if appState.cleanStore.isShowingStaleCache {
+                                                return " · 正在后台刷新"
+                                            }
+                                            if appState.cleanStore.isScanning {
+                                                return " · 扫描中"
+                                            }
+                                            if appState.cleanStore.isVerifyingWithMole {
+                                                return " · Mole 核验中"
+                                            }
+                                            return ""
+                                        }()
+                                        Text("已发现 \(cleanReport.totalCategoryCount) 个分类 · \(cleanReport.totalItemCount) 个条目\(suffix)")
                                             .font(.system(size: 12.5))
                                             .monospacedDigit()
                                             .foregroundStyle(palette.textSecondary)
