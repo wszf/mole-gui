@@ -133,7 +133,7 @@ final class UpdaterService {
 
     init(launchOptions: LaunchOptions, bundle: Bundle = .main) {
         self.currentVersion = (bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.1.0"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.2.0"
         self.buildNumber = (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1"
 

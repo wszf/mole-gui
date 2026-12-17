@@ -188,6 +188,15 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            NOTES_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            NOTES_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Sources/MoleGUIApp/Resources/Info.plist)"
+          fi
+          NOTES_FILE="docs/release-notes/v${NOTES_VERSION}.md"
+          if [[ -s "${NOTES_FILE}" ]]; then
+            # Curated Chinese notes for this version (docs/release-notes/vX.Y.Z.md).
+            cp "${NOTES_FILE}" generated-notes.md
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
               -f tag_name="${GITHUB_REF_NAME}" \
               -f target_commitish="${GITHUB_SHA}" \
@@ -195,6 +204,8 @@ jobs:
           else
             echo "Dry run: no generated notes." > generated-notes.md
           fi
+          echo "Release notes source: ${NOTES_FILE}"
+          cat generated-notes.md
 
       - name: Sign update and generate Sparkle appcast
         env:
@@ -278,7 +289,7 @@ jobs:
 
           ## 内置 Mole 运行时
 
-          应用已内置未经修改的 [Mole](https://github.com/tw93/Mole) @MOLE_VERSION@（GPL-3.0，作为独立程序一并分发），无需安装 Homebrew 或 `brew install mole`。设置页可切换为 Homebrew 版或自定义路径。
+          应用已内置未经修改的 [Mole](https://github.com/tw93/Mole) @MOLE_VERSION@（GPL-3.0，作为独立程序一并分发），无需安装 Homebrew 或 `brew install mole`，MoleGUI 始终使用内置 Mole。
 
           - 对应源码：https://github.com/tw93/Mole/tree/@MOLE_TAG@
           - 许可证与来源说明：应用包内 `Contents/Resources/mole/LICENSE`、`SOURCE.txt`
